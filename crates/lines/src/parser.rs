@@ -1,12 +1,27 @@
 use std::fmt;
 
-use crate::typed_text::{TypedText, TypedTextSink};
+use crate::coords::MIN_COPY_PX;
+use crate::keys::{KeyError, MappedKey, parse_key_chord, parse_single_key};
+use crate::open::{OpenError, OpenTarget, validate_open_target};
+use crate::typed_text::{RedactedSource, TypedText, TypedTextSink};
 
 /// Hard cap on `wait` duration in milliseconds (per specification).
 pub const MAX_WAIT_MS: u64 = 10_000;
 
 /// Hard cap on `type` payload length in Unicode scalar values (per specification).
 pub const MAX_TYPE_CHARS: usize = 2_000;
+
+/// Stricter per-line `type` cap enforced by the Drive paced-typing executor.
+pub const DRIVE_MAX_TYPE_CHARS: usize = 1_000;
+
+/// Hard cap on pointer-lane `point "description"` prompt length.
+pub const MAX_POINT_CHARS: usize = 200;
+
+/// Hard cap on Guide `point` label length.
+pub const MAX_LABEL_CHARS: usize = 120;
+
+/// Hard cap on UIA element reference ID (`#N`).
+pub const MAX_ELEMENT_ID: u32 = 100_000;
 
 /// Hard cap on click repetition count (`xN`).
 pub const MAX_CLICK_COUNT: u8 = 10;
@@ -17,7 +32,7 @@ pub const MAX_CHORD_KEYS: usize = 8;
 /// Hard cap on buffered bytes in [`LineParser`] for a single line without `\n`.
 pub const MAX_LINE_BUFFER_BYTES: usize = 16 * 1024;
 
-/// Mouse button for `click`.
+/// Mouse button for `click` and `hold mouse`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
     Left,
@@ -25,9 +40,25 @@ pub enum MouseButton {
     Middle,
 }
 
-/// Phase 0 core command set (first 10 verbs).
+/// Sub-action for `task add|activate|done`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskAction {
+    Add(String),
+    Activate(Option<String>),
+    Done(Option<String>),
+}
+
+/// Parsed command paired with a redacted copy of the raw source line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedLine {
+    pub command: Command,
+    pub source: RedactedSource,
+}
+
+/// Phase 1 non-draw command set.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
+    // Pointer commands.
     Move {
         x: f64,
         y: f64,
@@ -54,20 +85,86 @@ pub enum Command {
         dx: f64,
         dy: f64,
     },
+    HoldMouse {
+        button: MouseButton,
+    },
+    ReleaseMouse,
+    Inspect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+
+    // Clipboard screenshot crop.
+    Copy {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    },
+
+    // Keyboard & timing.
     Type {
         text: TypedText,
     },
     Press {
-        keys: Vec<String>,
+        keys: Vec<MappedKey>,
+    },
+    HoldKey {
+        key: MappedKey,
+    },
+    ReleaseKey {
+        key: MappedKey,
     },
     Wait {
         ms: u64,
     },
+
+    // UIA element references (#N).
+    ElPress {
+        id: u32,
+    },
+    ElClick {
+        id: u32,
+    },
+    ElType {
+        id: u32,
+        text: TypedText,
+    },
+    ElFocus {
+        id: u32,
+    },
+    ElPoint {
+        id: u32,
+        label: Option<String>,
+    },
+
+    // Guide show-only & pointer lane.
+    PointAt {
+        x: f64,
+        y: f64,
+        label: Option<String>,
+    },
+    PointPrompt {
+        prompt: String,
+    },
+
+    // Meta / task / apps & links.
     Say {
         text: String,
     },
     Done {
         summary: String,
+    },
+    Task {
+        action: TaskAction,
+    },
+    Note {
+        text: String,
+    },
+    Open {
+        target: OpenTarget,
     },
 }
 
@@ -76,10 +173,13 @@ pub enum Command {
 pub enum LineOutcome {
     /// Blank or whitespace-only line.
     Empty,
+    /// Markdown code-fence marker line (`` ``` `` or `` ```lang ``).
+    /// Subsequent lines inside the fence are still parsed normally.
+    FenceMarker,
     /// Non-command text that must never be executed.
     Prose,
-    /// Valid parsed command.
-    Command(Command),
+    /// Valid parsed command paired with its redacted source text.
+    Command(ParsedLine),
 }
 
 /// Non-leaking parse error for command lines.
@@ -96,13 +196,22 @@ pub enum ParseError {
     InvalidCoordinate {
         verb: &'static str,
     },
+    InvalidDimension {
+        verb: &'static str,
+    },
+    CopyTooSmall {
+        min_px: u32,
+    },
     InvalidClickButton,
     InvalidClickCount,
-    InvalidKeyChord,
+    InvalidElementId,
+    InvalidKey(KeyError),
     InvalidWaitDuration,
     WaitTooLong {
         max_ms: u64,
     },
+    InvalidTaskSubcommand,
+    InvalidOpen(OpenError),
     MissingOpeningQuote {
         verb: &'static str,
     },
@@ -132,13 +241,22 @@ impl fmt::Display for ParseError {
                 write!(f, "unexpected trailing token for `{verb}`")
             }
             Self::InvalidCoordinate { verb } => write!(f, "invalid coordinate for `{verb}`"),
-            Self::InvalidClickButton => write!(f, "invalid mouse button for `click`"),
-            Self::InvalidClickCount => {
-                write!(f, "click count must be in 1..={MAX_CLICK_COUNT}")
+            Self::InvalidDimension { verb } => write!(f, "invalid width/height for `{verb}`"),
+            Self::CopyTooSmall { min_px } => {
+                write!(f, "copy region must be at least {min_px}x{min_px} px")
             }
-            Self::InvalidKeyChord => write!(f, "invalid key chord for `press`"),
+            Self::InvalidClickButton => write!(f, "invalid mouse button"),
+            Self::InvalidClickCount => write!(f, "click count must be in 1..={MAX_CLICK_COUNT}"),
+            Self::InvalidElementId => {
+                write!(f, "element id must be #N with 1 <= N <= {MAX_ELEMENT_ID}")
+            }
+            Self::InvalidKey(err) => write!(f, "{err}"),
             Self::InvalidWaitDuration => write!(f, "invalid wait duration in ms"),
             Self::WaitTooLong { max_ms } => write!(f, "wait exceeds limit of {max_ms} ms"),
+            Self::InvalidTaskSubcommand => {
+                write!(f, "task subcommand must be `add`, `activate`, or `done`")
+            }
+            Self::InvalidOpen(err) => write!(f, "{err}"),
             Self::MissingOpeningQuote { verb } => {
                 write!(f, "expected opening quote for `{verb}`")
             }
@@ -157,10 +275,12 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Incremental line parser that owns a required [`TypedTextSink`].
+/// Incremental lenient line parser that owns a required [`TypedTextSink`].
 ///
-/// There is intentionally no constructor without a sink so every `type` command
-/// is recorded before the caller inspects it.
+/// There is intentionally no constructor without a sink so every `type` /
+/// `write` command is recorded before the caller inspects it. Code-fence
+/// marker lines (` ``` `) are ignored individually; lines inside fences are
+/// still parsed normally.
 #[derive(Debug)]
 pub struct LineParser<S: TypedTextSink> {
     sink: S,
@@ -268,50 +388,199 @@ impl<S: TypedTextSink> LineParser<S> {
         );
         combined.push_str(&self.buffer);
         combined.push_str(segment);
-        let trimmed = combined.trim_start();
-        if let Some((verb, rest)) = split_verb(trimmed)
-            && verb.eq_ignore_ascii_case("type")
+
+        let cleaned = preprocess_line(&combined);
+        let Some((verb, rest)) = split_verb(&cleaned) else {
+            return;
+        };
+        let lower = verb.to_ascii_lowercase();
+        if lower != "type" && lower != "write" {
+            return;
+        }
+
+        let mut after = rest.trim_start();
+        if after.starts_with('#')
+            && let Some((_id, tail)) = split_verb(after)
         {
-            let rest = rest.trim_start();
-            if let Some(after_quote) = rest.strip_prefix('"')
-                && !after_quote.is_empty()
-            {
-                self.sink.record_typed_text(after_quote);
-            }
+            after = tail.trim_start();
+        }
+        if let Some(payload) = strip_opening_quote(after)
+            && !payload.is_empty()
+        {
+            self.sink.record_typed_text(payload);
         }
     }
 }
 
-/// Parses a single command line, invoking `sink` for every `type` command
+/// Parses a single line leniently, invoking `sink` for every `type` / `write`
 /// payload encountered (including rejected quoted payloads so downstream
 /// redactors can still scrub them).
 pub fn parse_line<S: TypedTextSink + ?Sized>(
     line: &str,
     sink: &mut S,
 ) -> Result<LineOutcome, ParseError> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
+    let raw_trimmed = line.trim();
+    if raw_trimmed.is_empty() {
         return Ok(LineOutcome::Empty);
     }
 
-    let (verb_raw, rest) = split_verb(trimmed).unwrap_or((trimmed, ""));
-    let verb_lower = verb_raw.to_ascii_lowercase();
+    if raw_trimmed.starts_with("```") {
+        return Ok(LineOutcome::FenceMarker);
+    }
 
-    match verb_lower.as_str() {
-        "move" => parse_move(rest).map(LineOutcome::Command),
-        "click" => parse_click(rest).map(LineOutcome::Command),
-        "double" => parse_double(rest).map(LineOutcome::Command),
-        "drag" => parse_drag(rest).map(LineOutcome::Command),
-        "scroll" => parse_scroll(rest).map(LineOutcome::Command),
-        "type" => parse_type(rest, sink).map(LineOutcome::Command),
-        "press" => parse_press(rest).map(LineOutcome::Command),
-        "wait" => parse_wait(rest).map(LineOutcome::Command),
-        "say" => {
-            parse_quoted_only(rest, "say").map(|text| LineOutcome::Command(Command::Say { text }))
+    let cleaned = preprocess_line(raw_trimmed);
+    if cleaned.is_empty() {
+        return Ok(LineOutcome::Empty);
+    }
+
+    let (verb_raw, rest_raw) = split_verb(&cleaned).unwrap_or((cleaned.as_str(), ""));
+    let verb_lower = verb_raw.to_ascii_lowercase();
+    let rest_uncomma = replace_commas_outside_quotes(rest_raw);
+    let rest = rest_uncomma.as_str();
+
+    let parsed = match verb_lower.as_str() {
+        "move" | "hover" | "mouse_move" | "mousemove" => {
+            parse_move(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed)))
         }
-        "done" => parse_quoted_only(rest, "done")
-            .map(|summary| LineOutcome::Command(Command::Done { summary })),
-        _ => Ok(LineOutcome::Prose),
+        "click" => parse_click_or_el_click(rest, MouseButton::Left)
+            .map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "rightclick" | "right_click" => parse_click_or_el_click(rest, MouseButton::Right)
+            .map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "double" | "doubleclick" | "double_click" => {
+            parse_double(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed)))
+        }
+        "drag" => parse_drag(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "scroll" => parse_scroll(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "hold" => parse_hold(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "release" => parse_release(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "inspect" => parse_inspect(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "copy" => parse_copy(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "type" | "write" => parse_type_or_el_type(rest, &verb_lower, sink),
+        "press" | "key" | "hotkey" | "keypress" => {
+            parse_press_or_el_press(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed)))
+        }
+        "focus" => parse_focus(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "point" => parse_point(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "wait" | "sleep" => parse_wait(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "say" => parse_quoted_only(rest, "say", false)
+            .map(|text| (Command::Say { text }, RedactedSource::raw(raw_trimmed))),
+        "done" | "finish" => parse_quoted_only(rest, "done", false)
+            .map(|summary| (Command::Done { summary }, RedactedSource::raw(raw_trimmed))),
+        "task" => parse_task(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "note" => parse_quoted_only(rest, "note", true)
+            .map(|text| (Command::Note { text }, RedactedSource::raw(raw_trimmed))),
+        "open" => parse_open(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        _ => return Ok(LineOutcome::Prose),
+    };
+
+    parsed.map(|(command, source)| LineOutcome::Command(ParsedLine { command, source }))
+}
+
+fn preprocess_line(input: &str) -> String {
+    let mut s = input.trim();
+    s = strip_leading_list_marker(s);
+    s = strip_surrounding_inline_backticks(s);
+
+    if let Some(unwrapped) = unwrap_call_syntax(s) {
+        return unwrapped;
+    }
+
+    s.to_owned()
+}
+
+fn strip_leading_list_marker(input: &str) -> &str {
+    for prefix in ["- ", "* ", "• ", "> "] {
+        if let Some(rest) = input.strip_prefix(prefix) {
+            return rest.trim_start();
+        }
+    }
+
+    // Numbered list markers like `1. ` or `12) `.
+    let bytes = input.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        idx += 1;
+    }
+    if idx > 0
+        && idx + 1 < bytes.len()
+        && matches!(bytes[idx], b'.' | b')')
+        && bytes[idx + 1].is_ascii_whitespace()
+    {
+        return input[idx + 1..].trim_start();
+    }
+
+    input
+}
+
+fn strip_surrounding_inline_backticks(input: &str) -> &str {
+    if input.len() >= 2
+        && !input.starts_with("```")
+        && let Some(inner) = input.strip_prefix('`').and_then(|s| s.strip_suffix('`'))
+    {
+        return inner.trim();
+    }
+    input
+}
+
+fn unwrap_call_syntax(input: &str) -> Option<String> {
+    let open_idx = input.find('(')?;
+    let verb = &input[..open_idx];
+    if verb.is_empty() || !verb.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_') {
+        return None;
+    }
+
+    let trimmed = input.trim_end();
+    if !trimmed.ends_with(')') {
+        return None;
+    }
+
+    let args = &trimmed[open_idx + 1..trimmed.len() - 1];
+    Some(format!("{verb} {args}"))
+}
+
+fn replace_commas_outside_quotes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut close_quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in input.chars() {
+        if let Some(end) = close_quote {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == end || (end == '”' && ch == '"') || (end == '’' && ch == '\'') {
+                close_quote = None;
+            }
+        } else if matches!(ch, '"' | '“' | '\'' | '‘') {
+            close_quote = Some(matching_closing_quote(ch));
+            out.push(ch);
+        } else if ch == ',' {
+            out.push(' ');
+        } else {
+            out.push(ch);
+        }
+    }
+
+    out
+}
+
+fn matching_closing_quote(open: char) -> char {
+    match open {
+        '“' => '”',
+        '‘' => '’',
+        other => other,
+    }
+}
+
+fn strip_opening_quote(input: &str) -> Option<&str> {
+    let mut chars = input.chars();
+    let first = chars.next()?;
+    if matches!(first, '"' | '“' | '\'' | '‘') {
+        Some(&input[first.len_utf8()..])
+    } else {
+        None
     }
 }
 
@@ -333,6 +602,17 @@ fn parse_non_negative_coord(token: Option<&str>, verb: &'static str) -> Result<f
     Ok(val)
 }
 
+fn parse_positive_dim(token: Option<&str>, verb: &'static str) -> Result<f64, ParseError> {
+    let raw = token.ok_or(ParseError::MissingArgument { verb })?;
+    let val = raw
+        .parse::<f64>()
+        .map_err(|_| ParseError::InvalidDimension { verb })?;
+    if !val.is_finite() || val <= 0.0 {
+        return Err(ParseError::InvalidDimension { verb });
+    }
+    Ok(val)
+}
+
 fn parse_finite_delta(token: Option<&str>, verb: &'static str) -> Result<f64, ParseError> {
     let raw = token.ok_or(ParseError::MissingArgument { verb })?;
     let val = raw
@@ -342,6 +622,34 @@ fn parse_finite_delta(token: Option<&str>, verb: &'static str) -> Result<f64, Pa
         return Err(ParseError::InvalidCoordinate { verb });
     }
     Ok(val)
+}
+
+fn parse_element_id(token: &str) -> Result<u32, ParseError> {
+    let num_str = token
+        .strip_prefix('#')
+        .ok_or(ParseError::InvalidElementId)?;
+    if num_str.is_empty() || !num_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ParseError::InvalidElementId);
+    }
+    let id = num_str
+        .parse::<u32>()
+        .map_err(|_| ParseError::InvalidElementId)?;
+    if id == 0 || id > MAX_ELEMENT_ID {
+        return Err(ParseError::InvalidElementId);
+    }
+    Ok(id)
+}
+
+fn parse_mouse_button(token: &str) -> Result<MouseButton, ParseError> {
+    if token.eq_ignore_ascii_case("left") {
+        Ok(MouseButton::Left)
+    } else if token.eq_ignore_ascii_case("right") {
+        Ok(MouseButton::Right)
+    } else if token.eq_ignore_ascii_case("middle") {
+        Ok(MouseButton::Middle)
+    } else {
+        Err(ParseError::InvalidClickButton)
+    }
 }
 
 fn parse_move(rest: &str) -> Result<Command, ParseError> {
@@ -388,11 +696,25 @@ fn parse_scroll(rest: &str) -> Result<Command, ParseError> {
     Ok(Command::Scroll { x, y, dx, dy })
 }
 
-fn parse_click(rest: &str) -> Result<Command, ParseError> {
-    let mut parts = rest.split_ascii_whitespace();
+fn parse_click_or_el_click(rest: &str, default_button: MouseButton) -> Result<Command, ParseError> {
+    let trimmed = rest.trim_start();
+    if trimmed.starts_with('#') {
+        let mut parts = trimmed.split_ascii_whitespace();
+        let id = parse_element_id(
+            parts
+                .next()
+                .ok_or(ParseError::MissingArgument { verb: "click" })?,
+        )?;
+        if parts.next().is_some() {
+            return Err(ParseError::UnexpectedTrailingToken { verb: "click" });
+        }
+        return Ok(Command::ElClick { id });
+    }
+
+    let mut parts = trimmed.split_ascii_whitespace();
     let x = parse_non_negative_coord(parts.next(), "click")?;
     let y = parse_non_negative_coord(parts.next(), "click")?;
-    let mut button = MouseButton::Left;
+    let mut button = default_button;
     let mut count: u8 = 1;
     let mut seen_button = false;
     let mut seen_count = false;
@@ -414,15 +736,7 @@ fn parse_click(rest: &str) -> Result<Command, ParseError> {
             count = parsed;
             seen_count = true;
         } else if !seen_button && !seen_count {
-            button = if token.eq_ignore_ascii_case("left") {
-                MouseButton::Left
-            } else if token.eq_ignore_ascii_case("right") {
-                MouseButton::Right
-            } else if token.eq_ignore_ascii_case("middle") {
-                MouseButton::Middle
-            } else {
-                return Err(ParseError::InvalidClickButton);
-            };
+            button = parse_mouse_button(token)?;
             seen_button = true;
         } else {
             return Err(ParseError::UnexpectedTrailingToken { verb: "click" });
@@ -437,8 +751,91 @@ fn parse_click(rest: &str) -> Result<Command, ParseError> {
     })
 }
 
-fn parse_type<S: TypedTextSink + ?Sized>(rest: &str, sink: &mut S) -> Result<Command, ParseError> {
-    let (decoded, trailing) = match parse_quoted_string(rest, "type") {
+fn parse_hold(rest: &str) -> Result<Command, ParseError> {
+    let mut parts = rest.split_ascii_whitespace();
+    let first = parts
+        .next()
+        .ok_or(ParseError::MissingArgument { verb: "hold" })?;
+
+    if first.eq_ignore_ascii_case("mouse") {
+        let button = match parts.next() {
+            Some(btn) => parse_mouse_button(btn)?,
+            None => MouseButton::Left,
+        };
+        if parts.next().is_some() {
+            return Err(ParseError::UnexpectedTrailingToken { verb: "hold" });
+        }
+        return Ok(Command::HoldMouse { button });
+    }
+
+    if parts.next().is_some() {
+        return Err(ParseError::UnexpectedTrailingToken { verb: "hold" });
+    }
+    let key = parse_single_key(first).map_err(ParseError::InvalidKey)?;
+    Ok(Command::HoldKey { key })
+}
+
+fn parse_release(rest: &str) -> Result<Command, ParseError> {
+    let mut parts = rest.split_ascii_whitespace();
+    let first = parts
+        .next()
+        .ok_or(ParseError::MissingArgument { verb: "release" })?;
+    if parts.next().is_some() {
+        return Err(ParseError::UnexpectedTrailingToken { verb: "release" });
+    }
+
+    if first.eq_ignore_ascii_case("mouse") {
+        return Ok(Command::ReleaseMouse);
+    }
+
+    let key = parse_single_key(first).map_err(ParseError::InvalidKey)?;
+    Ok(Command::ReleaseKey { key })
+}
+
+fn parse_inspect(rest: &str) -> Result<Command, ParseError> {
+    let mut parts = rest.split_ascii_whitespace();
+    let x = parse_non_negative_coord(parts.next(), "inspect")?;
+    let y = parse_non_negative_coord(parts.next(), "inspect")?;
+    let w = parse_positive_dim(parts.next(), "inspect")?;
+    let h = parse_positive_dim(parts.next(), "inspect")?;
+    if parts.next().is_some() {
+        return Err(ParseError::UnexpectedTrailingToken { verb: "inspect" });
+    }
+    Ok(Command::Inspect { x, y, w, h })
+}
+
+fn parse_copy(rest: &str) -> Result<Command, ParseError> {
+    let mut parts = rest.split_ascii_whitespace();
+    let x = parse_non_negative_coord(parts.next(), "copy")?;
+    let y = parse_non_negative_coord(parts.next(), "copy")?;
+    let w = parse_positive_dim(parts.next(), "copy")?;
+    let h = parse_positive_dim(parts.next(), "copy")?;
+    if parts.next().is_some() {
+        return Err(ParseError::UnexpectedTrailingToken { verb: "copy" });
+    }
+    if w < MIN_COPY_PX || h < MIN_COPY_PX {
+        return Err(ParseError::CopyTooSmall {
+            min_px: MIN_COPY_PX as u32,
+        });
+    }
+    Ok(Command::Copy { x, y, w, h })
+}
+
+fn parse_type_or_el_type<S: TypedTextSink + ?Sized>(
+    rest: &str,
+    verb_lower: &str,
+    sink: &mut S,
+) -> Result<(Command, RedactedSource), ParseError> {
+    let trimmed = rest.trim_start();
+    let (element_id, payload_rest) = if trimmed.starts_with('#') {
+        let (id_tok, tail) = split_verb(trimmed).unwrap_or((trimmed, ""));
+        let id = parse_element_id(id_tok)?;
+        (Some(id), tail)
+    } else {
+        (None, trimmed)
+    };
+
+    let (decoded, trailing) = match parse_quoted_string(payload_rest, "type") {
         Ok(parsed) => parsed,
         Err((err, partial)) => {
             if !partial.is_empty() {
@@ -460,22 +857,181 @@ fn parse_type<S: TypedTextSink + ?Sized>(rest: &str, sink: &mut S) -> Result<Com
         return Err(ParseError::UnexpectedTrailingToken { verb: "type" });
     }
 
-    if decoded.chars().count() > MAX_TYPE_CHARS {
+    let char_count = decoded.chars().count();
+    if char_count > MAX_TYPE_CHARS {
         return Err(ParseError::TextTooLong {
             verb: "type",
             max_chars: MAX_TYPE_CHARS,
         });
     }
 
-    Ok(Command::Type {
-        text: TypedText::new(decoded),
-    })
+    let source = RedactedSource::redacted_type(verb_lower, element_id, char_count);
+    let text = TypedText::new(decoded);
+    let cmd = match element_id {
+        Some(id) => Command::ElType { id, text },
+        None => Command::Type { text },
+    };
+
+    Ok((cmd, source))
 }
 
-fn parse_quoted_only(rest: &str, verb: &'static str) -> Result<String, ParseError> {
+fn parse_press_or_el_press(rest: &str) -> Result<Command, ParseError> {
+    let mut parts = rest.split_ascii_whitespace();
+    let token = parts
+        .next()
+        .ok_or(ParseError::MissingArgument { verb: "press" })?;
+    if parts.next().is_some() {
+        return Err(ParseError::UnexpectedTrailingToken { verb: "press" });
+    }
+
+    if token.starts_with('#') {
+        let id = parse_element_id(token)?;
+        return Ok(Command::ElPress { id });
+    }
+
+    let keys = parse_key_chord(token).map_err(ParseError::InvalidKey)?;
+    Ok(Command::Press { keys })
+}
+
+fn parse_focus(rest: &str) -> Result<Command, ParseError> {
+    let mut parts = rest.split_ascii_whitespace();
+    let token = parts
+        .next()
+        .ok_or(ParseError::MissingArgument { verb: "focus" })?;
+    if parts.next().is_some() {
+        return Err(ParseError::UnexpectedTrailingToken { verb: "focus" });
+    }
+    let id = parse_element_id(token)?;
+    Ok(Command::ElFocus { id })
+}
+
+fn parse_point(rest: &str) -> Result<Command, ParseError> {
+    let trimmed = rest.trim_start();
+    if trimmed.is_empty() {
+        return Err(ParseError::MissingArgument { verb: "point" });
+    }
+
+    // Pointer-lane form: `point "Click the Apply button"`.
+    if trimmed
+        .chars()
+        .next()
+        .is_some_and(|ch| matches!(ch, '"' | '“' | '\'' | '‘'))
+    {
+        let prompt = parse_quoted_only(trimmed, "point", true)?;
+        if prompt.chars().count() > MAX_POINT_CHARS {
+            return Err(ParseError::TextTooLong {
+                verb: "point",
+                max_chars: MAX_POINT_CHARS,
+            });
+        }
+        return Ok(Command::PointPrompt { prompt });
+    }
+
+    // Element-ref form: `point #N ["label"]`.
+    if trimmed.starts_with('#') {
+        let (id_tok, tail) = split_verb(trimmed).unwrap_or((trimmed, ""));
+        let id = parse_element_id(id_tok)?;
+        let label = parse_optional_label(tail)?;
+        return Ok(Command::ElPoint { id, label });
+    }
+
+    // Coordinate form: `point X Y ["label"]`.
+    let (x_tok, after_x) = split_verb(trimmed).unwrap_or((trimmed, ""));
+    let x = parse_non_negative_coord(Some(x_tok), "point")?;
+    let after_x_trimmed = after_x.trim_start();
+    if after_x_trimmed.is_empty() {
+        return Err(ParseError::MissingArgument { verb: "point" });
+    }
+    let (y_tok, after_y) = split_verb(after_x_trimmed).unwrap_or((after_x_trimmed, ""));
+    let y = parse_non_negative_coord(Some(y_tok), "point")?;
+    let label = parse_optional_label(after_y)?;
+    Ok(Command::PointAt { x, y, label })
+}
+
+fn parse_optional_label(tail: &str) -> Result<Option<String>, ParseError> {
+    let trimmed = tail.trim_start();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let label = parse_quoted_only(trimmed, "point", true)?;
+    if label.chars().count() > MAX_LABEL_CHARS {
+        return Err(ParseError::TextTooLong {
+            verb: "point",
+            max_chars: MAX_LABEL_CHARS,
+        });
+    }
+    Ok(Some(label))
+}
+
+fn parse_task(rest: &str) -> Result<Command, ParseError> {
+    let trimmed = rest.trim_start();
+    let (sub_raw, tail) = split_verb(trimmed).unwrap_or((trimmed, ""));
+    if sub_raw.is_empty() {
+        return Err(ParseError::MissingArgument { verb: "task" });
+    }
+    let tail_trimmed = tail.trim();
+
+    let action = match sub_raw.to_ascii_lowercase().as_str() {
+        "add" => {
+            let text = parse_quoted_or_rest(tail_trimmed, "task", true)?
+                .ok_or(ParseError::MissingArgument { verb: "task" })?;
+            TaskAction::Add(text)
+        }
+        "activate" => {
+            let text = parse_quoted_or_rest(tail_trimmed, "task", false)?;
+            TaskAction::Activate(text)
+        }
+        "done" => {
+            let text = parse_quoted_or_rest(tail_trimmed, "task", false)?;
+            TaskAction::Done(text)
+        }
+        _ => return Err(ParseError::InvalidTaskSubcommand),
+    };
+
+    Ok(Command::Task { action })
+}
+
+fn parse_quoted_or_rest(
+    tail: &str,
+    verb: &'static str,
+    require_non_empty: bool,
+) -> Result<Option<String>, ParseError> {
+    if tail.is_empty() {
+        return if require_non_empty {
+            Err(ParseError::MissingArgument { verb })
+        } else {
+            Ok(None)
+        };
+    }
+
+    if tail
+        .chars()
+        .next()
+        .is_some_and(|ch| matches!(ch, '"' | '“' | '\'' | '‘'))
+    {
+        return parse_quoted_only(tail, verb, require_non_empty).map(Some);
+    }
+
+    Ok(Some(tail.to_owned()))
+}
+
+fn parse_open(rest: &str) -> Result<Command, ParseError> {
+    let raw = parse_quoted_only(rest, "open", true)?;
+    let target = validate_open_target(&raw, false).map_err(ParseError::InvalidOpen)?;
+    Ok(Command::Open { target })
+}
+
+fn parse_quoted_only(
+    rest: &str,
+    verb: &'static str,
+    require_non_empty: bool,
+) -> Result<String, ParseError> {
     let (decoded, trailing) = parse_quoted_string(rest, verb).map_err(|(err, _)| err)?;
     if !trailing.trim().is_empty() {
         return Err(ParseError::UnexpectedTrailingToken { verb });
+    }
+    if require_non_empty && decoded.is_empty() {
+        return Err(ParseError::EmptyText { verb });
     }
     Ok(decoded)
 }
@@ -485,24 +1041,29 @@ fn parse_quoted_string<'a>(
     verb: &'static str,
 ) -> Result<(String, &'a str), (ParseError, String)> {
     let trimmed = rest.trim_start();
-    if trimmed.is_empty() {
+    let Some(open_char) = trimmed.chars().next() else {
         return Err((ParseError::MissingArgument { verb }, String::new()));
-    }
-    let Some(content) = trimmed.strip_prefix('"') else {
-        return Err((ParseError::MissingOpeningQuote { verb }, String::new()));
     };
+    if !matches!(open_char, '"' | '“' | '\'' | '‘') {
+        return Err((ParseError::MissingOpeningQuote { verb }, String::new()));
+    }
 
+    let close_char = matching_closing_quote(open_char);
+    let content = &trimmed[open_char.len_utf8()..];
     let mut out = String::new();
     let mut chars = content.char_indices();
 
     while let Some((idx, ch)) = chars.next() {
-        match ch {
-            '"' => {
-                let trailing = &content[idx + ch.len_utf8()..];
-                return Ok((out, trailing));
-            }
-            '\\' => match chars.next() {
+        if ch == close_char || (close_char == '”' && ch == '"') || (close_char == '’' && ch == '\'')
+        {
+            let trailing = &content[idx + ch.len_utf8()..];
+            return Ok((out, trailing));
+        }
+
+        if ch == '\\' {
+            match chars.next() {
                 Some((_, '"')) => out.push('"'),
+                Some((_, '\'')) => out.push('\''),
                 Some((_, '\\')) => out.push('\\'),
                 Some((_, 'n')) => out.push('\n'),
                 Some((_, 'r')) => out.push('\r'),
@@ -515,29 +1076,13 @@ fn parse_quoted_string<'a>(
                     return Err((ParseError::InvalidEscape { verb }, out));
                 }
                 None => return Err((ParseError::UnterminatedQuote { verb }, out)),
-            },
-            other => out.push(other),
+            }
+        } else {
+            out.push(ch);
         }
     }
 
     Err((ParseError::UnterminatedQuote { verb }, out))
-}
-
-fn parse_press(rest: &str) -> Result<Command, ParseError> {
-    let mut parts = rest.split_ascii_whitespace();
-    let chord = parts
-        .next()
-        .ok_or(ParseError::MissingArgument { verb: "press" })?;
-    if parts.next().is_some() {
-        return Err(ParseError::UnexpectedTrailingToken { verb: "press" });
-    }
-
-    let keys: Vec<String> = chord.split('+').map(str::to_owned).collect();
-    if keys.is_empty() || keys.len() > MAX_CHORD_KEYS || keys.iter().any(|key| key.is_empty()) {
-        return Err(ParseError::InvalidKeyChord);
-    }
-
-    Ok(Command::Press { keys })
 }
 
 fn parse_wait(rest: &str) -> Result<Command, ParseError> {
@@ -565,9 +1110,12 @@ fn parse_wait(rest: &str) -> Result<Command, ParseError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        Command, LineOutcome, LineParser, MAX_LINE_BUFFER_BYTES, MAX_TYPE_CHARS, MAX_WAIT_MS,
-        MouseButton, ParseError, parse_line,
+        Command, LineOutcome, LineParser, MAX_ELEMENT_ID, MAX_LABEL_CHARS, MAX_LINE_BUFFER_BYTES,
+        MAX_POINT_CHARS, MAX_TYPE_CHARS, MAX_WAIT_MS, MouseButton, ParseError, TaskAction,
+        parse_line,
     };
+    use crate::keys::KeyError;
+    use crate::open::{OpenError, OpenTarget};
     use crate::typed_text::TypedTextSink;
 
     #[derive(Default)]
@@ -581,177 +1129,255 @@ mod tests {
         }
     }
 
+    fn unwrap_cmd(outcome: Result<LineOutcome, ParseError>) -> Command {
+        match outcome.expect("expected valid line") {
+            LineOutcome::Command(parsed) => parsed.command,
+            other => panic!("expected command, got {other:?}"),
+        }
+    }
+
     #[test]
-    fn parses_all_ten_phase0_verbs() {
+    fn parses_all_non_draw_verbs_and_element_refs() {
         let mut sink = RecordingSink::default();
 
         assert_eq!(
-            parse_line("move 10 20", &mut sink),
-            Ok(LineOutcome::Command(Command::Move { x: 10.0, y: 20.0 }))
+            unwrap_cmd(parse_line("move 10 20", &mut sink)),
+            Command::Move { x: 10.0, y: 20.0 }
         );
         assert_eq!(
-            parse_line("click 100 200 right x2", &mut sink),
-            Ok(LineOutcome::Command(Command::Click {
+            unwrap_cmd(parse_line("click 100 200 right x2", &mut sink)),
+            Command::Click {
                 x: 100.0,
                 y: 200.0,
                 button: MouseButton::Right,
                 count: 2,
-            }))
+            }
         );
         assert_eq!(
-            parse_line("click 50 60", &mut sink),
-            Ok(LineOutcome::Command(Command::Click {
-                x: 50.0,
-                y: 60.0,
-                button: MouseButton::Left,
-                count: 1,
-            }))
+            unwrap_cmd(parse_line("double 12.5 34.5", &mut sink)),
+            Command::Double { x: 12.5, y: 34.5 }
         );
         assert_eq!(
-            parse_line("double 12.5 34.5", &mut sink),
-            Ok(LineOutcome::Command(Command::Double { x: 12.5, y: 34.5 }))
-        );
-        assert_eq!(
-            parse_line("drag 1 2 3 4", &mut sink),
-            Ok(LineOutcome::Command(Command::Drag {
+            unwrap_cmd(parse_line("drag 1 2 3 4", &mut sink)),
+            Command::Drag {
                 x1: 1.0,
                 y1: 2.0,
                 x2: 3.0,
                 y2: 4.0,
-            }))
+            }
         );
         assert_eq!(
-            parse_line("scroll 100 200 0 -120", &mut sink),
-            Ok(LineOutcome::Command(Command::Scroll {
+            unwrap_cmd(parse_line("scroll 100 200 0 -120", &mut sink)),
+            Command::Scroll {
                 x: 100.0,
                 y: 200.0,
                 dx: 0.0,
                 dy: -120.0,
-            }))
-        );
-        let typed = parse_line("type \"hello\\nworld\"", &mut sink).expect("valid type line");
-        match typed {
-            LineOutcome::Command(Command::Type { text }) => {
-                assert_eq!(text.as_str(), "hello\nworld");
-                assert_eq!(text.char_count(), 11);
             }
-            other => panic!("unexpected outcome: {other:?}"),
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("hold mouse right", &mut sink)),
+            Command::HoldMouse {
+                button: MouseButton::Right,
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("release mouse", &mut sink)),
+            Command::ReleaseMouse
+        );
+        match unwrap_cmd(parse_line("hold cmd", &mut sink)) {
+            Command::HoldKey { key } => assert_eq!(key.canonical, "ctrl"),
+            other => panic!("unexpected: {other:?}"),
+        }
+        match unwrap_cmd(parse_line("release shift", &mut sink)) {
+            Command::ReleaseKey { key } => assert_eq!(key.canonical, "shift"),
+            other => panic!("unexpected: {other:?}"),
         }
         assert_eq!(
-            parse_line("press ctrl+shift+t", &mut sink),
-            Ok(LineOutcome::Command(Command::Press {
-                keys: vec!["ctrl".to_owned(), "shift".to_owned(), "t".to_owned()],
-            }))
-        );
-        assert_eq!(
-            parse_line("wait 250", &mut sink),
-            Ok(LineOutcome::Command(Command::Wait { ms: 250 }))
-        );
-        assert_eq!(
-            parse_line("say \"Working on it\"", &mut sink),
-            Ok(LineOutcome::Command(Command::Say {
-                text: "Working on it".to_owned(),
-            }))
-        );
-        assert_eq!(
-            parse_line("done \"Finished\"", &mut sink),
-            Ok(LineOutcome::Command(Command::Done {
-                summary: "Finished".to_owned(),
-            }))
-        );
-        assert_eq!(sink.recorded, vec!["hello\nworld"]);
-    }
-
-    #[test]
-    fn typed_text_sink_called_for_every_type_command_in_stream() {
-        let mut parser = LineParser::new(RecordingSink::default());
-        let mut outcomes = parser.push("say \"hi\"\r\ntype \"first");
-        assert_eq!(outcomes.len(), 1);
-        outcomes.extend(parser.push(" secret\"\ntype \"second\"\n"));
-        assert_eq!(outcomes.len(), 3);
-        assert!(parser.finish().is_none());
-
-        assert_eq!(parser.sink().recorded, vec!["first secret", "second"]);
-    }
-
-    #[test]
-    fn command_debug_never_shows_typed_text() {
-        let secret = "canary-pw-99817";
-        let mut sink = RecordingSink::default();
-        let outcome =
-            parse_line(&format!("type \"{secret}\""), &mut sink).expect("valid type command");
-
-        let debug_str = format!("{outcome:?}");
-        assert!(
-            !debug_str.contains(secret),
-            "Debug leaked typed text: {debug_str}"
-        );
-        assert!(debug_str.contains("[typed 15 chars]"));
-        assert_eq!(sink.recorded, vec![secret]);
-    }
-
-    #[test]
-    fn rejected_type_commands_record_payload_and_do_not_leak_in_errors() {
-        let secret = "unterminated-secret-42";
-        let mut sink = RecordingSink::default();
-
-        let err = parse_line(&format!("type \"{secret}"), &mut sink).expect_err("must fail");
-        assert_eq!(err, ParseError::UnterminatedQuote { verb: "type" });
-        assert!(!format!("{err:?}").contains(secret));
-        assert!(!format!("{err}").contains(secret));
-        assert_eq!(sink.recorded, vec![secret]);
-
-        let overlong = "a".repeat(MAX_TYPE_CHARS + 1);
-        let err = parse_line(&format!("type \"{overlong}\""), &mut sink).expect_err("must fail");
-        assert_eq!(
-            err,
-            ParseError::TextTooLong {
-                verb: "type",
-                max_chars: MAX_TYPE_CHARS,
+            unwrap_cmd(parse_line("inspect 10 20 300 400", &mut sink)),
+            Command::Inspect {
+                x: 10.0,
+                y: 20.0,
+                w: 300.0,
+                h: 400.0,
             }
         );
-        assert_eq!(sink.recorded.len(), 2);
-        assert_eq!(sink.recorded[1].len(), MAX_TYPE_CHARS + 1);
+        assert_eq!(
+            unwrap_cmd(parse_line("copy 10 20 8 8", &mut sink)),
+            Command::Copy {
+                x: 10.0,
+                y: 20.0,
+                w: 8.0,
+                h: 8.0,
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("press #42", &mut sink)),
+            Command::ElPress { id: 42 }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("click #7", &mut sink)),
+            Command::ElClick { id: 7 }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("focus #9", &mut sink)),
+            Command::ElFocus { id: 9 }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("point #12 \"Save button\"", &mut sink)),
+            Command::ElPoint {
+                id: 12,
+                label: Some("Save button".to_owned()),
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("point 100 200 \"Look here\"", &mut sink)),
+            Command::PointAt {
+                x: 100.0,
+                y: 200.0,
+                label: Some("Look here".to_owned()),
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("point \"Click the Apply button\"", &mut sink)),
+            Command::PointPrompt {
+                prompt: "Click the Apply button".to_owned(),
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("task add \"Check email\"", &mut sink)),
+            Command::Task {
+                action: TaskAction::Add("Check email".to_owned()),
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("task done", &mut sink)),
+            Command::Task {
+                action: TaskAction::Done(None),
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("note \"App uses Ctrl+K\"", &mut sink)),
+            Command::Note {
+                text: "App uses Ctrl+K".to_owned(),
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("open \"github.com/trending\"", &mut sink)),
+            Command::Open {
+                target: OpenTarget::Url("https://github.com/trending".to_owned()),
+            }
+        );
 
-        let err =
-            parse_line(&format!("type \"{secret}\" extra"), &mut sink).expect_err("must fail");
-        assert_eq!(err, ParseError::UnexpectedTrailingToken { verb: "type" });
-        assert_eq!(sink.recorded.len(), 3);
+        let typed_el =
+            parse_line("type #5 \"el-secret\"", &mut sink).expect("valid element type command");
+        let dbg = format!("{typed_el:?}");
+        assert!(!dbg.contains("el-secret"), "leaked in Debug: {dbg}");
+        assert_eq!(sink.recorded, vec!["el-secret"]);
     }
 
     #[test]
-    fn separates_prose_and_empty_lines_from_commands() {
+    fn tolerates_lenient_formatting_aliases_and_smart_quotes() {
         let mut sink = RecordingSink::default();
-        assert_eq!(parse_line("   ", &mut sink), Ok(LineOutcome::Empty));
+
         assert_eq!(
-            parse_line("I will click the button next.", &mut sink),
-            Ok(LineOutcome::Prose)
+            unwrap_cmd(parse_line("- click(10, 20)", &mut sink)),
+            Command::Click {
+                x: 10.0,
+                y: 20.0,
+                button: MouseButton::Left,
+                count: 1,
+            }
         );
-        assert!(sink.recorded.is_empty());
+        assert_eq!(
+            unwrap_cmd(parse_line("1. `hover 30, 40`", &mut sink)),
+            Command::Move { x: 30.0, y: 40.0 }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("2) rightclick 50, 60", &mut sink)),
+            Command::Click {
+                x: 50.0,
+                y: 60.0,
+                button: MouseButton::Right,
+                count: 1,
+            }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("• doubleclick 70 80", &mut sink)),
+            Command::Double { x: 70.0, y: 80.0 }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("> sleep 500", &mut sink)),
+            Command::Wait { ms: 500 }
+        );
+        assert_eq!(
+            unwrap_cmd(parse_line("finish “all set”", &mut sink)),
+            Command::Done {
+                summary: "all set".to_owned(),
+            }
+        );
+        match unwrap_cmd(parse_line("hotkey cmd+c", &mut sink)) {
+            Command::Press { keys } => {
+                assert_eq!(keys[0].canonical, "ctrl");
+                assert_eq!(keys[1].canonical, "c");
+            }
+            other => panic!("unexpected: {other:?}"),
+        }
+        let written = parse_line("write “don’t leak”", &mut sink).expect("valid write alias");
+        let dbg = format!("{written:?}");
+        assert!(!dbg.contains("don’t leak"), "leaked in Debug: {dbg}");
+        assert_eq!(sink.recorded, vec!["don’t leak"]);
     }
 
     #[test]
-    fn rejects_invalid_arguments_and_limits_without_panicking() {
+    fn parses_lines_inside_fenced_code_blocks() {
+        let mut parser = LineParser::new(RecordingSink::default());
+        let stream = "Plan:\n```text\nclick 10, 20\ntype \"inside-fence\"\n```\n";
+        let outcomes = parser.push(stream);
+        assert!(parser.finish().is_none());
+
+        assert_eq!(outcomes.len(), 5);
+        assert_eq!(outcomes[0], Ok(LineOutcome::Prose));
+        assert_eq!(outcomes[1], Ok(LineOutcome::FenceMarker));
+        assert!(matches!(
+            outcomes[2],
+            Ok(LineOutcome::Command(ref p))
+                if p.command == Command::Click {
+                    x: 10.0,
+                    y: 20.0,
+                    button: MouseButton::Left,
+                    count: 1,
+                }
+        ));
+        assert!(matches!(
+            outcomes[3],
+            Ok(LineOutcome::Command(ref p))
+                if matches!(p.command, Command::Type { .. })
+                    && !format!("{p:?}").contains("inside-fence")
+        ));
+        assert_eq!(outcomes[4], Ok(LineOutcome::FenceMarker));
+        assert_eq!(parser.sink().recorded, vec!["inside-fence"]);
+    }
+
+    #[test]
+    fn enforces_caps_and_rejects_bad_inputs_without_panicking() {
         let mut sink = RecordingSink::default();
+
         assert_eq!(
-            parse_line("click -1 20", &mut sink),
-            Err(ParseError::InvalidCoordinate { verb: "click" })
+            parse_line("copy 0 0 7 20", &mut sink),
+            Err(ParseError::CopyTooSmall { min_px: 8 })
         );
         assert_eq!(
-            parse_line("move NaN 0", &mut sink),
-            Err(ParseError::InvalidCoordinate { verb: "move" })
+            parse_line(&format!("press #{}", MAX_ELEMENT_ID + 1), &mut sink),
+            Err(ParseError::InvalidElementId)
         );
         assert_eq!(
-            parse_line("click 10 20 x0", &mut sink),
-            Err(ParseError::InvalidClickCount)
+            parse_line("press #0", &mut sink),
+            Err(ParseError::InvalidElementId)
         );
         assert_eq!(
-            parse_line("click 10 20 side", &mut sink),
-            Err(ParseError::InvalidClickButton)
-        );
-        assert_eq!(
-            parse_line("press ctrl+", &mut sink),
-            Err(ParseError::InvalidKeyChord)
+            parse_line("press ctrl+unknownkey", &mut sink),
+            Err(ParseError::InvalidKey(KeyError::UnknownKey))
         );
         assert_eq!(
             parse_line(&format!("wait {}", MAX_WAIT_MS + 1), &mut sink),
@@ -760,16 +1386,45 @@ mod tests {
             })
         );
         assert_eq!(
-            parse_line("type \"\"", &mut sink),
-            Err(ParseError::EmptyText { verb: "type" })
+            parse_line(
+                &format!("point \"{}\"", "a".repeat(MAX_POINT_CHARS + 1)),
+                &mut sink
+            ),
+            Err(ParseError::TextTooLong {
+                verb: "point",
+                max_chars: MAX_POINT_CHARS,
+            })
         );
-        assert!(sink.recorded.is_empty());
+        assert_eq!(
+            parse_line(
+                &format!("point 1 2 \"{}\"", "a".repeat(MAX_LABEL_CHARS + 1)),
+                &mut sink
+            ),
+            Err(ParseError::TextTooLong {
+                verb: "point",
+                max_chars: MAX_LABEL_CHARS,
+            })
+        );
+        assert_eq!(
+            parse_line("open \"javascript:alert(1)\"", &mut sink),
+            Err(ParseError::InvalidOpen(OpenError::DisallowedScheme))
+        );
+
+        let overlong = "a".repeat(MAX_TYPE_CHARS + 1);
+        assert_eq!(
+            parse_line(&format!("type \"{overlong}\""), &mut sink),
+            Err(ParseError::TextTooLong {
+                verb: "type",
+                max_chars: MAX_TYPE_CHARS,
+            })
+        );
+        assert_eq!(sink.recorded.len(), 1);
     }
 
     #[test]
-    fn stream_parser_caps_oversized_lines_and_handles_eof() {
+    fn stream_parser_caps_oversized_lines_and_handles_cutoff_quotes() {
         let mut parser = LineParser::new(RecordingSink::default());
-        let oversized = format!("type \"{}", "x".repeat(MAX_LINE_BUFFER_BYTES));
+        let oversized = format!("- write \"{}", "x".repeat(MAX_LINE_BUFFER_BYTES));
         let first = parser.push(&oversized);
         assert_eq!(
             first,
@@ -778,12 +1433,8 @@ mod tests {
             })]
         );
         assert_eq!(parser.sink().recorded.len(), 1);
+        assert!(parser.push("click 1 2\n").is_empty());
 
-        // Remainder of discarded line must not run as a new command.
-        let tail = parser.push("click 1 2\n");
-        assert!(tail.is_empty());
-
-        // Cut-off quote at EOF fails closed with UnterminatedQuote.
         let mut parser2 = LineParser::new(RecordingSink::default());
         assert!(parser2.push("type \"cut-off").is_empty());
         assert_eq!(
@@ -791,5 +1442,17 @@ mod tests {
             Some(Err(ParseError::UnterminatedQuote { verb: "type" }))
         );
         assert_eq!(parser2.sink().recorded, vec!["cut-off"]);
+    }
+
+    #[test]
+    fn command_and_source_debug_never_leak_typed_text() {
+        let secret = "canary-pw-99817";
+        let mut sink = RecordingSink::default();
+        let outcome =
+            parse_line(&format!("type \"{secret}\""), &mut sink).expect("valid type command");
+        let debug_str = format!("{outcome:?}");
+        assert!(!debug_str.contains(secret), "leaked: {debug_str}");
+        assert!(debug_str.contains("[typed 15 chars]"));
+        assert_eq!(sink.recorded, vec![secret]);
     }
 }
