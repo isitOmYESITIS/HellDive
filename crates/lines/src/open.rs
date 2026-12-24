@@ -1,0 +1,389 @@
+use std::fmt;
+
+/// Hard cap on `open` target length in Unicode scalar values (per specification).
+pub const MAX_OPEN_CHARS: usize = 200;
+
+/// Compact set of common verified ASCII TLDs used to promote bare domains.
+///
+/// TODO: generate full list from IANA's file (https://data.iana.org/TLD/tlds-alpha-by-domain.txt).
+const COMPACT_IANA_TLDS: &[&str] = &[
+    "ai", "app", "au", "ca", "co", "com", "de", "dev", "edu", "eu", "fr", "gov", "in", "info",
+    "io", "jp", "me", "net", "nl", "org", "sh", "so", "tv", "uk", "us", "xyz",
+];
+
+/// Validated target for an `open` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenTarget {
+    /// Validated `http://` or `https://` URL (including promoted bare domains).
+    Url(String),
+    /// Validated `mailto:` link containing only `subject` and/or `body` params.
+    Mailto(String),
+    /// Plain app or folder name (not promoted to a URL).
+    AppOrFolder(String),
+}
+
+/// Non-leaking error returned when an `open` target is rejected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenError {
+    Empty,
+    TooLong { max_chars: usize },
+    ControlChar,
+    DisallowedScheme,
+    InvalidUrl,
+    InvalidMailto,
+    InvalidMailtoParam,
+    MailtoBlockedInPrivateMode,
+}
+
+impl fmt::Display for OpenError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => write!(f, "open target is empty"),
+            Self::TooLong { max_chars } => {
+                write!(f, "open target exceeds limit of {max_chars} chars")
+            }
+            Self::ControlChar => write!(f, "open target contains control characters"),
+            Self::DisallowedScheme => write!(f, "disallowed URL or URI scheme in open target"),
+            Self::InvalidUrl => write!(f, "invalid http/https URL"),
+            Self::InvalidMailto => write!(f, "invalid mailto URI"),
+            Self::InvalidMailtoParam => {
+                write!(f, "mailto URI may only include subject and body parameters")
+            }
+            Self::MailtoBlockedInPrivateMode => {
+                write!(f, "mailto links are blocked in Private mode")
+            }
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+/// Validates and classifies an `open` target string.
+///
+/// - Allows only `http`, `https`, and `mailto` (`subject` and `body` query
+///   parameters only). Rejects `file:`, `javascript:`, `ms-*`, `shell:`,
+///   `cmd:`, Windows drive paths, and any other scheme.
+/// - Strips a single spoken trailing period (`"Amazon.com."` -> `amazon.com`,
+///   `"Notes."` -> `Notes`).
+/// - Promotes bare domains to `https://` **only** when their last label is in
+///   [`COMPACT_IANA_TLDS`]. Unknown TLDs are never promoted to a URL.
+/// - Refuses `mailto:` when `private_mode` is `true`.
+pub fn validate_open_target(raw: &str, private_mode: bool) -> Result<OpenTarget, OpenError> {
+    if raw.chars().any(char::is_control) {
+        return Err(OpenError::ControlChar);
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(OpenError::Empty);
+    }
+    if trimmed.chars().count() > MAX_OPEN_CHARS {
+        return Err(OpenError::TooLong {
+            max_chars: MAX_OPEN_CHARS,
+        });
+    }
+
+    let candidate = strip_single_trailing_period(trimmed);
+    if candidate.is_empty() {
+        return Err(OpenError::Empty);
+    }
+
+    if let Some((scheme, rest)) = split_scheme(candidate) {
+        return match scheme.as_str() {
+            "http" | "https" => validate_http_url(&scheme, rest),
+            "mailto" => {
+                if private_mode {
+                    return Err(OpenError::MailtoBlockedInPrivateMode);
+                }
+                validate_mailto(rest)
+            }
+            _ => Err(OpenError::DisallowedScheme),
+        };
+    }
+
+    if let Some(url) = try_promote_bare_domain(candidate) {
+        return Ok(OpenTarget::Url(url));
+    }
+
+    Ok(OpenTarget::AppOrFolder(candidate.to_owned()))
+}
+
+fn strip_single_trailing_period(input: &str) -> &str {
+    input.strip_suffix('.').unwrap_or(input).trim_end()
+}
+
+fn split_scheme(input: &str) -> Option<(String, &str)> {
+    let colon_idx = input.find(':')?;
+    let prefix = &input[..colon_idx];
+    let first_delim = input.find(['/', '?', '#', '\\']);
+
+    if let Some(delim_idx) = first_delim
+        && delim_idx < colon_idx
+    {
+        return None;
+    }
+
+    if prefix.is_empty() {
+        return None;
+    }
+
+    let mut bytes = prefix.bytes();
+    let first = bytes.next()?;
+    if !first.is_ascii_alphabetic() {
+        return None;
+    }
+    if !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')) {
+        return None;
+    }
+
+    Some((prefix.to_ascii_lowercase(), &input[colon_idx + 1..]))
+}
+
+fn validate_http_url(scheme: &str, rest: &str) -> Result<OpenTarget, OpenError> {
+    let after_slashes = rest.strip_prefix("//").ok_or(OpenError::InvalidUrl)?;
+    let authority_end = after_slashes
+        .find(['/', '?', '#'])
+        .unwrap_or(after_slashes.len());
+    let authority = &after_slashes[..authority_end];
+    let tail = &after_slashes[authority_end..];
+
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority.chars().any(char::is_whitespace)
+    {
+        return Err(OpenError::InvalidUrl);
+    }
+
+    let host = extract_host(authority).ok_or(OpenError::InvalidUrl)?;
+    if !is_valid_host(host) {
+        return Err(OpenError::InvalidUrl);
+    }
+
+    let port_suffix = &authority[host.len()..];
+    if !port_suffix.is_empty() {
+        let port = port_suffix.strip_prefix(':').ok_or(OpenError::InvalidUrl)?;
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(OpenError::InvalidUrl);
+        }
+        if port.parse::<u16>().is_err() {
+            return Err(OpenError::InvalidUrl);
+        }
+    }
+
+    Ok(OpenTarget::Url(format!(
+        "{scheme}://{}{port_suffix}{tail}",
+        host.to_ascii_lowercase()
+    )))
+}
+
+fn validate_mailto(rest: &str) -> Result<OpenTarget, OpenError> {
+    let lower = rest.to_ascii_lowercase();
+    if lower.contains("%0d") || lower.contains("%0a") {
+        return Err(OpenError::ControlChar);
+    }
+
+    let (recipient, query) = match rest.split_once('?') {
+        Some((addr, q)) => (addr, Some(q)),
+        None => (rest, None),
+    };
+
+    let (local, domain) = recipient.split_once('@').ok_or(OpenError::InvalidMailto)?;
+    if local.is_empty()
+        || domain.is_empty()
+        || recipient.chars().any(char::is_whitespace)
+        || domain.contains('@')
+        || recipient.contains(['#', ';'])
+    {
+        return Err(OpenError::InvalidMailto);
+    }
+
+    if let Some(q) = query
+        && !q.is_empty()
+    {
+        for pair in q.split('&') {
+            if pair.is_empty() {
+                return Err(OpenError::InvalidMailtoParam);
+            }
+            let (key, _val) = pair.split_once('=').ok_or(OpenError::InvalidMailtoParam)?;
+            if !key.eq_ignore_ascii_case("subject") && !key.eq_ignore_ascii_case("body") {
+                return Err(OpenError::InvalidMailtoParam);
+            }
+        }
+    }
+
+    Ok(OpenTarget::Mailto(format!("mailto:{rest}")))
+}
+
+fn try_promote_bare_domain(candidate: &str) -> Option<String> {
+    let host_end = candidate.find(['/', '?', '#']).unwrap_or(candidate.len());
+    let host = &candidate[..host_end];
+    let tail = &candidate[host_end..];
+
+    if host.is_empty() || host.contains('@') || host.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    let (_first, tld) = host.rsplit_once('.')?;
+    if !is_valid_domain_labels(host) {
+        return None;
+    }
+
+    let tld_lower = tld.to_ascii_lowercase();
+    if !COMPACT_IANA_TLDS.contains(&tld_lower.as_str()) {
+        return None;
+    }
+
+    Some(format!("https://{}{tail}", host.to_ascii_lowercase()))
+}
+
+fn extract_host(authority: &str) -> Option<&str> {
+    if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        return Some(&authority[..=close]);
+    }
+    Some(authority.split(':').next().unwrap_or(authority))
+}
+
+fn is_valid_host(host: &str) -> bool {
+    if host.starts_with('[') && host.ends_with(']') {
+        let inner = &host[1..host.len() - 1];
+        return !inner.is_empty()
+            && inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.');
+    }
+    is_valid_domain_labels(host)
+}
+
+fn is_valid_domain_labels(host: &str) -> bool {
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.is_empty() {
+        return false;
+    }
+    labels.iter().all(|label| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_OPEN_CHARS, OpenError, OpenTarget, validate_open_target};
+
+    #[test]
+    fn allows_http_https_and_mailto_with_safe_params() {
+        assert_eq!(
+            validate_open_target("https://GitHub.com/trending", false),
+            Ok(OpenTarget::Url("https://github.com/trending".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("http://127.0.0.1:8080/health", false),
+            Ok(OpenTarget::Url("http://127.0.0.1:8080/health".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("mailto:team@example.com?subject=Hi&body=Hello", false),
+            Ok(OpenTarget::Mailto(
+                "mailto:team@example.com?subject=Hi&body=Hello".to_owned()
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_disallowed_schemes_credentials_and_bad_mailto() {
+        let disallowed = [
+            "file:///C:/Windows/System32/cmd.exe",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "ms-settings:privacy",
+            "ms-windows-store://home",
+            "shell:RecycleBinFolder",
+            "cmd:calc",
+            "C:\\Windows\\notepad.exe",
+        ];
+        for target in disallowed {
+            assert_eq!(
+                validate_open_target(target, false),
+                Err(OpenError::DisallowedScheme),
+                "expected DisallowedScheme for `{target}`"
+            );
+        }
+
+        assert_eq!(
+            validate_open_target("https://user:pass@example.com", false),
+            Err(OpenError::InvalidUrl)
+        );
+        assert_eq!(
+            validate_open_target("https://example.com\\evil.com", false),
+            Err(OpenError::InvalidUrl)
+        );
+        assert_eq!(
+            validate_open_target("mailto:a@b.com;bcc=evil@c.com", false),
+            Err(OpenError::InvalidMailto)
+        );
+        assert_eq!(
+            validate_open_target("mailto:a@b.com?cc=c@d.com", false),
+            Err(OpenError::InvalidMailtoParam)
+        );
+        assert_eq!(
+            validate_open_target("mailto:a@b.com?attach=secret.txt", false),
+            Err(OpenError::InvalidMailtoParam)
+        );
+        assert_eq!(
+            validate_open_target("mailto:a@b.com?subject=Hi%0d%0aBcc:x@y.com", false),
+            Err(OpenError::ControlChar)
+        );
+        assert_eq!(
+            validate_open_target("mailto:a@b.com", true),
+            Err(OpenError::MailtoBlockedInPrivateMode)
+        );
+    }
+
+    #[test]
+    fn handles_spoken_trailing_period_and_unknown_tlds() {
+        assert_eq!(
+            validate_open_target("Amazon.com.", false),
+            Ok(OpenTarget::Url("https://amazon.com".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("github.com/trending", false),
+            Ok(OpenTarget::Url("https://github.com/trending".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("Notes.", false),
+            Ok(OpenTarget::AppOrFolder("Notes".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("Downloads", false),
+            Ok(OpenTarget::AppOrFolder("Downloads".to_owned()))
+        );
+        // Unknown TLD must never be promoted to a URL.
+        assert_eq!(
+            validate_open_target("example.notarealtld", false),
+            Ok(OpenTarget::AppOrFolder("example.notarealtld".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("notes.local/path", false),
+            Ok(OpenTarget::AppOrFolder("notes.local/path".to_owned()))
+        );
+    }
+
+    #[test]
+    fn enforces_length_and_control_char_limits() {
+        let too_long = "a".repeat(MAX_OPEN_CHARS + 1);
+        assert_eq!(
+            validate_open_target(&too_long, false),
+            Err(OpenError::TooLong {
+                max_chars: MAX_OPEN_CHARS,
+            })
+        );
+        assert_eq!(
+            validate_open_target("Notepad\nrm", false),
+            Err(OpenError::ControlChar)
+        );
+    }
+}
