@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "confirm-cap",
+  "description": "Strictly minimal permissions for the confirmation pill window.",
+  "windows": ["confirm"],
+  "permissions": ["core:event:default"]
+}
