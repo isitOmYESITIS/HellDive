@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod session;
+
 /// Wire protocol version identifier.
 pub const PROTOCOL_VERSION: u32 = 1;
 
