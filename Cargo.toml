@@ -3,5 +3,14 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
+version = "0.1.0"
 edition = "2024"
+rust-version = "1.100.1"
 license = "Apache-2.0"
+repository = "https://github.com/isitOmYESITIS/HellDive"
+publish = false
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
