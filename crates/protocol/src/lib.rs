@@ -7,10 +7,11 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Size in bytes of the big-endian binary media header (`kind: u8`, `ts: f64`, `seq: u32`).
 pub const MEDIA_HEADER_LEN: usize = 13;
+pub mod session; 
 
 #[cfg(test)]
 mod tests {
-    use super::{MEDIA_HEADER_LEN, PROTOCOL_VERSION};
+    use super::{MEDIA_HEADER_LEN, PROTOCOL_VERSION};   
 
     #[test]
     fn protocol_constants_match_v1() {
