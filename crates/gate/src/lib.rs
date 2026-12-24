@@ -175,9 +175,10 @@ fn check_segment_words(words: &[String]) -> Option<GateReason> {
         .iter()
         .any(|word| word == "set-mppreference" || word == "add-mppreference");
     if has_defender_cmd
-        && words
-            .iter()
-            .any(|word| DEFENDER_FLAGS.contains(&word.as_str()))
+        && words.iter().any(|word| {
+            let flag = word.split(':').next().unwrap_or(word.as_str());
+            DEFENDER_FLAGS.contains(&flag)
+        })
     {
         return Some(GateReason {
             rule_id: "win.defender_tampering",
@@ -189,9 +190,10 @@ fn check_segment_words(words: &[String]) -> Option<GateReason> {
         .iter()
         .any(|word| word == "powershell" || word == "pwsh");
     if has_powershell
-        && words
-            .iter()
-            .any(|word| ENCODED_PS_FLAGS.contains(&word.as_str()))
+        && words.iter().any(|word| {
+            let flag = word.split(':').next().unwrap_or(word.as_str());
+            ENCODED_PS_FLAGS.contains(&flag)
+        })
     {
         return Some(GateReason {
             rule_id: "win.powershell_encoded_command",
@@ -207,7 +209,14 @@ fn strip_invisible_and_lowercase(input: &str) -> String {
     for ch in input.chars() {
         if matches!(
             ch,
-            '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{2060}' | '\u{feff}'
+            '\u{00ad}'
+                | '\u{200b}'
+                | '\u{200c}'
+                | '\u{200d}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{feff}'
         ) {
             continue;
         }
@@ -227,7 +236,24 @@ fn normalize_command_word(raw: &str) -> Option<String> {
         return Some(trimmed.to_owned());
     }
 
-    let basename = trimmed.rsplit(['\\', '/']).next().unwrap_or(trimmed);
+    // Split Windows backslash paths first, then catch switches glued directly
+    // onto a command verb with `/` (e.g., `del/f/q`, `rd/s/q`, `format/q`).
+    let after_backslash = trimmed.rsplit('\\').next().unwrap_or(trimmed);
+    let first_slash_part = after_backslash.split('/').next().unwrap_or(after_backslash);
+    let first_stem = strip_windows_exe_suffix(first_slash_part);
+    if DENY_COMMANDS.contains(&first_stem)
+        || matches!(
+            first_stem,
+            "powershell" | "pwsh" | "set-mppreference" | "add-mppreference"
+        )
+    {
+        return Some(first_stem.to_owned());
+    }
+
+    let basename = after_backslash
+        .rsplit('/')
+        .next()
+        .unwrap_or(after_backslash);
     let stem = strip_windows_exe_suffix(basename);
     if stem.is_empty() {
         return None;
@@ -291,6 +317,15 @@ mod tests {
             "pwsh -EncodedCommand AAA=",
             "powershell -ec AAA=",
             "fo\u{200b}rmat C:",
+            "de\u{00ad}l C:\\temp\\a.txt",
+            "d\u{202e}el C:\\temp\\a.txt",
+            "del/f/q C:\\temp\\a.txt",
+            "rd/s/q C:\\temp",
+            "format/q C:",
+            "shutdown/r/t 0",
+            "taskkill/f/im notepad.exe",
+            "Set-MpPreference -DisableRealtimeMonitoring:$true",
+            "powershell -enc:AAA=",
         ];
 
         for cmd in cases {

@@ -147,7 +147,10 @@ fn validate_http_url(scheme: &str, rest: &str) -> Result<OpenTarget, OpenError> 
     let authority = &after_slashes[..authority_end];
     let tail = &after_slashes[authority_end..];
 
-    if authority.is_empty() || authority.contains('@') || authority.chars().any(char::is_whitespace)
+    if authority.is_empty()
+        || authority.contains('@')
+        || authority.contains('\\')
+        || authority.chars().any(char::is_whitespace)
     {
         return Err(OpenError::InvalidUrl);
     }
@@ -190,6 +193,7 @@ fn validate_mailto(rest: &str) -> Result<OpenTarget, OpenError> {
         || domain.is_empty()
         || recipient.chars().any(char::is_whitespace)
         || domain.contains('@')
+        || recipient.contains(['#', ';'])
     {
         return Err(OpenError::InvalidMailto);
     }
@@ -312,6 +316,14 @@ mod tests {
         assert_eq!(
             validate_open_target("https://user:pass@example.com", false),
             Err(OpenError::InvalidUrl)
+        );
+        assert_eq!(
+            validate_open_target("https://example.com\\evil.com", false),
+            Err(OpenError::InvalidUrl)
+        );
+        assert_eq!(
+            validate_open_target("mailto:a@b.com;bcc=evil@c.com", false),
+            Err(OpenError::InvalidMailto)
         );
         assert_eq!(
             validate_open_target("mailto:a@b.com?cc=c@d.com", false),

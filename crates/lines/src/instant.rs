@@ -119,7 +119,30 @@ pub fn parse_instant<S: TypedTextSink + ?Sized>(
     private_mode: bool,
     sink: &mut S,
 ) -> Option<InstantCommand> {
-    let trimmed = input.trim().trim_end_matches(['.', '!', '?']).trim();
+    let raw_trimmed = input.trim();
+    if raw_trimmed.is_empty() {
+        return None;
+    }
+
+    // Preserve trailing punctuation for unquoted `type ...` utterances (e.g., `type hello!`).
+    let mut raw_parts = raw_trimmed.splitn(2, |c: char| c.is_ascii_whitespace());
+    if let (Some(verb), Some(rest)) = (raw_parts.next(), raw_parts.next())
+        && verb.eq_ignore_ascii_case("type")
+    {
+        let payload = strip_matching_outer_quotes(rest.trim());
+        if payload.is_empty() {
+            return None;
+        }
+        sink.record_typed_text(payload);
+        if payload.chars().count() > MAX_TYPE_CHARS {
+            return None;
+        }
+        return Some(InstantCommand::Type {
+            text: TypedText::new(payload.to_owned()),
+        });
+    }
+
+    let trimmed = raw_trimmed.trim_end_matches(['.', '!', '?']).trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -179,20 +202,6 @@ pub fn parse_instant<S: TypedTextSink + ?Sized>(
     if verb.eq_ignore_ascii_case("press") {
         let keys = parse_key_chord(rest).ok()?;
         return Some(InstantCommand::Press { keys });
-    }
-
-    if verb.eq_ignore_ascii_case("type") {
-        let text = strip_matching_outer_quotes(rest);
-        if text.is_empty() {
-            return None;
-        }
-        sink.record_typed_text(text);
-        if text.chars().count() > MAX_TYPE_CHARS {
-            return None;
-        }
-        return Some(InstantCommand::Type {
-            text: TypedText::new(text.to_owned()),
-        });
     }
 
     if verb.eq_ignore_ascii_case("open") {
@@ -441,6 +450,13 @@ mod tests {
             .expect("instant type command");
         assert!(!format!("{cmd:?}").contains("instant-secret"));
         assert_eq!(sink.recorded, vec!["instant-secret"]);
+
+        let punctuated =
+            parse_instant("type hello world!", None, false, &mut sink).expect("typed punctuation");
+        match punctuated {
+            InstantCommand::Type { text } => assert_eq!(text.as_str(), "hello world!"),
+            other => panic!("unexpected: {other:?}"),
+        }
 
         let press =
             parse_instant("press cmd+c", None, false, &mut sink).expect("instant press command");
