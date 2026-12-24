@@ -3,5 +3,25 @@
 version = 4
 
 [[package]]
+name = "helldive-decide"
+version = "0.1.0"
+
+[[package]]
+name = "helldive-gate"
+version = "0.1.0"
+
+[[package]]
+name = "helldive-lines"
+version = "0.1.0"
+
+[[package]]
+name = "helldive-privacy"
+version = "0.1.0"
+
+[[package]]
 name = "helldive-protocol"
+version = "0.1.0"
+
+[[package]]
+name = "helldive-providers"
 version = "0.1.0"
