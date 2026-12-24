@@ -1,0 +1,209 @@
+@import "tailwindcss";
+
+/*
+ * HellDive Design System — Obsidian Black & Shades of Emerald/Mint/Jade Green
+ * Modern, ultra-lightweight, zero-bloat Windows 11 Fluent-inspired glass aesthetic.
+ */
+@theme {
+  --color-hd-void: #020403;
+  --color-hd-black: #040806;
+  --color-hd-base: #070e0a;
+  --color-hd-surface: #0b1610;
+  --color-hd-elevated: #102117;
+  --color-hd-hover: #152c1f;
+
+  --color-hd-green-50: #ecfdf5;
+  --color-hd-green-100: #d1fae5;
+  --color-hd-green-200: #a7f3d0;
+  --color-hd-green-300: #6ee7b7;
+  --color-hd-green-400: #34d399;
+  --color-hd-green-500: #10b981;
+  --color-hd-green-600: #059669;
+  --color-hd-green-700: #047857;
+  --color-hd-green-800: #065f46;
+  --color-hd-green-900: #064e3b;
+  --color-hd-green-950: #022c22;
+
+  --color-hd-lime: #4ade80;
+  --color-hd-bright: #86efac;
+  --color-hd-sage: #7ea38d;
+  --color-hd-muted: #527360;
+  --color-hd-dim: #355041;
+
+  --color-hd-warn: #d9f99d;
+  --color-hd-amber: #eab308;
+  --color-hd-danger: #f43f5e;
+
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+  --hd-border: rgba(52, 211, 153, 0.14);
+  --hd-border-strong: rgba(52, 211, 153, 0.3);
+  --hd-border-glow: rgba(74, 222, 128, 0.55);
+  --hd-glass: rgba(6, 13, 9, 0.88);
+  --hd-shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(52, 211, 153, 0.14), 0 0 32px rgba(16, 185, 129, 0.08);
+  --hd-shadow-glow: 0 0 24px rgba(34, 197, 94, 0.22);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  color: var(--color-hd-green-50);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Transparent windows override body background with .hd-transparent */
+body.hd-transparent,
+body.hd-transparent #root {
+  background: transparent !important;
+  overflow: hidden;
+}
+
+body.hd-solid {
+  background: var(--color-hd-void);
+}
+
+/* Glass surface helpers */
+.hd-panel {
+  background: linear-gradient(180deg, rgba(11, 22, 16, 0.96) 0%, rgba(4, 9, 6, 0.98) 100%);
+  border: 1px solid var(--hd-border);
+  box-shadow: var(--hd-shadow-lg);
+}
+
+.hd-glass {
+  background: var(--hd-glass);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--hd-border);
+}
+
+.hd-card {
+  background: rgba(11, 22, 16, 0.78);
+  border: 1px solid var(--hd-border);
+}
+
+.hd-grid-bg {
+  background-image:
+    radial-gradient(circle at 50% 0%, rgba(16, 185, 129, 0.16), transparent 58%),
+    linear-gradient(rgba(52, 211, 153, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(52, 211, 153, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 28px 28px, 28px 28px;
+}
+
+/* Custom slim emerald scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(52, 211, 153, 0.2);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(52, 211, 153, 0.4);
+}
+
+/* Companion & UI motion (disabled automatically for prefers-reduced-motion) */
+@keyframes hd-pulse-ring {
+  0% {
+    transform: scale(0.82);
+    opacity: 0.75;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+@keyframes hd-shimmer {
+  0% {
+    transform: translateX(-120%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(220%) skewX(-18deg);
+  }
+}
+
+@keyframes hd-shake {
+  0%, 100% { transform: translateX(0); }
+  20% { transform: translateX(-7px); }
+  40% { transform: translateX(7px); }
+  60% { transform: translateX(-4px); }
+  80% { transform: translateX(4px); }
+}
+
+@keyframes hd-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+@keyframes hd-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes hd-dot-breathe {
+  0%, 100% { opacity: 1; box-shadow: 0 0 8px rgba(74, 222, 128, 0.75); }
+  50% { opacity: 0.55; box-shadow: 0 0 2px rgba(74, 222, 128, 0.3); }
+}
+
+.animate-hd-ring {
+  animation: hd-pulse-ring 1.7s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+.animate-hd-shimmer {
+  animation: hd-shimmer 1.8s ease-in-out infinite;
+}
+.animate-hd-shake {
+  animation: hd-shake 0.42s ease-out 1;
+}
+.animate-hd-float {
+  animation: hd-float 3.4s ease-in-out infinite;
+}
+.animate-hd-fade-up {
+  animation: hd-fade-up 0.22s ease-out both;
+}
+.animate-hd-breathe {
+  animation: hd-dot-breathe 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-hd-ring,
+  .animate-hd-shimmer,
+  .animate-hd-shake,
+  .animate-hd-float,
+  .animate-hd-fade-up,
+  .animate-hd-breathe {
+    animation: none !important;
+  }
+}
+
+/* Focus ring strictly emerald & high-contrast for keyboard / Narrator users */
+:focus-visible {
+  outline: 2px solid var(--color-hd-green-400);
+  outline-offset: 2px;
+}
