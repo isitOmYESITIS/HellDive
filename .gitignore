@@ -1,0 +1,53 @@
+# Rust build artifacts
+/target/
+**/target/
+*.rs.bk
+*.pdb
+
+# Node / Vite / Tauri
+node_modules/
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+*.tsbuildinfo
+
+# Local secrets, certs & env files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.snk
+
+# Local runtime DB, logs, runs & temp dirs
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+runs/
+logs/
+.scratch/
+.tools/
+dist/
+out/
+
+# Local model weights
+models/
+*.onnx
+*.bin
+*.gguf
+
+# Windows & IDE noise
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.vs/
+.idea/
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
