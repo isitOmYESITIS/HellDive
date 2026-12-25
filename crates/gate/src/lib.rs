@@ -15,6 +15,19 @@
 //!
 //! Severity is monotonic (`Deny > Ask > Allow`): no layer may downgrade a `Deny`
 //! or an `Ask`, and parse failures never allow.
+//!
+//! # Known Limits
+//! - **Web terminals inside browsers:** [`TargetKind::TextApp`] permits
+//!   ordinary text and only asks on command-shaped Layer-1 matches, so
+//!   non-command-shaped or interactive web-terminal input can slip through.
+//! - **Git config hooks during safe-listed `git` commands:** `git status`,
+//!   `git diff`, `git log`, and `git rev-parse` can still invoke configured
+//!   hooks/helpers (e.g., `core.fsmonitor`, `diff.external`, pagers) from a
+//!   repository or global git config.
+//! - **Prose typed into `explorer.exe`:** because `explorer.exe` stays
+//!   [`TargetKind::CommandContext`], ordinary prose typed into Explorer (e.g.,
+//!   rename or search boxes) returns `Ask` or can be denied if it starts with a
+//!   blocked command word.
 
 #![forbid(unsafe_code)]
 
@@ -343,7 +356,7 @@ mod tests {
             assert!(!verdict.is_allowed());
         }
 
-        // Shift+Delete and Ctrl+Enter always Ask everywhere (even PlainTextEditor).
+        // Shift+Delete, Ctrl+Enter, Ctrl+NumpadEnter, and Win+X always Ask everywhere.
         for exe in [
             Some("notepad.exe"),
             Some("chrome.exe"),
@@ -354,7 +367,75 @@ mod tests {
                 evaluate(&key_in_exe(exe, &["shift", "delete"], false)).requires_confirmation()
             );
             assert!(evaluate(&key_in_exe(exe, &["ctrl", "enter"], true)).requires_confirmation());
+            assert!(
+                evaluate(&key_in_exe(exe, &["ctrl", "numpadenter"], false)).requires_confirmation()
+            );
+            assert!(evaluate(&key_in_exe(exe, &["win", "x"], false)).requires_confirmation());
         }
+        assert!(
+            evaluate(&key_in_exe(Some("notepad.exe"), &["super", "x"], false))
+                .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("notepad.exe"), &["meta", "x"], false))
+                .requires_confirmation()
+        );
+
+        // Enter equivalents (`enter`, `numpadenter`, `ctrl+m`, `ctrl+j`):
+        // - CommandContext: always Ask regardless of focus flag.
+        for exe in [
+            Some("cmd.exe"),
+            Some("code.exe"),
+            Some("explorer.exe"),
+            None,
+        ] {
+            for focus in [false, true] {
+                for chord in [
+                    &["enter"][..],
+                    &["numpadenter"][..],
+                    &["ctrl", "m"][..],
+                    &["ctrl", "j"][..],
+                ] {
+                    assert!(
+                        evaluate(&key_in_exe(exe, chord, focus)).requires_confirmation(),
+                        "expected Ask for {chord:?} in {exe:?} (focus={focus})"
+                    );
+                }
+            }
+        }
+        // - TextApp: Ask when focused on a text input; PlainTextEditor: allowed.
+        for chord in [
+            &["enter"][..],
+            &["numpadenter"][..],
+            &["ctrl", "m"][..],
+            &["ctrl", "j"][..],
+        ] {
+            assert!(evaluate(&key_in_exe(Some("chrome.exe"), chord, true)).requires_confirmation());
+            assert!(evaluate(&key_in_exe(Some("notepad.exe"), chord, true)).is_allowed());
+        }
+
+        // CommandContext paste and history-recall chords always Ask.
+        for exe in [Some("cmd.exe"), Some("code.exe"), None] {
+            for chord in [
+                &["ctrl", "v"][..],
+                &["ctrl", "shift", "v"][..],
+                &["shift", "insert"][..],
+                &["up"][..],
+                &["down"][..],
+                &["f7"][..],
+                &["f8"][..],
+                &["ctrl", "r"][..],
+            ] {
+                assert!(
+                    evaluate(&key_in_exe(exe, chord, false)).requires_confirmation(),
+                    "expected Ask for {chord:?} in CommandContext {exe:?}"
+                );
+            }
+        }
+        // Paste and arrow navigation remain allowed in PlainTextEditor.
+        assert!(evaluate(&key_in_exe(Some("notepad.exe"), &["ctrl", "v"], true)).is_allowed());
+        assert!(evaluate(&key_in_exe(Some("notepad.exe"), &["up"], true)).is_allowed());
+        assert!(evaluate(&key_in_exe(Some("notepad.exe"), &["down"], true)).is_allowed());
 
         // Plain Delete does NOT Ask in PlainTextEditor, only elsewhere.
         assert!(evaluate(&key_in_exe(Some("notepad.exe"), &["delete"], true)).is_allowed());

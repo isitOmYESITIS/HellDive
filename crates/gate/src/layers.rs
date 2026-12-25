@@ -1055,7 +1055,7 @@ fn check_layer2(
             let has_win = has_any(&["win", "lwin", "rwin", "super", "meta", "windows"]);
             let has_cmd = has_any(&["cmd", "command"]);
             let has_del = has_any(&["del", "delete"]);
-            let has_enter = has_any(&["enter", "return", "ret"]);
+            let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
 
             if has_ctrl && has_alt && has_del {
                 return deny("win.system_chord_blocked", "Blocked Ctrl+Alt+Del chord.");
@@ -1112,8 +1112,57 @@ fn check_layer2(
                 );
             }
 
-            let is_plain_enter = lower.len() == 1 && has_enter;
-            if is_plain_enter
+            if has_win && has("x") {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "win.power_user_chord",
+                        "Win+X opens the power-user menu and always requires confirmation.",
+                    ),
+                );
+            }
+
+            let is_single_enter = lower.len() == 1 && has_enter;
+            let is_ctrl_m_or_j = lower.len() == 2 && (has_ctrl || has_cmd) && has_any(&["m", "j"]);
+            let is_enter_equiv = is_single_enter || is_ctrl_m_or_j;
+
+            if target == TargetKind::CommandContext {
+                if is_enter_equiv {
+                    verdict = combine(
+                        verdict,
+                        ask(
+                            "gate.command_context_enter",
+                            "Enter (or numpadenter / Ctrl+M / Ctrl+J) always requires confirmation in a command context.",
+                        ),
+                    );
+                }
+
+                let is_paste = (lower.len() == 2 && (has_ctrl || has_cmd) && has("v"))
+                    || (lower.len() == 3 && (has_ctrl || has_cmd) && has_shift && has("v"))
+                    || (lower.len() == 2 && has_shift && has_any(&["insert", "ins"]));
+                if is_paste {
+                    verdict = combine(
+                        verdict,
+                        ask(
+                            "gate.command_context_paste",
+                            "Paste chords in a command context always require confirmation.",
+                        ),
+                    );
+                }
+
+                let is_history = (lower.len() == 1
+                    && has_any(&["up", "arrowup", "down", "arrowdown", "f7", "f8"]))
+                    || (lower.len() == 2 && (has_ctrl || has_cmd) && has("r"));
+                if is_history {
+                    verdict = combine(
+                        verdict,
+                        ask(
+                            "gate.command_context_history",
+                            "History recall shortcuts in a command context always require confirmation.",
+                        ),
+                    );
+                }
+            } else if is_enter_equiv
                 && *ax_focus_is_text_input
                 && !frontmost_exe
                     .as_deref()
@@ -1123,7 +1172,7 @@ fn check_layer2(
                     verdict,
                     ask(
                         "gate.chat_enter",
-                        "Enter/Return in focused text field outside allowlisted editors requires confirmation.",
+                        "Enter/Return (or numpadenter / Ctrl+M / Ctrl+J) in focused text field outside allowlisted editors requires confirmation.",
                     ),
                 );
             }
