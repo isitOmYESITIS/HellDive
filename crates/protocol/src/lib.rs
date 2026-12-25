@@ -3,13 +3,14 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod commands;
+pub mod media;
 pub mod session;
+pub mod traits;
 
 /// Wire protocol version identifier.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Size in bytes of the big-endian binary media header (`kind: u8`, `ts: f64`, `seq: u32`).
-pub const MEDIA_HEADER_LEN: usize = 13;
+pub use media::MEDIA_HEADER_LEN;
 
 #[cfg(test)]
 mod tests {
