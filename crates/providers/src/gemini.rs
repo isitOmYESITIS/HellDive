@@ -112,7 +112,8 @@ impl fmt::Debug for GeminiProvider {
 
 impl GeminiProvider {
     pub fn new(config: GeminiConfig, redactor: SharedRedactor) -> Result<Self, ProviderError> {
-        redactor.remember_secret(&config.api_key);
+        let api_key = config.api_key.trim().to_owned();
+        redactor.remember_secret(&api_key);
 
         let model = config.model.trim();
         if model.is_empty()
@@ -126,7 +127,7 @@ impl GeminiProvider {
                 "Gemini model ID is empty or contains invalid URL path characters",
             ));
         }
-        if config.api_key.trim().is_empty() {
+        if api_key.is_empty() {
             return Err(scrub_error(
                 &redactor,
                 ProviderErrorKind::Auth,
@@ -141,7 +142,7 @@ impl GeminiProvider {
 
         Ok(Self {
             id: format!("gemini:{model}"),
-            api_key: config.api_key,
+            api_key,
             endpoint_url: format!("{base_url}/v1beta/models/{model}:streamGenerateContent?alt=sse"),
             thinking_budget: config.thinking_budget,
             client,

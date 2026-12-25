@@ -112,7 +112,8 @@ impl fmt::Debug for OpenRouterProvider {
 
 impl OpenRouterProvider {
     pub fn new(config: OpenRouterConfig, redactor: SharedRedactor) -> Result<Self, ProviderError> {
-        redactor.remember_secret(&config.api_key);
+        let api_key = config.api_key.trim().to_owned();
+        redactor.remember_secret(&api_key);
 
         let model = config.model.trim();
         if model.is_empty() {
@@ -122,7 +123,7 @@ impl OpenRouterProvider {
                 "OpenRouter model ID must not be empty",
             ));
         }
-        if config.api_key.trim().is_empty() {
+        if api_key.is_empty() {
             return Err(scrub_error(
                 &redactor,
                 ProviderErrorKind::Auth,
@@ -138,7 +139,7 @@ impl OpenRouterProvider {
         Ok(Self {
             id: format!("openrouter:{model}"),
             model: model.to_owned(),
-            api_key: config.api_key,
+            api_key,
             endpoint_url: format!("{base_url}/api/v1/chat/completions"),
             coord_space: config.coord_space,
             last_provider: Mutex::new(None),

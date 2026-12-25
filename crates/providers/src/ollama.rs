@@ -194,7 +194,7 @@ impl OllamaProvider {
                 None
             } else {
                 redactor.remember_secret(trimmed);
-                Some(k)
+                Some(trimmed.to_owned())
             }
         });
 

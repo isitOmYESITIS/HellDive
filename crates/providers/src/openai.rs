@@ -119,8 +119,9 @@ impl OpenAiProvider {
     /// Builds the provider and registers `config.api_key` with `redactor`
     /// immediately so no error message can ever leak the key.
     pub fn new(config: OpenAiConfig, redactor: SharedRedactor) -> Result<Self, ProviderError> {
-        // Register the key before any validation that could return an error.
-        redactor.remember_secret(&config.api_key);
+        let api_key = config.api_key.trim().to_owned();
+        // Register the trimmed key before any validation that could return an error.
+        redactor.remember_secret(&api_key);
 
         let model = config.model.trim();
         if model.is_empty() {
@@ -130,7 +131,7 @@ impl OpenAiProvider {
                 "OpenAI model ID must not be empty",
             ));
         }
-        if config.api_key.trim().is_empty() {
+        if api_key.is_empty() {
             return Err(scrub_error(
                 &redactor,
                 ProviderErrorKind::Auth,
@@ -146,7 +147,7 @@ impl OpenAiProvider {
         Ok(Self {
             id: format!("openai:{model}"),
             model: model.to_owned(),
-            api_key: config.api_key,
+            api_key,
             endpoint_url: format!("{base_url}/v1/responses"),
             client,
             idle_timeout: config.idle_timeout,
@@ -1118,5 +1119,16 @@ mod tests {
         assert!(!err.message.contains("KEY-987654"));
         assert!(!err.message.contains(fake_key));
         assert!(err.message.len() <= super::MAX_ERROR_MESSAGE_CHARS + 32);
+    }
+
+    #[test]
+    fn trims_and_registers_trimmed_api_key_in_redactor() {
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        let cfg = OpenAiConfig::new("test-model", "  fake-padded-secret-42  ");
+        let _provider = OpenAiProvider::new(cfg, redactor.clone()).expect("ok");
+        assert_eq!(
+            redactor.scrub_for_storage("echo fake-padded-secret-42"),
+            format!("echo {}", helldive_privacy::SECRET_PLACEHOLDER)
+        );
     }
 }

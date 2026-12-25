@@ -44,7 +44,11 @@ pub enum StreamAction {
 /// Validates a provider base URL and returns it without trailing slashes.
 pub fn validate_base_url(raw: &str, allow_cleartext_remote: bool) -> Result<String, ProviderError> {
     let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
         return Err(bad_url("base URL is empty or contains invalid characters"));
     }
 
@@ -422,6 +426,8 @@ mod tests {
         assert!(validate_base_url("http://example.com", false).is_err());
         assert!(validate_base_url("http://example.com", true).is_ok());
         assert!(validate_base_url("https://user:pass@api.openai.com", false).is_err());
+        assert!(validate_base_url("http://127.0.0.1\\@evil.example", false).is_err());
+        assert!(validate_base_url("http://localhost\\evil.example", false).is_err());
         assert!(validate_base_url("ftp://api.openai.com", false).is_err());
 
         assert!(is_loopback_host("localhost."));

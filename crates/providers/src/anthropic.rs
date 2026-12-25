@@ -113,7 +113,8 @@ impl fmt::Debug for AnthropicProvider {
 
 impl AnthropicProvider {
     pub fn new(config: AnthropicConfig, redactor: SharedRedactor) -> Result<Self, ProviderError> {
-        redactor.remember_secret(&config.api_key);
+        let api_key = config.api_key.trim().to_owned();
+        redactor.remember_secret(&api_key);
 
         let model = config.model.trim();
         if model.is_empty() {
@@ -123,7 +124,7 @@ impl AnthropicProvider {
                 "Anthropic model ID must not be empty",
             ));
         }
-        if config.api_key.trim().is_empty() {
+        if api_key.is_empty() {
             return Err(scrub_error(
                 &redactor,
                 ProviderErrorKind::Auth,
@@ -147,7 +148,7 @@ impl AnthropicProvider {
         Ok(Self {
             id: format!("anthropic:{model}"),
             model: model.to_owned(),
-            api_key: config.api_key,
+            api_key,
             api_version: api_version.to_owned(),
             endpoint_url: format!("{base_url}/v1/messages"),
             client,
