@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::commands::{CommandResults, ComputerCommands, InputTextAppend};
+
 /// Scope of screen capture for a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -102,9 +104,9 @@ pub enum ClientEvent {
     #[serde(rename = "session.create")]
     SessionCreate(SessionCreate),
     #[serde(rename = "input.text.append")]
-    InputTextAppend(crate::commands::InputTextAppend),
+    InputTextAppend(InputTextAppend),
     #[serde(rename = "computer.command.results")]
-    CommandResults(crate::commands::CommandResults),
+    CommandResults(CommandResults),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +115,7 @@ pub enum BrainEvent {
     #[serde(rename = "session.created")]
     SessionCreated(SessionCreated),
     #[serde(rename = "computer.commands")]
-    ComputerCommands(crate::commands::ComputerCommands),
+    ComputerCommands(ComputerCommands),
 }
 
 #[cfg(test)]
