@@ -1,20 +1,159 @@
-# HellDive
+<div align="center">
+  <img src="apps/desktop/public/helldive-mark.svg" alt="HellDive mark" width="64" height="64" />
+  <h1>HellDive</h1>
+  <p><strong>Open-source, model-agnostic, privacy-first Windows desktop agent.</strong></p>
+  <p>Pure Rust backend · Tauri v2 + SolidJS desktop shell · Windows 10 (2004+) &amp; Windows 11 (<code>x86_64</code>)</p>
+  <p>
+    <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-18181b?style=flat-square&logo=windows&logoColor=22c55e" alt="Windows 10/11 x64" />
+    <img src="https://img.shields.io/badge/rust-1.100.1-18181b?style=flat-square&logo=rust&logoColor=22c55e" alt="Rust 1.100.1" />
+    <img src="https://img.shields.io/badge/desktop-Tauri%20v2-18181b?style=flat-square&logo=tauri&logoColor=22c55e" alt="Tauri v2" />
+    <img src="https://img.shields.io/badge/license-Apache--2.0-22c55e?style=flat-square" alt="Apache-2.0 License" />
+  </p>
+</div>
 
-**Open-source, model-agnostic, privacy-first Windows alternative to OpenAI Skydive.**
+---
 
-Built cleanly from scratch in **pure Rust + Tauri v2 + SolidJS + Tailwind CSS v4** — targeting **Windows 10 (2004+) & Windows 11 (`x86_64`)**. No bundled Python runtime. Zero remote telemetry. Licensed under **Apache-2.0**.
+HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Status:** Planning phase — repository initialized with the master plan and 4-person team split.
+> **Project status:** Active early development (M0–M1). Core wire protocol, command parser, Layer 1–4 safety gate, and the Tauri v2 + SolidJS desktop UI are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, and live provider transport are being built next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
-## Documents
+## Key Principles
 
-- [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md) — Complete engineering, safety, voice, Tauri v2 GUI, installer (WiX MSI + NSIS), CI/CD, and launch plan.
-- [TEAM_SPLIT.md](./TEAM_SPLIT.md) — Balanced 4-person ownership split, parallel M0–M5 milestone matrix, integration rules, and starter `CODEOWNERS`.
+- **Windows-only, native architecture:** Designed around `Windows.Graphics.Capture`, D3D11, UI Automation, paced `SendInput`, low-level keyboard/mouse hooks, WASAPI, and Windows Credential Manager. No bundled Python runtime or cross-platform abstraction bloat.
+- **Model-agnostic:** Bring your own API key (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek), run local vision models through Ollama, or use the offline Demo mode.
+- **Fail-closed safety by default:** Every action is evaluated through a pure, zero-I/O safety gate before execution. Parse errors, invalid risk scores, oversized payloads, and regex backtrack limits never allow an action.
+- **Privacy without telemetry:** Zero remote analytics or tracking. Secrets are write-only at the UI boundary and redacted in `Debug` implementations. The overlay excludes itself from screen capture via `WDA_EXCLUDEFROMCAPTURE`.
 
-## Planned Stack
+## Execution Modes
 
-- **Platform:** Windows 10 (2004+) / Windows 11 (`x86_64`)
-- **Backend / Brain:** Pure Rust (`tokio`, `Windows.Graphics.Capture` + D3D11, UI Automation, paced `SendInput`, `WH_KEYBOARD_LL`/`WH_MOUSE_LL`, WASAPI)
-- **Desktop GUI:** Tauri v2 + SolidJS + TypeScript + Vite + Tailwind CSS v4
-- **Installers:** WiX MSI & NSIS
-- **License:** Apache-2.0
+| Mode | Behavior | Moves User Pointer |
+| :--- | :--- | :---: |
+| **Dry-run** | Plans steps and draws targets on screen; posts zero clicks or keystrokes. | No |
+| **Background** | Targets a specific app through UI Automation and scoped input. | No |
+| **Drive** | Uses the real mouse and keyboard (opt-in; moving or typing pauses immediately). | Yes |
+| **Guide** | Explains and annotates on screen with boxes, arrows, steps, and notes. | No |
+
+## Safety & Privacy Model
+
+- **Target-aware Layer 1–4 gate (`crates/gate`):**
+  - `CommandContext` (terminals, shells, Run box, `code.exe`, `explorer.exe`, uncontextualized text, and unknown apps): hard-denies destructive Windows/POSIX commands (with de-obfuscation for carets, backticks, quotes, line continuations, fullwidth ASCII, bidi marks, static `%COMSPEC%`, wrapper unwrapping, and colon-attached flags). Only an explicit exact read-only safe list returns `Allow`; everything else requires confirmation.
+  - `TextApp` (browsers, chat, and email apps): permits ordinary text; command-shaped text requires confirmation because browsers can host web terminals.
+  - `PlainTextEditor` (`notepad.exe`, `wordpad.exe`, `winword.exe`): prose is never hard-denied; script-shaped commands ask for confirmation.
+- **Monotonic verdicts:** `Deny > Ask > Allow`. No downstream layer can downgrade an `Ask` or `Deny`, and Layer 2/Layer 4 protections (credentials, payments, closing windows, `Shift+Delete`, `Ctrl+Enter`, `Win+X`, `Ctrl+Alt+Del`) hold even when general confirmations are turned off.
+- **Anti-type-ahead confirmation capsule:** Non-activating floating prompt (`WS_EX_NOACTIVATE`) with a `350 ms` arming delay and no `Enter`-to-approve shortcut.
+- **Redaction by default:** `WireCommand` redacts `type`/`write` payloads and base64 blobs in `Debug`; `MediaFrame` summarizes payloads as `[N bytes]` and enforces a `16 MiB` limit (`MAX_MEDIA_PAYLOAD_LEN`) atomically before encoding or returning decoded slices.
+- **Global kill switch:** `Esc` pressed twice within 1 second is reserved across all modes to halt active execution and release held inputs.
+
+## Component Status
+
+| Path | Role | Status | Tests |
+| :--- | :--- | :--- | :---: |
+| `crates/protocol` | Wire envelopes (`SessionCreate`, `ClientEvent`, `BrainEvent`), command structs, binary media codec (`>BdI`, `16 MiB` cap), dyn-compatible async trait seams | Implemented | 21 |
+| `crates/lines` | Line-stream command parser, coordinate transforms (`Pixels` / `Norm1000`), key normalization, safe URL/`mailto:` validator, instant commands | Implemented | 21 |
+| `crates/gate` | Pure zero-I/O Layers 1–4 safety gate, shell de-obfuscation, backtrack-capped `fancy-regex` rules, target-aware policy | Implemented | 13 |
+| `crates/decide` | Fast safety/routing decider crate seam | Scaffolded | — |
+| `crates/privacy` | Frame masking and privacy policy crate seam | Scaffolded | — |
+| `crates/providers` | Model adapter crate seam | Scaffolded | — |
+| `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell (popover, onboarding, settings, history, overlay, confirmation pill, browser preview studio) | Implemented (mock IPC) | Build + Clippy |
+
+## Repository Structure
+
+```text
+HellDive/
+├── apps/
+│   └── desktop/
+│       ├── public/
+│       │   ├── cursors/           # 1x/2x HiDPI cursor assets (GPL-3.0, see ATTRIBUTION.txt)
+│       │   ├── fonts/             # Bundled JetBrains Mono fallback (SIL OFL 1.1)
+│       │   └── helldive-mark.svg  # Clean-room dot/ring companion mark (Apache-2.0)
+│       ├── src/
+│       │   ├── confirm/           # Floating non-activating confirmation capsule
+│       │   ├── history/           # Day-grouped history + 6-clock timing breakdown
+│       │   ├── onboarding/        # 5-step setup flow with disclosure & readiness checks
+│       │   ├── overlay/           # Click-through annotation & companion overlay
+│       │   ├── popover/           # Compact tray popover (ask, modes, Live, timeline)
+│       │   ├── preview/           # Browser preview studio (?window=preview)
+│       │   ├── settings/          # 7-pane settings window
+│       │   ├── shared/            # IPC bridge, types, primitives, HellDiveMark
+│       │   └── styles/            # Design tokens, Win11 font stack, cursor bindings
+│       └── src-tauri/             # Separate Cargo workspace for Tauri v2 shell & Win32 styles
+├── crates/
+│   ├── decide/
+│   ├── gate/
+│   ├── lines/
+│   ├── privacy/
+│   ├── protocol/
+│   └── providers/
+├── Cargo.toml                     # Root Rust workspace (edition 2024, locked deps)
+├── deny.toml                      # Dependency license/advisory policy
+├── HELLDIVE_PLAN.md               # Master engineering, safety, CI/CD, and launch plan
+├── TEAM_SPLIT.md                  # 4-person ownership split and milestone matrix
+├── LICENSE                        # Apache-2.0
+├── NOTICE                         # Project attribution
+└── rust-toolchain.toml            # Pinned Rust 1.100.1 (x86_64-pc-windows-msvc)
+```
+
+## Development Setup
+
+### Prerequisites (Windows `x86_64`)
+
+- **Windows 10 (2004+)** or **Windows 11** (`x86_64`)
+- **Visual Studio 2022 Build Tools** with the `Desktop development with C++` (`VCTools`) workload and Windows 10/11 SDK
+- **Rust `1.100.1`** (`x86_64-pc-windows-msvc`) with `clippy` and `rustfmt` (pinned via `rust-toolchain.toml`)
+- **Node.js** (LTS / current) and **npm**
+- **WebView2 Runtime** (pre-installed on Windows 11)
+
+### Verify the Rust Workspace
+
+```powershell
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+```
+
+### Run or Build the Desktop UI
+
+```powershell
+cd apps/desktop
+npm ci
+
+# Browser preview studio with mock IPC (http://localhost:1420)
+npm run dev
+
+# Typecheck + production frontend build
+npm run build
+```
+
+### Check the Tauri v2 Shell
+
+```powershell
+cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --all --check
+cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+
+The desktop shell is configured in [tauri.conf.json](./apps/desktop/src-tauri/tauri.conf.json) with strict CSP (`default-src 'self'; font-src 'self'`), least-privilege per-window capabilities, single-instance locking, system tray integration, and both **WiX MSI** and **NSIS** Windows installer targets.
+
+## Typography & Third-Party Assets
+
+- **Fonts:** Uses native Windows 11 fonts (`Segoe UI Variable Text` / `Segoe UI Variable Display` for UI and `Cascadia Mono` for monospace tokens). Four `JetBrains Mono` `.woff2` weights are bundled locally as a fallback for older Windows 10 systems under the **SIL Open Font License 1.1** ([OFL.txt](./apps/desktop/public/fonts/OFL.txt)).
+- **App & Companion Mark:** Original clean-room dot/ring vector and raster icons (`apps/desktop/public/helldive-mark.svg`, `apps/desktop/src-tauri/icons/`) under **Apache-2.0**.
+- **In-App Cursors:** Rasterized 1×/2× HiDPI cursor PNGs in `apps/desktop/public/cursors/` are derived from [ful1e5/Google_Cursor](https://github.com/ful1e5/Google_Cursor) and remain separately licensed under **GPL-3.0** — see [ATTRIBUTION.txt](./apps/desktop/public/cursors/ATTRIBUTION.txt) and [LICENSE-GPL3.txt](./apps/desktop/public/cursors/LICENSE-GPL3.txt).
+
+## Planning & Team Docs
+
+- [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md) — Full architecture, safety, voice, capture, UI, installer (WiX MSI + NSIS), CI/CD, and release plan.
+- [TEAM_SPLIT.md](./TEAM_SPLIT.md) — 4-person ownership split, parallel M0–M5 milestone schedule, integration rules, and starter `CODEOWNERS`.
+
+## Contributing
+
+Keep PRs scoped to a branch (`p1/*`–`p4/*`), pin exact dependency versions (`--locked`), preserve existing author commits, and pass these checks before opening a PR:
+
+- `cargo fmt --all --check`
+- `cargo clippy --locked --workspace --all-targets -- -D warnings`
+- `cargo test --locked --workspace`
+- `npm run build` (inside `apps/desktop` when touching UI code)
+- `cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` (when touching Tauri shell code)
+
+## License
+
+HellDive source code is licensed under the **Apache License, Version 2.0** — see [LICENSE](./LICENSE) and [NOTICE](./NOTICE). Bundled font and cursor assets retain their respective licenses noted above.
