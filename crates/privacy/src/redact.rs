@@ -73,9 +73,21 @@ static KNOWN_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)(?:^|[^A-Za-z0-9_-])["']?(?:[A-Za-z0-9_-]+[_-])?(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|token|secret|password|passwd)["']?\s*[:=]\s*["']?([^\s"',;&}]{4,})"#,
+        r#"(?i)(?:^|[^A-Za-z0-9_-])["']?(?:[A-Za-z0-9_-]+[_-])?(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|token|secret|password|passwd)["']?\s*[:=]\s*(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)'|([^\s"',;&}]{4,}))"#,
     )
     .expect("valid static regex")
+});
+
+static ENV_NAME_KV_RE: LazyLock<Regex> = LazyLock::new(|| {
+    let names = KNOWN_SECRET_ENV_NAMES
+        .iter()
+        .map(|name| regex::escape(name))
+        .collect::<Vec<_>>()
+        .join("|");
+    let pattern = format!(
+        r#"(?i)(?:^|[^A-Za-z0-9_-])["']?(?:{names})["']?\s*[:=]\s*(?:"((?:\\.|[^"\\])+)"|'((?:\\.|[^'\\])+)'|([^\s"',;&}}]+))"#,
+    );
+    Regex::new(&pattern).expect("valid static env-name regex")
 });
 
 /// Sensitivity label emitted in `[typed N chars: kind]`.
@@ -196,13 +208,15 @@ impl SecretScrubber {
             });
         }
 
-        for caps in KV_SECRET_RE.captures_iter(input) {
-            if let Some(val) = caps.get(1) {
-                spans.push(Span {
-                    start: val.start(),
-                    end: val.end(),
-                    priority: SpanPriority::Secret,
-                });
+        for re in [&*KV_SECRET_RE, &*ENV_NAME_KV_RE] {
+            for caps in re.captures_iter(input) {
+                if let Some(val) = caps.get(1).or_else(|| caps.get(2)).or_else(|| caps.get(3)) {
+                    spans.push(Span {
+                        start: val.start(),
+                        end: val.end(),
+                        priority: SpanPriority::Secret,
+                    });
+                }
             }
         }
     }
@@ -661,6 +675,41 @@ mod tests {
             scrubber.scrub(r#"{"x-api-key":"fakeHyphenJson789"}"#),
             format!(r#"{{"x-api-key":"{SECRET_PLACEHOLDER}"}}"#)
         );
+
+        // Quoted secret values containing spaces (and escaped quotes) redact
+        // completely up to their closing quote.
+        assert_eq!(
+            scrubber.scrub(r#"api_key="my secret with spaces""#),
+            format!(r#"api_key="{SECRET_PLACEHOLDER}""#)
+        );
+        assert_eq!(
+            scrubber.scrub("password='single quoted pass phrase'"),
+            format!("password='{SECRET_PLACEHOLDER}'")
+        );
+        assert_eq!(
+            scrubber.scrub(r#"{"password": "one \"two\" three"}"#),
+            format!(r#"{{"password": "{SECRET_PLACEHOLDER}"}}"#)
+        );
+
+        // Every name in KNOWN_SECRET_ENV_NAMES is scrubbed in both `=` and `: `.
+        for env_name in super::KNOWN_SECRET_ENV_NAMES {
+            let fake = format!("fakeValFor_{env_name}_99");
+            assert_eq!(
+                scrubber.scrub(&format!("{env_name}={fake}")),
+                format!("{env_name}={SECRET_PLACEHOLDER}"),
+                "failed `=` for {env_name}"
+            );
+            assert_eq!(
+                scrubber.scrub(&format!("{env_name}: {fake}")),
+                format!("{env_name}: {SECRET_PLACEHOLDER}"),
+                "failed `: ` for {env_name}"
+            );
+            assert_eq!(
+                scrubber.scrub(&format!(r#"{env_name}="with spaces {fake}""#)),
+                format!(r#"{env_name}="{SECRET_PLACEHOLDER}""#),
+                "failed quoted spaces for {env_name}"
+            );
+        }
 
         // Harmless text must NOT be redacted.
         for harmless in [

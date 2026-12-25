@@ -5,6 +5,9 @@
 //! strictly isolated in `win_process`.
 //!
 //! # Known Misses
+//! - `Authorization: Basic ...` credentials.
+//! - CLI flag secrets such as `--api-key VALUE`.
+//! - JSON escaped twice (double-escaped secret or typed-text values).
 //! - Encoded or transformed copies of secrets/typed text (Base64, hex,
 //!   double-URL-encoded, reversed, ROT13).
 //! - Secrets split character-by-character or logged as partial substrings
