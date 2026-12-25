@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod commands;
 pub mod session;
 
 /// Wire protocol version identifier.

@@ -101,6 +101,10 @@ pub struct SessionCreated {
 pub enum ClientEvent {
     #[serde(rename = "session.create")]
     SessionCreate(SessionCreate),
+    #[serde(rename = "input.text.append")]
+    InputTextAppend(crate::commands::InputTextAppend),
+    #[serde(rename = "computer.command.results")]
+    CommandResults(crate::commands::CommandResults),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -108,6 +112,8 @@ pub enum ClientEvent {
 pub enum BrainEvent {
     #[serde(rename = "session.created")]
     SessionCreated(SessionCreated),
+    #[serde(rename = "computer.commands")]
+    ComputerCommands(crate::commands::ComputerCommands),
 }
 
 #[cfg(test)]
