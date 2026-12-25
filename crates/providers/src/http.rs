@@ -1,0 +1,438 @@
+//! Shared HTTP client builder, URL guard, error scrubbing/truncation, and
+//! bounded SSE streaming runner reused across provider adapters.
+//!
+//! - Redirects are disabled (`Policy::none()`) so API keys and screenshots only
+//!   ever go to the configured host.
+//! - Rejects `user:pass@host` credentials in URLs and cleartext `http://` to
+//!   non-loopback hosts (unless `allow_cleartext_remote` is explicitly true).
+//! - Bypasses system proxies for loopback hosts (`localhost`, `localhost.`,
+//!   `127.*.*.*`, `::1`, `[::1]`, `::ffff:127.0.0.1`).
+
+use std::net::IpAddr;
+use std::time::{Duration, Instant};
+
+use futures_util::StreamExt as _;
+use helldive_privacy::{SECRET_PLACEHOLDER, SharedRedactor};
+use helldive_protocol::traits::{ProviderError, ProviderErrorKind, ProviderTiming};
+use reqwest::redirect::Policy;
+
+use crate::sse::SseParser;
+
+/// Default total HTTP request timeout (matches local-server guidance in plan).
+pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Default idle timeout when an open stream stops sending bytes.
+pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Default single-retry backoff before the first emitted delta.
+pub const DEFAULT_BLIP_DELAY: Duration = Duration::from_millis(200);
+
+/// Maximum bytes read from a non-2xx HTTP error response body (bounds memory).
+pub const MAX_ERROR_BODY_READ_BYTES: usize = 64 * 1024;
+
+/// Maximum characters kept in a scrubbed HTTP error message after redaction.
+pub const MAX_ERROR_MESSAGE_CHARS: usize = 2048;
+
+/// Control action returned by an adapter's per-event handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamAction {
+    Continue,
+    EndStream,
+    BreakEarly,
+}
+
+/// Validates a provider base URL and returns it without trailing slashes.
+pub fn validate_base_url(raw: &str, allow_cleartext_remote: bool) -> Result<String, ProviderError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+    {
+        return Err(bad_url("base URL is empty or contains invalid characters"));
+    }
+
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(bad_url("base URL must include http:// or https:// scheme"));
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower != "https" && scheme_lower != "http" {
+        return Err(bad_url("base URL scheme must be https or http"));
+    }
+
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() {
+        return Err(bad_url("base URL is missing a host"));
+    }
+    if authority.contains('@') {
+        return Err(bad_url("base URL must not embed user:pass@ credentials"));
+    }
+
+    let host = extract_host(authority).ok_or_else(|| bad_url("malformed authority in base URL"))?;
+    if host.is_empty() {
+        return Err(bad_url("base URL is missing a host"));
+    }
+
+    if scheme_lower == "http" && !is_loopback_host(host) && !allow_cleartext_remote {
+        return Err(bad_url(
+            "cleartext http:// is allowed only for loopback hosts",
+        ));
+    }
+
+    Ok(trimmed.to_owned())
+}
+
+/// Returns `true` when `host` identifies the local loopback interface.
+#[must_use]
+pub fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&trimmed);
+
+    if unbracketed == "localhost" {
+        return true;
+    }
+
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        };
+    }
+
+    false
+}
+
+/// Builds a pooled `reqwest::Client` using `rustls` with redirects disabled.
+///
+/// Loopback base URLs bypass system proxies unconditionally.
+pub fn build_http_client(
+    base_url: &str,
+    request_timeout: Duration,
+) -> Result<reqwest::Client, ProviderError> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(Policy::none())
+        .timeout(request_timeout)
+        .pool_max_idle_per_host(4);
+
+    if base_url_is_loopback(base_url) {
+        builder = builder.no_proxy();
+    }
+
+    builder.build().map_err(|e| ProviderError {
+        kind: ProviderErrorKind::Other,
+        message: format!("failed to build HTTP client: {e}"),
+    })
+}
+
+/// Maps HTTP status code to `(ProviderErrorKind, retryable)`.
+#[must_use]
+pub fn classify_http_status(code: u16) -> (ProviderErrorKind, bool) {
+    match code {
+        401 | 403 => (ProviderErrorKind::Auth, false),
+        429 => (ProviderErrorKind::RateLimit, true),
+        300..=399 => (ProviderErrorKind::BadResponse, false),
+        500..=599 => (ProviderErrorKind::Network, true),
+        _ => (ProviderErrorKind::BadResponse, false),
+    }
+}
+
+/// Sends a prepared request and validates a 2xx response. Non-2xx bodies are
+/// streamed up to [`MAX_ERROR_BODY_READ_BYTES`], redacted first, then
+/// truncated to [`MAX_ERROR_MESSAGE_CHARS`].
+pub async fn send_checked_request(
+    req_builder: reqwest::RequestBuilder,
+    provider_label: &str,
+    idle_timeout: Duration,
+    redactor: &SharedRedactor,
+) -> Result<reqwest::Response, (ProviderError, bool)> {
+    let response = req_builder.send().await.map_err(|e| {
+        let kind = if e.is_timeout() {
+            ProviderErrorKind::Timeout
+        } else {
+            ProviderErrorKind::Network
+        };
+        (
+            scrub_error(
+                redactor,
+                kind,
+                &format!("{provider_label} request failed: {e}"),
+            ),
+            matches!(kind, ProviderErrorKind::Network),
+        )
+    })?;
+
+    let status = response.status();
+    if !status.is_success() {
+        let err_body = read_and_redact_error_body(response, idle_timeout, redactor).await;
+        let (kind, retryable) = classify_http_status(status.as_u16());
+        let detail = if err_body.is_empty() {
+            format!("HTTP {}", status.as_u16())
+        } else {
+            format!("HTTP {}: {err_body}", status.as_u16())
+        };
+        return Err((
+            ProviderError {
+                kind,
+                message: detail,
+            },
+            retryable,
+        ));
+    }
+
+    Ok(response)
+}
+
+/// Streams SSE events from `response` under `idle_timeout`, dropping the
+/// underlying body stream immediately on timeout, error, `EndStream`, or
+/// `BreakEarly`. Returns `Ok(broke_early)` when the byte stream finishes.
+pub async fn drive_sse_stream<F>(
+    response: reqwest::Response,
+    provider_label: &str,
+    idle_timeout: Duration,
+    redactor: &SharedRedactor,
+    offset: &mut usize,
+    mut on_event: F,
+) -> Result<bool, (ProviderError, bool)>
+where
+    F: FnMut(Option<&str>, &str, &mut usize) -> Result<StreamAction, ProviderError>,
+{
+    let mut bytes_stream = response.bytes_stream();
+    let mut parser = SseParser::new();
+    let mut broke_early = false;
+    let mut ended_by_event = false;
+    let mut stream_err: Option<(ProviderError, bool)> = None;
+
+    'stream: loop {
+        let next_item = tokio::time::timeout(idle_timeout, bytes_stream.next()).await;
+        let chunk = match next_item {
+            Err(_) => {
+                stream_err = Some((
+                    scrub_error(
+                        redactor,
+                        ProviderErrorKind::Timeout,
+                        &format!("{provider_label} stream idle timeout exceeded"),
+                    ),
+                    false,
+                ));
+                break 'stream;
+            }
+            Ok(None) => break 'stream,
+            Ok(Some(Err(e))) => {
+                stream_err = Some((
+                    scrub_error(
+                        redactor,
+                        ProviderErrorKind::Network,
+                        &format!("{provider_label} stream read failed: {e}"),
+                    ),
+                    *offset == 0,
+                ));
+                break 'stream;
+            }
+            Ok(Some(Ok(bytes))) => bytes,
+        };
+
+        for ev_res in parser.push_chunk(&chunk) {
+            let ev = match ev_res {
+                Ok(ev) => ev,
+                Err(e) => {
+                    stream_err = Some((
+                        scrub_error(redactor, ProviderErrorKind::BadResponse, &e.to_string()),
+                        false,
+                    ));
+                    break 'stream;
+                }
+            };
+
+            match on_event(ev.event.as_deref(), &ev.data, offset) {
+                Ok(StreamAction::Continue) => {}
+                Ok(StreamAction::EndStream) => {
+                    ended_by_event = true;
+                    break 'stream;
+                }
+                Ok(StreamAction::BreakEarly) => {
+                    broke_early = true;
+                    break 'stream;
+                }
+                Err(err) => {
+                    stream_err = Some((err, false));
+                    break 'stream;
+                }
+            }
+        }
+    }
+
+    drop(bytes_stream);
+
+    if let Some((err, retryable)) = stream_err {
+        return Err((err, retryable && *offset == 0));
+    }
+
+    if broke_early {
+        return Ok(true);
+    }
+
+    if !ended_by_event {
+        for ev_res in parser.finish() {
+            let ev = ev_res.map_err(|e| {
+                (
+                    scrub_error(redactor, ProviderErrorKind::BadResponse, &e.to_string()),
+                    false,
+                )
+            })?;
+            match on_event(ev.event.as_deref(), &ev.data, offset) {
+                Ok(StreamAction::Continue) => {}
+                Ok(StreamAction::EndStream) => break,
+                Ok(StreamAction::BreakEarly) => {
+                    broke_early = true;
+                    break;
+                }
+                Err(err) => return Err((err, false)),
+            }
+        }
+    }
+
+    Ok(broke_early)
+}
+
+/// Streams a non-2xx body up to [`MAX_ERROR_BODY_READ_BYTES`], redacts first,
+/// then truncates on a UTF-8 char boundary to [`MAX_ERROR_MESSAGE_CHARS`].
+pub async fn read_and_redact_error_body(
+    response: reqwest::Response,
+    timeout: Duration,
+    redactor: &SharedRedactor,
+) -> String {
+    let mut stream = response.bytes_stream();
+    let mut buf = Vec::new();
+
+    while buf.len() < MAX_ERROR_BODY_READ_BYTES {
+        match tokio::time::timeout(timeout, stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let remaining = MAX_ERROR_BODY_READ_BYTES - buf.len();
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    drop(stream);
+
+    let raw = String::from_utf8_lossy(&buf);
+    let scrubbed = redactor.scrub_for_storage(raw.trim());
+    truncate_chars(&scrubbed, MAX_ERROR_MESSAGE_CHARS)
+}
+
+/// Truncates `input` to `max_chars` without splitting UTF-8 characters or a
+/// [`SECRET_PLACEHOLDER`] marker.
+#[must_use]
+pub fn truncate_chars(input: &str, max_chars: usize) -> String {
+    let mut chars = input.char_indices();
+    let Some((byte_idx, _)) = chars.nth(max_chars) else {
+        return input.to_owned();
+    };
+    let mut end = byte_idx;
+    if let Some(pos) = input[..end].rfind('[')
+        && pos + SECRET_PLACEHOLDER.len() > end
+        && input[pos..].starts_with(SECRET_PLACEHOLDER)
+    {
+        end = pos;
+    }
+    format!("{}...", &input[..end])
+}
+
+/// Scrubs `raw` through `redactor` and wraps it in [`ProviderError`].
+#[must_use]
+pub fn scrub_error(redactor: &SharedRedactor, kind: ProviderErrorKind, raw: &str) -> ProviderError {
+    ProviderError {
+        kind,
+        message: redactor.scrub_for_storage(raw),
+    }
+}
+
+/// Builds final [`ProviderTiming`] after verifying non-empty output.
+pub fn finish_timing(
+    provider_label: &str,
+    offset: usize,
+    ttft_ms: Option<f64>,
+    started: Instant,
+    input_tokens: Option<u64>,
+    output_tokens: Option<u64>,
+    redactor: &SharedRedactor,
+) -> Result<ProviderTiming, ProviderError> {
+    if offset == 0 {
+        return Err(scrub_error(
+            redactor,
+            ProviderErrorKind::EmptyReply,
+            &format!("{provider_label} stream returned empty reply"),
+        ));
+    }
+    Ok(ProviderTiming {
+        ttft_ms,
+        total_ms: started.elapsed().as_secs_f64() * 1000.0,
+        input_tokens,
+        output_tokens,
+    })
+}
+
+fn base_url_is_loopback(base_url: &str) -> bool {
+    let Some((_scheme, rest)) = base_url.split_once("://") else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let Some(host) = extract_host(&rest[..authority_end]) else {
+        return false;
+    };
+    is_loopback_host(host)
+}
+
+fn extract_host(authority: &str) -> Option<&str> {
+    if authority.starts_with('[') {
+        let close = authority.find(']')?;
+        return Some(&authority[..=close]);
+    }
+    Some(authority.split(':').next().unwrap_or(authority))
+}
+
+fn bad_url(msg: &str) -> ProviderError {
+    ProviderError {
+        kind: ProviderErrorKind::BadResponse,
+        message: msg.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_loopback_host, validate_base_url};
+
+    #[test]
+    fn validates_urls_and_loopback_variants() {
+        assert_eq!(
+            validate_base_url("https://api.openai.com/", false),
+            Ok("https://api.openai.com".to_owned())
+        );
+        assert!(validate_base_url("http://127.0.0.1:11434", false).is_ok());
+        assert!(validate_base_url("http://localhost.:8080", false).is_ok());
+        assert!(validate_base_url("http://[::1]:8080", false).is_ok());
+        assert!(validate_base_url("http://[::ffff:127.0.0.1]:8080", false).is_ok());
+
+        assert!(validate_base_url("http://example.com", false).is_err());
+        assert!(validate_base_url("http://example.com", true).is_ok());
+        assert!(validate_base_url("https://user:pass@api.openai.com", false).is_err());
+        assert!(validate_base_url("http://127.0.0.1\\@evil.example", false).is_err());
+        assert!(validate_base_url("http://localhost\\evil.example", false).is_err());
+        assert!(validate_base_url("ftp://api.openai.com", false).is_err());
+
+        assert!(is_loopback_host("localhost."));
+        assert!(is_loopback_host("[::1]"));
+        assert!(is_loopback_host("::ffff:127.0.0.1"));
+        assert!(!is_loopback_host("api.openai.com"));
+    }
+}
