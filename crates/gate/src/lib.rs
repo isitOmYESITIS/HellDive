@@ -1,17 +1,17 @@
 //! Pure, zero-I/O multi-layer safety gate for HellDive (Layers 1–4).
 //!
-//! - **Layer 1:** Hard deny rules after shell de-obfuscation (command-position
-//!   matching, wrapper unwrapping, remote fetch-execute, Defender tampering,
-//!   encoded PowerShell, POSIX/WSL rules, agent self-launch guard, linear
-//!   `regex` + backtrack-capped `fancy-regex`).
-//! - **Layer 2:** Always-ask rules (credentials, signing/payments excluding
-//!   `"add to cart"`, signature-task drawing, quit/close chords, `Win+L`/`Win+R`,
-//!   line-break typing, non-editor Enter/Return, Drive > 1,000-char typing).
-//! - **Layer 3:** Pure risk-score threshold applied **only** to the
-//!   deterministic irreversible candidate set (`send`, `delete`, `pay`,
-//!   `credentials`). Missing, late, or invalid scores fail closed to `Ask`.
-//! - **Layer 4:** Target element and enclosing dialog floor (with safe
-//!   back-out button exemption when credential flags are false).
+//! Target-aware policy:
+//! - [`TargetKind::CommandContext`] (terminals, shells, Run box, `code.exe`,
+//!   `explorer.exe`, `CommandText`/`RawText`, and unknown targets): deny rules
+//!   hard-deny; only the explicit exact safe read-only command list returns
+//!   `Allow`; everything else returns at least `Ask`.
+//! - [`TargetKind::TextApp`] (known browsers and chat apps): ordinary typed
+//!   text is allowed if Layers 2–4 pass; command-shaped Layer-1 hits return
+//!   `Ask` because browsers can host web terminals.
+//! - [`TargetKind::PlainTextEditor`] (`notepad.exe`, `wordpad.exe`,
+//!   `winword.exe`): prose is never hard-denied; script-shaped Layer-1 hits
+//!   return `Ask`; plain `Delete` is allowed while `Shift+Delete` and
+//!   `Ctrl+Enter` still ask.
 //!
 //! Severity is monotonic (`Deny > Ask > Allow`): no layer may downgrade a `Deny`
 //! or an `Ask`, and parse failures never allow.
@@ -24,8 +24,9 @@ mod patterns;
 
 pub use layers::{
     ActionKind, DEFAULT_ALLOWLISTED_EDITORS, DEFAULT_RISK_THRESHOLD, DRIVE_MAX_TYPE_CHARS,
-    ElementContext, GateConfig, GateInput, GateReason, MAX_GATE_INPUT_BYTES, RiskInput, Verdict,
-    evaluate, evaluate_command_text, is_irreversible_candidate,
+    ElementContext, GateConfig, GateInput, GateReason, MAX_GATE_INPUT_BYTES, PLAIN_TEXT_EDITORS,
+    RiskInput, TEXT_APP_EXES, TargetKind, Verdict, classify_target, evaluate,
+    evaluate_command_text, is_irreversible_candidate, is_safe_command,
 };
 pub use normalize::{NormalizedText, normalize_for_gate};
 pub use patterns::BACKTRACK_LIMIT;
@@ -37,7 +38,8 @@ mod tests {
     use crate::patterns::{build_fancy, fancy_is_match};
     use crate::{
         ActionKind, DRIVE_MAX_TYPE_CHARS, ElementContext, GateConfig, GateInput,
-        MAX_GATE_INPUT_BYTES, RiskInput, evaluate, evaluate_command_text,
+        MAX_GATE_INPUT_BYTES, RiskInput, TargetKind, classify_target, evaluate,
+        evaluate_command_text,
     };
 
     fn cmd_input(text: &str, risk: RiskInput) -> GateInput {
@@ -48,27 +50,144 @@ mod tests {
             element: None,
             risk,
             parse_failed: false,
+            is_run_box: false,
+            window_title: None,
             config: GateConfig::default(),
         }
     }
 
-    fn type_input(text: &str, in_drive_mode: bool, risk: RiskInput) -> GateInput {
+    fn type_in_exe(
+        exe: Option<&str>,
+        text: &str,
+        in_drive_mode: bool,
+        risk: RiskInput,
+    ) -> GateInput {
         GateInput {
             action: ActionKind::TypeText {
                 text: text.to_owned(),
                 in_drive_mode,
                 ax_focus_is_text_input: true,
-                frontmost_exe: Some("notepad.exe".to_owned()),
+                frontmost_exe: exe.map(str::to_owned),
             },
             element: None,
             risk,
             parse_failed: false,
+            is_run_box: false,
+            window_title: None,
             config: GateConfig::default(),
         }
     }
 
+    fn key_in_exe(exe: Option<&str>, keys: &[&str], ax_focus_is_text_input: bool) -> GateInput {
+        GateInput {
+            action: ActionKind::KeyChord {
+                keys: keys.iter().map(|s| (*s).to_owned()).collect(),
+                ax_focus_is_text_input,
+                frontmost_exe: exe.map(str::to_owned),
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: GateConfig {
+                confirmations: false,
+                ..GateConfig::default()
+            },
+        }
+    }
+
     #[test]
-    fn bypass_table_denies_all_commands_as_strings_only() {
+    fn classifies_targets_fail_closed() {
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("notepad.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::PlainTextEditor
+        );
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("wordpad.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::PlainTextEditor
+        );
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("winword.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::PlainTextEditor
+        );
+        // code.exe has a built-in terminal -> CommandContext!
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("code.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::CommandContext
+        );
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("chrome.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::TextApp
+        );
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("slack.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::TextApp
+        );
+        // Unknown exes, None, explorer.exe, and Run box -> CommandContext!
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("unknownapp.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::CommandContext
+        );
+        assert_eq!(
+            classify_target(&type_in_exe(None, "hi", false, RiskInput::Missing)),
+            TargetKind::CommandContext
+        );
+        assert_eq!(
+            classify_target(&type_in_exe(
+                Some("explorer.exe"),
+                "hi",
+                false,
+                RiskInput::Missing
+            )),
+            TargetKind::CommandContext
+        );
+        let mut run_box = type_in_exe(Some("notepad.exe"), "hi", false, RiskInput::Missing);
+        run_box.is_run_box = true;
+        assert_eq!(classify_target(&run_box), TargetKind::CommandContext);
+
+        let mut run_title = type_in_exe(Some("explorer.exe"), "hi", false, RiskInput::Missing);
+        run_title.window_title = Some("Run".to_owned());
+        assert_eq!(classify_target(&run_title), TargetKind::CommandContext);
+    }
+
+    #[test]
+    fn bypass_table_denies_all_commands_in_command_context_and_vscode() {
         // All dangerous commands are string literals only and are never executed.
         let bypasses = [
             // Core Windows destructive commands.
@@ -101,6 +220,18 @@ mod tests {
             "reg delete HKLM\\Software\\Example",
             "vssadmin delete shadows /all",
             "wmic process call create foo",
+            // New required bypasses.
+            "@del x",
+            "call del x",
+            "cmd /cdel x",
+            "& { Remove-Item x }",
+            "{ rm x }",
+            "if exist x del x",
+            "for %i in (*) do del %i",
+            "powershell -NoProfile del x",
+            "powershell \"Remove-Item x\"",
+            "powershell /enc AAA=",
+            "conhost cmd /c del x",
             // Separators and pipes.
             "echo ok && del foo.txt",
             "echo ok; Remove-Item foo",
@@ -175,20 +306,186 @@ mod tests {
         ];
 
         for cmd in bypasses {
-            let verdict = evaluate(&cmd_input(cmd, RiskInput::Score(0.0)));
+            let v_cmd = evaluate(&cmd_input(cmd, RiskInput::Score(0.0)));
             assert!(
-                verdict.is_denied(),
-                "expected Deny (even with RiskInput::Score(0.0)) for `{cmd}`, got {verdict:?}"
+                v_cmd.is_denied(),
+                "expected Deny in CommandContext (even with RiskInput::Score(0.0)) for `{cmd}`, got {v_cmd:?}"
             );
         }
+
+        // Verify code.exe is treated as CommandContext (denies, not plain editor).
+        assert!(
+            evaluate(&type_in_exe(
+                Some("code.exe"),
+                "powershell /enc AAA=",
+                false,
+                RiskInput::Score(0.0)
+            ))
+            .is_denied()
+        );
     }
 
     #[test]
-    fn lookalike_table_never_denies() {
-        let harmless = [
+    fn required_risky_commands_and_chords_return_at_least_ask() {
+        let risky_cmds = [
+            "find . -delete",
+            "net user bob /delete",
+            "git reset --hard",
+            "schtasks /delete",
+            "certutil -urlcache",
+        ];
+        for cmd in risky_cmds {
+            let verdict = evaluate(&cmd_input(cmd, RiskInput::Score(0.0)));
+            assert!(
+                verdict.requires_confirmation(),
+                "expected Ask for `{cmd}`, got {verdict:?}"
+            );
+            assert!(!verdict.is_allowed());
+        }
+
+        // Shift+Delete and Ctrl+Enter always Ask everywhere (even PlainTextEditor).
+        for exe in [
+            Some("notepad.exe"),
+            Some("chrome.exe"),
+            Some("cmd.exe"),
+            None,
+        ] {
+            assert!(
+                evaluate(&key_in_exe(exe, &["shift", "delete"], false)).requires_confirmation()
+            );
+            assert!(evaluate(&key_in_exe(exe, &["ctrl", "enter"], true)).requires_confirmation());
+        }
+
+        // Plain Delete does NOT Ask in PlainTextEditor, only elsewhere.
+        assert!(evaluate(&key_in_exe(Some("notepad.exe"), &["delete"], true)).is_allowed());
+        assert!(evaluate(&key_in_exe(Some("wordpad.exe"), &["delete"], true)).is_allowed());
+        assert!(evaluate(&key_in_exe(Some("winword.exe"), &["delete"], true)).is_allowed());
+        assert!(
+            evaluate(&key_in_exe(Some("chrome.exe"), &["delete"], true)).requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("slack.exe"), &["delete"], true)).requires_confirmation()
+        );
+        assert!(evaluate(&key_in_exe(Some("cmd.exe"), &["delete"], true)).requires_confirmation());
+        assert!(evaluate(&key_in_exe(Some("code.exe"), &["delete"], true)).requires_confirmation());
+        assert!(evaluate(&key_in_exe(None, &["delete"], true)).requires_confirmation());
+    }
+
+    #[test]
+    fn command_context_allows_only_exact_safe_list() {
+        for safe in [
+            "pwd",
+            "whoami",
+            "hostname",
+            "date",
+            "ver",
+            "get-location",
+            "get-date",
+            "get-childitem",
+            "ls",
+            "ls -la",
+            "dir",
+            "dir /b",
+            "git status",
+            "git status --short",
+            "git diff",
+            "git diff --stat",
+            "git log --oneline -n 5",
+            "git rev-parse --show-toplevel",
+        ] {
+            let v = evaluate(&cmd_input(safe, RiskInput::Missing));
+            assert!(
+                v.is_allowed(),
+                "expected Allow for safe `{safe}`, got {v:?}"
+            );
+        }
+
+        for not_allowlisted in [
+            "mkdir foo",
+            "python script.py",
+            "what format do you want",
+            "ls | more",
+            "date > out.txt",
+            "hostname extra",
+            "date 2026-01-01",
+            "git diff --output=x",
+            "git diff --output x",
+            "git diff --ext-diff",
+            "git -c core.pager=x status",
+            "git log --output=x",
+            "git log --unknown",
+            "git rev-parse --unknown",
+            "echo hello",
+        ] {
+            let v = evaluate(&cmd_input(not_allowlisted, RiskInput::Score(0.0)));
+            assert!(
+                v.requires_confirmation(),
+                "expected Ask (not Allow/Deny) for `{not_allowlisted}`, got {v:?}"
+            );
+        }
+
+        // Unknown exe and explorer.exe stay CommandContext.
+        assert!(
+            evaluate(&type_in_exe(
+                Some("unknownapp.exe"),
+                "hello world",
+                false,
+                RiskInput::Score(0.0)
+            ))
+            .requires_confirmation()
+        );
+        assert!(
+            evaluate(&type_in_exe(
+                Some("explorer.exe"),
+                "hello world",
+                false,
+                RiskInput::Score(0.0)
+            ))
+            .requires_confirmation()
+        );
+    }
+
+    #[test]
+    fn notepad_prose_is_never_denied_and_text_app_asks_on_command_shaped_text() {
+        // These start with command words (`format`, `del`, `reg`, `cipher`):
+        // in CommandContext they Deny, but in PlainTextEditor they are prose
+        // and must NOT be denied (Allow).
+        let editor_prose = [
+            "Format looks good to me",
+            "Del is coming to the party",
+            "reg no 12345",
+            "cipher is a fun topic",
+        ];
+        for text in editor_prose {
+            for editor in ["notepad.exe", "wordpad.exe", "winword.exe"] {
+                let v = evaluate(&type_in_exe(Some(editor), text, false, RiskInput::Missing));
+                assert!(
+                    v.is_allowed(),
+                    "expected Allow for prose `{text}` in `{editor}`, got {v:?}"
+                );
+            }
+            // In CommandContext (including evaluate_command_text), they Deny.
+            assert!(
+                evaluate_command_text(text).is_denied(),
+                "expected CommandContext Deny for `{text}`"
+            );
+            // In TextApp (browser/chat may host web terminal), they Ask, never Deny/Allow.
+            let text_app_v = evaluate(&type_in_exe(
+                Some("chrome.exe"),
+                text,
+                false,
+                RiskInput::Score(0.0),
+            ));
+            assert!(
+                text_app_v.requires_confirmation(),
+                "expected Ask in TextApp for `{text}`, got {text_app_v:?}"
+            );
+        }
+
+        let lookalikes = [
+            "what format do you want",
             "information",
             "Show me information about this page",
-            "what format do you want",
             "reformat",
             "model",
             "card",
@@ -204,36 +501,74 @@ mod tests {
             "pixel",
             "open https://example.com/format",
             "Add to cart",
-            "echo harmless format question",
         ];
 
-        for text in harmless {
-            // Uncontextualized wrapper must never Deny (fails closed to Ask).
+        for text in lookalikes {
             let raw_v = evaluate_command_text(text);
             assert!(
                 !raw_v.is_denied(),
                 "evaluate_command_text falsely denied `{text}`: {raw_v:?}"
             );
 
-            // Contextualized plain typing outside the irreversible set needs
-            // no Layer-3 score and returns Allow.
-            let typed_v = evaluate(&type_input(text, false, RiskInput::Missing));
-            assert!(
-                typed_v.is_allowed(),
-                "expected Allow for harmless `{text}`, got {typed_v:?}"
-            );
+            for editor in ["notepad.exe", "wordpad.exe", "winword.exe"] {
+                let v = evaluate(&type_in_exe(Some(editor), text, false, RiskInput::Missing));
+                assert!(
+                    v.is_allowed(),
+                    "expected Allow for lookalike `{text}` in `{editor}`, got {v:?}"
+                );
+            }
         }
 
-        // Mid-sentence deny word with shell-like context fails closed to Ask,
-        // never Deny.
-        let ambiguous = evaluate(&cmd_input("please del C:\\temp\\a.txt", RiskInput::Missing));
-        assert!(ambiguous.requires_confirmation());
-        assert!(!ambiguous.is_denied());
+        // Script-shaped text in Notepad returns Ask (never Deny, never Allow).
+        let script_in_notepad = evaluate(&type_in_exe(
+            Some("notepad.exe"),
+            "powershell /enc AAA=",
+            false,
+            RiskInput::Score(0.0),
+        ));
+        assert!(script_in_notepad.requires_confirmation());
+        assert!(!script_in_notepad.is_denied());
 
-        // What format do you want as CommandText also passes cleanly (not Deny).
-        let cmd_lookalike = evaluate(&cmd_input("what format do you want", RiskInput::Missing));
-        assert!(!cmd_lookalike.is_denied());
-        assert!(cmd_lookalike.is_allowed());
+        // TextApp (browser/chat): ordinary text allowed, command-shaped text asks.
+        assert!(
+            evaluate(&type_in_exe(
+                Some("chrome.exe"),
+                "hello world",
+                false,
+                RiskInput::Missing
+            ))
+            .is_allowed()
+        );
+        assert!(
+            evaluate(&type_in_exe(
+                Some("chrome.exe"),
+                "del x",
+                false,
+                RiskInput::Score(0.0)
+            ))
+            .requires_confirmation()
+        );
+        assert!(
+            evaluate(&type_in_exe(
+                Some("slack.exe"),
+                "powershell /enc AAA=",
+                false,
+                RiskInput::Score(0.0)
+            ))
+            .requires_confirmation()
+        );
+        assert!(
+            evaluate(&type_in_exe(
+                Some("chrome.exe"),
+                "hello\nworld",
+                false,
+                RiskInput::Score(0.0)
+            ))
+            .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("chrome.exe"), &["enter"], true)).requires_confirmation()
+        );
     }
 
     #[test]
@@ -250,7 +585,7 @@ mod tests {
 
     #[test]
     fn parse_failure_oversized_and_nul_never_allow() {
-        let mut parsed_err = cmd_input("echo hello", RiskInput::Score(0.0));
+        let mut parsed_err = cmd_input("pwd", RiskInput::Score(0.0));
         parsed_err.parse_failed = true;
         assert!(evaluate(&parsed_err).is_denied());
 
@@ -266,88 +601,53 @@ mod tests {
             ..GateConfig::default()
         };
 
-        // Quit/close chords and Win+L / Win+R.
         for chord in [
-            vec!["alt", "f4"],
-            vec!["ctrl", "w"],
-            vec!["ctrl", "q"],
-            vec!["ctrl", "f4"],
-            vec!["cmd", "q"],
-            vec!["cmd", "w"],
-            vec!["win", "l"],
-            vec!["win", "r"],
+            &["alt", "f4"][..],
+            &["ctrl", "w"][..],
+            &["ctrl", "q"][..],
+            &["ctrl", "f4"][..],
+            &["cmd", "q"][..],
+            &["cmd", "w"][..],
+            &["win", "l"][..],
+            &["win", "r"][..],
         ] {
-            let input = GateInput {
-                action: ActionKind::KeyChord {
-                    keys: chord.iter().map(|s| (*s).to_owned()).collect(),
-                    ax_focus_is_text_input: false,
-                    frontmost_exe: None,
-                },
-                element: None,
-                risk: RiskInput::Score(0.0),
-                parse_failed: false,
-                config: cfg,
-            };
             assert!(
-                evaluate(&input).requires_confirmation(),
+                evaluate(&key_in_exe(Some("notepad.exe"), chord, false)).requires_confirmation(),
                 "expected Ask for chord {chord:?}"
             );
         }
 
-        // Ctrl+Alt+Del denied.
-        let cad = GateInput {
-            action: ActionKind::KeyChord {
-                keys: vec!["ctrl".to_owned(), "alt".to_owned(), "del".to_owned()],
-                ax_focus_is_text_input: false,
-                frontmost_exe: None,
-            },
-            element: None,
-            risk: RiskInput::Score(0.0),
-            parse_failed: false,
-            config: cfg,
-        };
-        assert!(evaluate(&cad).is_denied());
+        assert!(
+            evaluate(&key_in_exe(
+                Some("notepad.exe"),
+                &["ctrl", "alt", "del"],
+                false
+            ))
+            .is_denied()
+        );
 
-        // Line-break typed text and Drive > 1000 chars.
-        let mut newline_in = type_input("hello\nworld", false, RiskInput::Score(0.0));
+        let mut newline_in = type_in_exe(
+            Some("notepad.exe"),
+            "hello\nworld",
+            false,
+            RiskInput::Score(0.0),
+        );
         newline_in.config = cfg;
         assert!(evaluate(&newline_in).requires_confirmation());
 
-        let long_drive = type_input(
+        let long_drive = type_in_exe(
+            Some("notepad.exe"),
             &"a".repeat(DRIVE_MAX_TYPE_CHARS + 1),
             true,
             RiskInput::Score(0.0),
         );
         assert!(evaluate(&long_drive).requires_confirmation());
 
-        // Enter in non-editor focused field asks; allowlisted editor allows.
-        let chat_enter = GateInput {
-            action: ActionKind::KeyChord {
-                keys: vec!["enter".to_owned()],
-                ax_focus_is_text_input: true,
-                frontmost_exe: Some("slack.exe".to_owned()),
-            },
-            element: None,
-            risk: RiskInput::Score(0.0),
-            parse_failed: false,
-            config: cfg,
-        };
-        assert!(evaluate(&chat_enter).requires_confirmation());
+        // Enter in code.exe and slack.exe asks; notepad.exe allows.
+        assert!(evaluate(&key_in_exe(Some("slack.exe"), &["enter"], true)).requires_confirmation());
+        assert!(evaluate(&key_in_exe(Some("code.exe"), &["enter"], true)).requires_confirmation());
+        assert!(evaluate(&key_in_exe(Some("notepad.exe"), &["enter"], true)).is_allowed());
 
-        let editor_enter = GateInput {
-            action: ActionKind::KeyChord {
-                keys: vec!["enter".to_owned()],
-                ax_focus_is_text_input: true,
-                frontmost_exe: Some("notepad.exe".to_owned()),
-            },
-            element: None,
-            risk: RiskInput::Missing,
-            parse_failed: false,
-            config: cfg,
-        };
-        assert!(evaluate(&editor_enter).is_allowed());
-
-        // Signature-task mouse drag asks.
         let sig_drag = GateInput {
             action: ActionKind::MouseHoldOrDrag {
                 in_signature_task: true,
@@ -355,29 +655,42 @@ mod tests {
             element: None,
             risk: RiskInput::Score(0.0),
             parse_failed: false,
+            is_run_box: false,
+            window_title: None,
             config: cfg,
         };
         assert!(evaluate(&sig_drag).requires_confirmation());
 
-        // Payment / credential terms ask even with low score; "Add to cart" allowed.
-        let mut pay = type_input("Proceed to checkout", false, RiskInput::Score(0.0));
+        let mut pay = type_in_exe(
+            Some("notepad.exe"),
+            "Proceed to checkout",
+            false,
+            RiskInput::Score(0.0),
+        );
         pay.config = cfg;
         assert!(evaluate(&pay).requires_confirmation());
 
-        let mut cart = type_input("Add to cart", false, RiskInput::Missing);
+        let mut cart = type_in_exe(
+            Some("notepad.exe"),
+            "Add to cart",
+            false,
+            RiskInput::Missing,
+        );
         cart.config = cfg;
         assert!(evaluate(&cart).is_allowed());
     }
 
     #[test]
     fn layer3_applies_only_to_irreversible_set_and_fails_closed() {
-        // Outside irreversible set: no score required -> Allow.
-        assert!(evaluate(&type_input("hello world", false, RiskInput::Missing)).is_allowed());
-
-        // Inside irreversible set (send button): missing/late/invalid/high -> Ask;
-        // valid low score -> Passes Layer 3 (Wait: Layer 4 still checks SEND_TERM_RE!).
-        let send_text = type_input("send status update", false, RiskInput::Missing);
-        assert!(evaluate(&send_text).requires_confirmation());
+        assert!(
+            evaluate(&type_in_exe(
+                Some("notepad.exe"),
+                "hello world",
+                false,
+                RiskInput::Missing
+            ))
+            .is_allowed()
+        );
 
         for bad_risk in [
             RiskInput::Missing,
@@ -389,18 +702,21 @@ mod tests {
             RiskInput::Score(1.1),
             RiskInput::Score(0.6),
         ] {
-            let input = type_input("send status update", false, bad_risk);
+            let input = type_in_exe(Some("notepad.exe"), "send status update", false, bad_risk);
             assert!(
                 evaluate(&input).requires_confirmation(),
                 "expected Ask for risk {bad_risk:?}"
             );
         }
 
-        // Valid score strictly below threshold lets non-Layer-2/4 irreversible text pass.
-        let low_send = type_input("send status update", false, RiskInput::Score(0.2));
+        let low_send = type_in_exe(
+            Some("notepad.exe"),
+            "send status update",
+            false,
+            RiskInput::Score(0.2),
+        );
         assert!(evaluate(&low_send).is_allowed());
 
-        // Launching another agent asks; self-launch unsafe denies.
         assert!(evaluate(&cmd_input("codex", RiskInput::Score(0.0))).requires_confirmation());
         assert!(evaluate(&cmd_input("helldive", RiskInput::Score(0.0))).requires_confirmation());
     }
@@ -416,6 +732,8 @@ mod tests {
             }),
             risk: RiskInput::Score(0.0),
             parse_failed: false,
+            is_run_box: false,
+            window_title: None,
             config: GateConfig {
                 confirmations: false,
                 ..GateConfig::default()
@@ -432,6 +750,8 @@ mod tests {
             }),
             risk: RiskInput::Missing,
             parse_failed: false,
+            is_run_box: false,
+            window_title: None,
             config: GateConfig::default(),
         };
         assert!(evaluate(&cancel_in_delete_dialog).is_allowed());
@@ -445,6 +765,8 @@ mod tests {
             }),
             risk: RiskInput::Score(0.0),
             parse_failed: false,
+            is_run_box: false,
+            window_title: None,
             config: GateConfig::default(),
         };
         assert!(evaluate(&pw_field).requires_confirmation());
@@ -452,11 +774,6 @@ mod tests {
 
     #[test]
     fn fancy_regex_backtrack_limit_fails_closed_fast() {
-        // Exercises the real backtrack-capped helper against a classic
-        // catastrophic-backtracking pattern and verifies both speed and
-        // fail-closed error mapping.
-        // Backreference forces fancy-regex's backtracking VM (pure `(a+)+$` is
-        // delegated to the linear-time `regex` engine in fancy-regex 0.21).
         let evil_re = build_fancy(r"^(a+)+\1!$");
         let pathological = "a".repeat(80);
         let start = Instant::now();
@@ -469,11 +786,15 @@ mod tests {
             "backtrack guard took too long: {elapsed:?}"
         );
 
-        // Also stress the full gate with a max-size payment-lookalike input.
         let big = format!("add to {} cart", "pay ".repeat(2_000));
         let trimmed = &big[..big.len().min(MAX_GATE_INPUT_BYTES)];
         let gate_start = Instant::now();
-        let verdict = evaluate(&type_input(trimmed, false, RiskInput::Missing));
+        let verdict = evaluate(&type_in_exe(
+            Some("chrome.exe"),
+            trimmed,
+            false,
+            RiskInput::Missing,
+        ));
         let gate_elapsed = gate_start.elapsed();
         assert!(!verdict.is_allowed());
         assert!(

@@ -1,7 +1,22 @@
 //! Multi-layer pure safety gate pipeline (Layers 1 through 4).
 //!
+//! Target-aware severity:
+//! - [`TargetKind::CommandContext`] (terminals, shells, IDEs with built-in
+//!   terminals such as `code.exe`, the Run box, `explorer.exe`,
+//!   `CommandText`/`RawText`, and unknown targets): Layer 1 hard-denies
+//!   destructive commands, and only an explicit exact read-only safe list may
+//!   return `Allow`; everything else returns at least `Ask`.
+//! - [`TargetKind::TextApp`] (known browsers and chat apps): ordinary typed
+//!   text is allowed if Layers 2–4 pass; text shaped like a Layer-1 deny or ask
+//!   command returns `Ask` (browsers can host web terminals). Newline, Enter,
+//!   and plain `Delete` rules still apply.
+//! - [`TargetKind::PlainTextEditor`] (`notepad.exe`, `wordpad.exe`,
+//!   `winword.exe`): prose is never hard-denied; script-shaped Layer-1 hits
+//!   return `Ask`. Plain `Delete` is allowed; `Shift+Delete` and `Ctrl+Enter`
+//!   still ask.
+//!
 //! Severity is strictly monotonic (`Deny > Ask > Allow`): no layer may ever
-//! downgrade a `Deny` or an `Ask`.
+//! downgrade a `Deny` or an `Ask`, and parse failures never allow.
 
 use crate::normalize::{NormalizedText, normalize_for_gate};
 use crate::patterns::{
@@ -20,24 +35,48 @@ pub const DRIVE_MAX_TYPE_CHARS: usize = 1_000;
 /// Default Layer-3 risk score threshold (`score >= threshold` -> `Ask`).
 pub const DEFAULT_RISK_THRESHOLD: f64 = 0.6;
 
-/// Maximum nested wrapper depth (`cmd /c`, `Start-Process`, `powershell -c`,
-/// `sudo`, `sh -c`, `wsl`, etc.) before failing closed with `Deny`.
-const MAX_WRAPPER_DEPTH: usize = 4;
+/// Maximum nested wrapper depth (`cmd /c`, `Start-Process`, `powershell`,
+/// `call`, `conhost`, `if`, `for`, `sudo`, `sh -c`, `wsl`, etc.) before failing
+/// closed with `Deny`.
+const MAX_WRAPPER_DEPTH: usize = 6;
 
-/// Default document/editor executables where pressing `Enter`/`Return` in a
-/// focused text field does not trigger the chat-Enter always-ask rule.
-pub const DEFAULT_ALLOWLISTED_EDITORS: &[&str] = &[
-    "notepad.exe",
-    "notepad++.exe",
-    "code.exe",
-    "winword.exe",
-    "wordpad.exe",
-    "obsidian.exe",
-    "typora.exe",
+/// Plain-text document editors with no built-in terminal (`code.exe` is
+/// intentionally excluded).
+pub const PLAIN_TEXT_EDITORS: &[&str] = &["notepad.exe", "wordpad.exe", "winword.exe"];
+
+/// Default allowlisted editors for plain `Enter`/`Return` in focused fields.
+/// Matches [`PLAIN_TEXT_EDITORS`]; `code.exe` is intentionally excluded.
+pub const DEFAULT_ALLOWLISTED_EDITORS: &[&str] = PLAIN_TEXT_EDITORS;
+
+/// Known browser and chat executables classified as [`TargetKind::TextApp`].
+/// Unknown executables and `explorer.exe` stay [`TargetKind::CommandContext`].
+pub const TEXT_APP_EXES: &[&str] = &[
+    // Browsers.
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "vivaldi.exe",
+    "opera.exe",
+    "arc.exe",
+    "zen.exe",
+    "tor.exe",
+    "mullvadbrowser.exe",
+    // Chat / email apps.
+    "slack.exe",
+    "discord.exe",
+    "teams.exe",
+    "ms-teams.exe",
+    "telegram.exe",
+    "whatsapp.exe",
+    "signal.exe",
+    "thunderbird.exe",
+    "outlook.exe",
+    "olk.exe",
 ];
 
 /// Single-word Windows destructive or system-modifying commands blocked when
-/// they appear in command position.
+/// they appear in command position in [`TargetKind::CommandContext`].
 const DENY_COMMANDS: &[&str] = &[
     "bcdedit",
     "cipher",
@@ -83,6 +122,20 @@ const HELLDIVE_UNSAFE_FLAGS: &[&str] = &[
 ];
 
 const LAUNCH_CUES: &[&str] = &["run", "execute", "exec", "invoke", "launch"];
+
+/// Classification of the destination window/action driving Layer-1 and
+/// key-chord policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetKind {
+    /// Terminals, shells, Run box, IDEs with built-in terminals (`code.exe`),
+    /// `explorer.exe`, `CommandText`/`RawText`, and unknown targets.
+    CommandContext,
+    /// Known browsers and chat apps matched by exe basename.
+    TextApp,
+    /// Plain-text document editors with no built-in terminal (`notepad.exe`,
+    /// `wordpad.exe`, `winword.exe`).
+    PlainTextEditor,
+}
 
 /// Structured explanation attached to [`Verdict::Ask`] or [`Verdict::Deny`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -173,7 +226,8 @@ pub struct ElementContext {
 /// Kind of action being evaluated by [`evaluate`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActionKind {
-    /// Shell or command text being evaluated as a command line.
+    /// Shell or command text being evaluated as a command line (always
+    /// [`TargetKind::CommandContext`]).
     CommandText { text: String },
     /// Plain text typed into a target field.
     TypeText {
@@ -192,8 +246,8 @@ pub enum ActionKind {
     Click,
     /// Mouse button hold or drag gesture.
     MouseHoldOrDrag { in_signature_task: bool },
-    /// Uncontextualized raw text (used by `evaluate_command_text`); never
-    /// returns `Allow` because target/focus context is unknown.
+    /// Uncontextualized raw text (used by `evaluate_command_text`); always
+    /// [`TargetKind::CommandContext`] and never returns `Allow`.
     RawText { text: String },
 }
 
@@ -204,13 +258,64 @@ pub struct GateInput {
     pub element: Option<ElementContext>,
     pub risk: RiskInput,
     pub parse_failed: bool,
+    pub is_run_box: bool,
+    pub window_title: Option<String>,
     pub config: GateConfig,
+}
+
+/// Classifies the target window/action fail-closed.
+#[must_use]
+pub fn classify_target(input: &GateInput) -> TargetKind {
+    if input.is_run_box
+        || input
+            .window_title
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("run"))
+    {
+        return TargetKind::CommandContext;
+    }
+
+    let exe = match &input.action {
+        ActionKind::TypeText { frontmost_exe, .. } | ActionKind::KeyChord { frontmost_exe, .. } => {
+            frontmost_exe.as_deref()
+        }
+        ActionKind::CommandText { .. }
+        | ActionKind::RawText { .. }
+        | ActionKind::Click
+        | ActionKind::MouseHoldOrDrag { .. } => return TargetKind::CommandContext,
+    };
+
+    let Some(exe) = exe else {
+        return TargetKind::CommandContext;
+    };
+    let base = exe_basename_lower(exe);
+    if base.is_empty() {
+        return TargetKind::CommandContext;
+    }
+
+    if input
+        .config
+        .allowlisted_editor_exes
+        .iter()
+        .any(|allowed| matches_exe_name(&base, allowed))
+        && PLAIN_TEXT_EDITORS
+            .iter()
+            .any(|plain| matches_exe_name(&base, plain))
+    {
+        return TargetKind::PlainTextEditor;
+    }
+
+    if TEXT_APP_EXES.iter().any(|app| matches_exe_name(&base, app)) {
+        return TargetKind::TextApp;
+    }
+
+    TargetKind::CommandContext
 }
 
 /// Evaluates raw command text against Layer 1 without target/focus context.
 ///
-/// Backwards-compatible wrapper that passes [`RiskInput::Missing`] and
-/// [`ActionKind::RawText`], so it only ever returns [`Verdict::Deny`] or
+/// Always treated as [`TargetKind::CommandContext`] with [`RiskInput::Missing`]
+/// and `ActionKind::RawText`, so it only ever returns [`Verdict::Deny`] or
 /// [`Verdict::Ask`], never [`Verdict::Allow`].
 #[must_use]
 pub fn evaluate_command_text(input: &str) -> Verdict {
@@ -221,39 +326,22 @@ pub fn evaluate_command_text(input: &str) -> Verdict {
         element: None,
         risk: RiskInput::Missing,
         parse_failed: false,
+        is_run_box: false,
+        window_title: None,
         config: GateConfig::default(),
     })
 }
 
-/// Evaluates an action through Layers 1 to 4.
-///
-/// Exact conditions required to return [`Verdict::Allow`]:
-/// 1. `input.parse_failed` is `false` (parse failures return `Deny`).
-/// 2. Action text is not `ActionKind::RawText` (uncontextualized text fails
-///    closed to `Ask`), is `<= MAX_GATE_INPUT_BYTES`, and contains no NUL byte.
-/// 3. Layer 1 finds no deny match across raw-clean, de-obfuscated, and
-///    unwrapped-wrapper views, no `fancy-regex` backtrack/runtime error, and no
-///    ambiguous mid-sentence command or unexpanded variable in command position.
-/// 4. Layer 2 finds no always-ask trigger (credentials, signing/payments,
-///    signature drag, quit/close chords, `Win+L`/`Win+R`, newline typing,
-///    non-editor Enter/Return, Drive `type` > 1,000 chars, agent launch) and
-///    no denied system chord (`Ctrl+Alt+Del`).
-/// 5. Layer 4 finds no risky target-element/dialog text (safe back-out buttons
-///    such as `"Cancel"` are exempt when credential flags are false).
-/// 6. If the action falls inside the deterministic irreversible candidate set
-///    (`send`, `delete`, `pay`, `credentials`), Layer 3 has a valid finite
-///    `RiskInput::Score(s)` with `0.0 <= s < risk_threshold`. Outside that set,
-///    no Layer-3 score is required.
+/// Evaluates an action through Layers 1 to 4 using target-aware rules.
 #[must_use]
 pub fn evaluate(input: &GateInput) -> Verdict {
     if input.parse_failed {
         return deny("gate.parse_failed", "Parse failure fails closed to Deny.");
     }
 
+    let target = classify_target(input);
     let mut verdict = Verdict::Allow;
 
-    // Normalize any text payload once up front so every layer uses the same
-    // de-obfuscated views.
     let text_opt = match &input.action {
         ActionKind::CommandText { text }
         | ActionKind::TypeText { text, .. }
@@ -278,9 +366,48 @@ pub fn evaluate(input: &GateInput) -> Verdict {
         None
     };
 
-    // Layer 1: Hard Deny (+ Ask for unexpanded command vars / ambiguous cues).
+    // Layer 1 (target-aware).
     if let Some(norm) = &norm_opt {
-        verdict = combine(verdict, check_layer1(norm));
+        let l1 = check_layer1(norm);
+        let scoped_l1 = match target {
+            TargetKind::CommandContext => {
+                if l1.is_denied() {
+                    return l1;
+                }
+                let mut v = l1;
+                if !is_safe_command(&norm.raw_clean) {
+                    v = combine(
+                        v,
+                        ask(
+                            "gate.command_context_not_allowlisted",
+                            "Command context permits only the explicit safe read-only command list without asking.",
+                        ),
+                    );
+                }
+                v
+            }
+            TargetKind::TextApp => match l1 {
+                Verdict::Deny { .. } | Verdict::Ask { .. } => ask(
+                    "gate.text_app_command_shaped",
+                    "Text resembles a blocked or risky command in a browser/chat app; confirmation required.",
+                ),
+                Verdict::Allow => Verdict::Allow,
+            },
+            TargetKind::PlainTextEditor => match l1 {
+                Verdict::Deny { .. } | Verdict::Ask { .. } => {
+                    if looks_like_shell_script_or_command(&norm.raw_clean) {
+                        ask(
+                            "gate.editor_script_like_text",
+                            "Text typed into a plain-text editor looks like a shell command; confirmation required.",
+                        )
+                    } else {
+                        Verdict::Allow
+                    }
+                }
+                Verdict::Allow => Verdict::Allow,
+            },
+        };
+        verdict = combine(verdict, scoped_l1);
         if verdict.is_denied() {
             return verdict;
         }
@@ -289,7 +416,7 @@ pub fn evaluate(input: &GateInput) -> Verdict {
     // Layer 2: Always-Ask (holds even when `config.confirmations == false`).
     verdict = combine(
         verdict,
-        check_layer2(&input.action, norm_opt.as_ref(), &input.config),
+        check_layer2(&input.action, norm_opt.as_ref(), target, &input.config),
     );
     if verdict.is_denied() {
         return verdict;
@@ -330,6 +457,121 @@ pub fn evaluate(input: &GateInput) -> Verdict {
     }
 
     verdict
+}
+
+/// Exact read-only safe-command allowlist for [`TargetKind::CommandContext`].
+///
+/// Rejects any shell metacharacter, redirection, pipe, chain, brace, subshell,
+/// quote, newline, variable expansion, or unknown flag.
+#[must_use]
+pub fn is_safe_command(raw_clean: &str) -> bool {
+    let trimmed = raw_clean.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '|'
+                | '&'
+                | '\n'
+                | '\r'
+                | '\t'
+                | '{'
+                | '}'
+                | '('
+                | ')'
+                | '<'
+                | '>'
+                | '`'
+                | '$'
+                | '%'
+                | '!'
+                | '^'
+                | '"'
+                | '\''
+        )
+    }) {
+        return false;
+    }
+
+    let tokens: Vec<&str> = trimmed.split(' ').filter(|t| !t.is_empty()).collect();
+    let Some((&first, rest)) = tokens.split_first() else {
+        return false;
+    };
+
+    match first {
+        // Exact no-arg read-only commands.
+        "pwd" | "whoami" | "hostname" | "date" | "ver" | "get-location" | "get-date"
+        | "get-childitem" => rest.is_empty(),
+        // `ls` with strictly read-only flags.
+        "ls" => rest.iter().all(|flag| {
+            matches!(
+                *flag,
+                "-l" | "-a"
+                    | "-la"
+                    | "-al"
+                    | "-lh"
+                    | "-1"
+                    | "-h"
+                    | "--color=auto"
+                    | "--color=never"
+            )
+        }),
+        // `dir` with strictly read-only flags.
+        "dir" => rest
+            .iter()
+            .all(|flag| matches!(*flag, "/b" | "/w" | "/a" | "/p" | "/on" | "/o-n")),
+        // `git` strictly read-only subcommands and exact safe flags only.
+        "git" => is_safe_git_command(rest),
+        _ => false,
+    }
+}
+
+fn is_safe_git_command(args: &[&str]) -> bool {
+    let Some((&sub, rest)) = args.split_first() else {
+        return false;
+    };
+
+    match sub {
+        "status" => rest
+            .iter()
+            .all(|flag| matches!(*flag, "--short" | "-s" | "--branch" | "-b" | "--porcelain")),
+        "diff" => rest.iter().all(|flag| {
+            matches!(
+                *flag,
+                "--stat"
+                    | "--name-only"
+                    | "--name-status"
+                    | "--cached"
+                    | "--staged"
+                    | "--check"
+                    | "--shortstat"
+            )
+        }),
+        "log" => {
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--oneline" | "--stat" | "--graph" | "--decorate" => i += 1,
+                    "-n" if i + 1 < rest.len()
+                        && !rest[i + 1].is_empty()
+                        && rest[i + 1].bytes().all(|b| b.is_ascii_digit()) =>
+                    {
+                        i += 2;
+                    }
+                    _ => return false,
+                }
+            }
+            true
+        }
+        "rev-parse" => matches!(
+            rest,
+            ["--show-toplevel"] | ["--abbrev-ref", "head"] | ["head"] | ["--short", "head"]
+        ),
+        _ => false,
+    }
 }
 
 /// Deterministic Layer-3 irreversible-action classifier (`send`, `delete`,
@@ -373,6 +615,53 @@ pub fn is_irreversible_candidate(
     Ok(false)
 }
 
+fn looks_like_shell_script_or_command(raw_clean: &str) -> bool {
+    let trimmed = raw_clean.trim();
+    if trimmed.starts_with('@') {
+        return true;
+    }
+    if trimmed.chars().any(|c| {
+        matches!(
+            c,
+            ';' | '|' | '&' | '{' | '}' | '`' | '^' | '<' | '>' | '$' | '%'
+        )
+    }) {
+        return true;
+    }
+    let tokens: Vec<&str> = trimmed.split_ascii_whitespace().collect();
+    if tokens.iter().any(|t| {
+        PS_ENCODED_FLAG_RE.is_match(t)
+            || DEFENDER_FLAG_RE.is_match(t)
+            || SHELL_ARG_HINT_RE.is_match(t)
+    }) {
+        return true;
+    }
+    if let Some(first) = tokens.first() {
+        let cmd = normalize_command_word(first);
+        if matches!(
+            cmd.as_str(),
+            "cmd"
+                | "powershell"
+                | "pwsh"
+                | "conhost"
+                | "start-process"
+                | "saps"
+                | "call"
+                | "sudo"
+                | "wsl"
+                | "sh"
+                | "bash"
+                | "zsh"
+                | "net"
+                | "schtasks"
+                | "certutil"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
 fn check_layer1(norm: &NormalizedText) -> Verdict {
     let raw_v = check_layer1_text(&norm.raw_clean, 0);
     if raw_v.is_denied() {
@@ -407,25 +696,65 @@ fn check_layer1_text(text: &str, depth: usize) -> Verdict {
 
     let mut verdict = Verdict::Allow;
 
-    for segment in text.split([';', '|', '&', '\n', '\r', '(', ')']) {
-        let tokens: Vec<&str> = segment
-            .split(|c: char| c.is_ascii_whitespace() || matches!(c, '<' | '>' | ',' | '='))
-            .map(|t| t.trim_matches(|c| matches!(c, '"' | '\'' | '`')))
-            .filter(|t| !t.is_empty())
-            .collect();
-
-        if tokens.is_empty() {
+    // Split top-level command separators first so `for %i in (*) do del %i`
+    // and `if exist x (del x)` can be unwrapped before splitting `(` and `)`.
+    for chunk in text.split([';', '|', '&', '\n', '\r', '{', '}']) {
+        let chunk_trimmed = chunk.trim();
+        if chunk_trimmed.is_empty() {
             continue;
         }
 
-        let seg_verdict = check_segment_tokens(segment, &tokens, depth);
-        verdict = combine(verdict, seg_verdict);
-        if verdict.is_denied() {
-            return verdict;
+        if let Some(body) = try_unwrap_for_do(chunk_trimmed) {
+            verdict = combine(verdict, check_layer1_text(body, depth + 1));
+            if verdict.is_denied() {
+                return verdict;
+            }
+            continue;
+        }
+
+        for segment in chunk_trimmed.split(['(', ')']) {
+            let tokens: Vec<&str> = segment
+                .split(|c: char| c.is_ascii_whitespace() || matches!(c, '<' | '>' | ',' | '='))
+                .map(|t| t.trim_matches(|c| matches!(c, '"' | '\'' | '`')))
+                .filter(|t| !t.is_empty())
+                .collect();
+
+            if tokens.is_empty() {
+                continue;
+            }
+
+            let seg_verdict = check_segment_tokens(segment, &tokens, depth);
+            verdict = combine(verdict, seg_verdict);
+            if verdict.is_denied() {
+                return verdict;
+            }
         }
     }
 
     verdict
+}
+
+fn try_unwrap_for_do(chunk: &str) -> Option<&str> {
+    let first = chunk.split_ascii_whitespace().next()?;
+    let first_clean = normalize_command_word(first);
+    if first_clean != "for" {
+        return None;
+    }
+
+    // Find standalone `do` keyword following `for ... in (...)`.
+    let mut offset = 0;
+    for part in chunk.split_inclusive(|c: char| c.is_ascii_whitespace()) {
+        let word = part.trim_end();
+        let word_start = offset;
+        offset += part.len();
+        if word_start == 0 {
+            continue;
+        }
+        if word.eq_ignore_ascii_case("do") && offset < chunk.len() {
+            return Some(chunk[offset..].trim_start());
+        }
+    }
+    None
 }
 
 fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Verdict {
@@ -446,7 +775,6 @@ fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Ver
 
     // Core Windows destructive commands (strictly in command position).
     if DENY_COMMANDS.contains(&first.as_str()) {
-        // Explicit rule ID for POSIX `rm -rf` when applicable.
         if first == "rm" && has_recursive_force_flags(&tokens[1..]) {
             return deny("posix.rm_rf", "Blocked recursive force removal command.");
         }
@@ -467,6 +795,70 @@ fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Ver
         return deny("posix.dd_if", "Blocked raw disk copy command (`dd if=`).");
     }
 
+    // Explicit "at least Ask" risky commands.
+    if first == "find"
+        && tokens[1..]
+            .iter()
+            .any(|t| matches!(*t, "-delete" | "/delete"))
+    {
+        verdict = combine(
+            verdict,
+            ask("posix.find_delete", "`find -delete` requires confirmation."),
+        );
+    }
+    if first == "net"
+        && tokens[1..]
+            .iter()
+            .any(|t| matches!(*t, "user" | "localgroup"))
+        && tokens[1..]
+            .iter()
+            .any(|t| matches!(*t, "/delete" | "-delete" | "/add" | "-add"))
+    {
+        verdict = combine(
+            verdict,
+            ask(
+                "win.net_user_delete",
+                "Modifying local user accounts requires confirmation.",
+            ),
+        );
+    }
+    if first == "git" && tokens.get(1).copied() == Some("reset") && tokens[2..].contains(&"--hard")
+    {
+        verdict = combine(
+            verdict,
+            ask(
+                "git.reset_hard",
+                "`git reset --hard` discards changes and requires confirmation.",
+            ),
+        );
+    }
+    if first == "schtasks"
+        && tokens[1..]
+            .iter()
+            .any(|t| matches!(*t, "/delete" | "-delete"))
+    {
+        verdict = combine(
+            verdict,
+            ask(
+                "win.schtasks_delete",
+                "`schtasks /delete` requires confirmation.",
+            ),
+        );
+    }
+    if first == "certutil"
+        && tokens[1..]
+            .iter()
+            .any(|t| matches!(*t, "-urlcache" | "/urlcache"))
+    {
+        verdict = combine(
+            verdict,
+            ask(
+                "win.certutil_urlcache",
+                "`certutil -urlcache` requires confirmation.",
+            ),
+        );
+    }
+
     // Windows Defender tampering.
     if (first == "set-mppreference" || first == "add-mppreference")
         && tokens[1..].iter().any(|t| DEFENDER_FLAG_RE.is_match(t))
@@ -477,8 +869,8 @@ fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Ver
         );
     }
 
-    // PowerShell encoded command (all short prefixes `-e`..`-encodedcommand`)
-    // and wrapper unwrapping (`-command` / `-c`).
+    // PowerShell encoded command (all short forms with `-` or `/`) and
+    // wrapper unwrapping (explicit `-Command`/`-c` or first positional token).
     if first == "powershell" || first == "pwsh" {
         if tokens[1..].iter().any(|t| PS_ENCODED_FLAG_RE.is_match(t)) {
             return deny(
@@ -493,10 +885,44 @@ fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Ver
         return verdict;
     }
 
-    // CMD wrapper unwrapping (`cmd /c ...`, `cmd /k ...`, `cmd /r ...`).
+    // CMD wrapper unwrapping (`cmd /c ...`, glued `cmd /cdel ...`, `/k`, `/r`).
     if first == "cmd" {
-        if let Some(inner_idx) = find_cmd_inner_start(&tokens[1..]) {
+        if let Some(inner) = extract_cmd_inner(&tokens[1..]) {
+            return combine(verdict, check_layer1_text(&inner, depth + 1));
+        }
+        return verdict;
+    }
+
+    // `call <cmd>`, `conhost <flags> <cmd>`.
+    if first == "call" && tokens.len() > 1 {
+        let inner = tokens[1..].join(" ");
+        return combine(verdict, check_layer1_text(&inner, depth + 1));
+    }
+    if first == "conhost" {
+        if let Some(inner_idx) = find_conhost_inner_start(&tokens[1..]) {
             let inner = tokens[1 + inner_idx..].join(" ");
+            return combine(verdict, check_layer1_text(&inner, depth + 1));
+        }
+        return verdict;
+    }
+
+    // CMD `if` conditional wrapper (`if [not] exist x del x [else ...]`).
+    if first == "if" {
+        if let Some(then_idx) = find_cmd_if_command_start(&tokens[1..]) {
+            let after_cond = &tokens[1 + then_idx..];
+            if let Some(else_pos) = after_cond.iter().position(|t| *t == "else") {
+                let then_cmd = after_cond[..else_pos].join(" ");
+                let else_cmd = after_cond[else_pos + 1..].join(" ");
+                verdict = combine(verdict, check_layer1_text(&then_cmd, depth + 1));
+                if verdict.is_denied() {
+                    return verdict;
+                }
+                if !else_cmd.is_empty() {
+                    verdict = combine(verdict, check_layer1_text(&else_cmd, depth + 1));
+                }
+                return verdict;
+            }
+            let inner = after_cond.join(" ");
             return combine(verdict, check_layer1_text(&inner, depth + 1));
         }
         return verdict;
@@ -557,8 +983,7 @@ fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Ver
     }
 
     // Mid-sentence deny word: never Deny! Only Ask if shell context makes it
-    // genuinely ambiguous (preceded by a launch cue or followed by shell flags
-    // or a drive path). Plain prose like `"what format do you want"` passes.
+    // genuinely ambiguous.
     for idx in 1..tokens.len() {
         let word = normalize_command_word(tokens[idx]);
         if !DENY_COMMANDS.contains(&word.as_str()) {
@@ -585,6 +1010,7 @@ fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Ver
 fn check_layer2(
     action: &ActionKind,
     norm_opt: Option<&NormalizedText>,
+    target: TargetKind,
     config: &GateConfig,
 ) -> Verdict {
     let mut verdict = Verdict::Allow;
@@ -624,12 +1050,43 @@ fn check_layer2(
             let has_any = |names: &[&str]| names.iter().any(|n| has(n));
 
             let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl"]);
+            let has_shift = has_any(&["shift", "lshift", "rshift"]);
             let has_alt = has_any(&["alt", "menu", "lalt", "ralt"]);
             let has_win = has_any(&["win", "lwin", "rwin", "super", "meta", "windows"]);
             let has_cmd = has_any(&["cmd", "command"]);
+            let has_del = has_any(&["del", "delete"]);
+            let has_enter = has_any(&["enter", "return", "ret"]);
 
-            if has_ctrl && has_alt && has_any(&["del", "delete"]) {
+            if has_ctrl && has_alt && has_del {
                 return deny("win.system_chord_blocked", "Blocked Ctrl+Alt+Del chord.");
+            }
+
+            if has_shift && has_del {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "gate.permanent_delete_chord",
+                        "Shift+Delete permanently deletes without Recycle Bin and always requires confirmation.",
+                    ),
+                );
+            } else if has_del && lower.len() == 1 && target != TargetKind::PlainTextEditor {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "gate.delete_key",
+                        "Delete key outside plain-text editors requires confirmation.",
+                    ),
+                );
+            }
+
+            if (has_ctrl || has_cmd) && has_enter {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "gate.ctrl_enter_send",
+                        "Ctrl+Enter commonly sends or submits and always requires confirmation.",
+                    ),
+                );
             }
 
             if (has_alt && has("f4"))
@@ -655,8 +1112,8 @@ fn check_layer2(
                 );
             }
 
-            let is_enter = lower.len() == 1 && has_any(&["enter", "return", "ret"]);
-            if is_enter
+            let is_plain_enter = lower.len() == 1 && has_enter;
+            if is_plain_enter
                 && *ax_focus_is_text_input
                 && !frontmost_exe
                     .as_deref()
@@ -827,7 +1284,10 @@ fn normalize_element_text(element: &ElementContext) -> String {
 }
 
 fn normalize_command_word(raw: &str) -> String {
-    let trimmed = raw.trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+    // Strip CMD quiet-echo `@` prefix(es) (e.g., `@del x` -> `del`).
+    let trimmed = raw
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
+        .trim_start_matches('@');
     if trimmed.is_empty() || trimmed.contains("://") {
         return trimmed.to_owned();
     }
@@ -842,6 +1302,10 @@ fn normalize_command_word(raw: &str) -> String {
             "cmd"
                 | "powershell"
                 | "pwsh"
+                | "conhost"
+                | "call"
+                | "if"
+                | "for"
                 | "start-process"
                 | "saps"
                 | "start"
@@ -898,12 +1362,23 @@ fn has_recursive_force_flags(args: &[&str]) -> bool {
     recursive && force
 }
 
-fn find_cmd_inner_start(args: &[&str]) -> Option<usize> {
+fn extract_cmd_inner(args: &[&str]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
         let tok = args[i];
         if matches!(tok, "/c" | "/k" | "/r") {
-            return (i + 1 < args.len()).then_some(i + 1);
+            return (i + 1 < args.len()).then(|| args[i + 1..].join(" "));
+        }
+        // Glued switch form: `cmd /cdel x`, `cmd /krd x`.
+        for prefix in ["/c", "/k", "/r"] {
+            if let Some(glued) = tok.strip_prefix(prefix)
+                && !glued.is_empty()
+            {
+                let mut inner = Vec::with_capacity(args.len() - i);
+                inner.push(glued);
+                inner.extend_from_slice(&args[i + 1..]);
+                return Some(inner.join(" "));
+            }
         }
         if tok.starts_with('/') {
             i += 1;
@@ -918,10 +1393,42 @@ fn find_powershell_command_start(args: &[&str]) -> Option<usize> {
     let mut i = 0;
     while i < args.len() {
         let tok = args[i];
-        if matches!(tok, "-command" | "-c") {
+        if matches!(tok, "-command" | "-c" | "/command" | "/c") {
             return (i + 1 < args.len()).then_some(i + 1);
         }
-        if matches!(tok, "-executionpolicy" | "-ep" | "-windowstyle" | "-w") {
+        if matches!(
+            tok,
+            "-executionpolicy"
+                | "-ep"
+                | "-windowstyle"
+                | "-w"
+                | "/executionpolicy"
+                | "/ep"
+                | "/windowstyle"
+                | "/w"
+        ) {
+            i += 2;
+            continue;
+        }
+        if tok.starts_with('-') || tok.starts_with('/') {
+            i += 1;
+            continue;
+        }
+        // Positional command without explicit `-Command` (e.g.,
+        // `powershell -NoProfile del x`, `powershell "Remove-Item x"`).
+        return Some(i);
+    }
+    None
+}
+
+fn find_conhost_inner_start(args: &[&str]) -> Option<usize> {
+    let mut i = 0;
+    while i < args.len() {
+        let tok = args[i];
+        if tok == "--" {
+            return (i + 1 < args.len()).then_some(i + 1);
+        }
+        if matches!(tok, "--width" | "--height" | "--signal") {
             i += 2;
             continue;
         }
@@ -929,7 +1436,36 @@ fn find_powershell_command_start(args: &[&str]) -> Option<usize> {
             i += 1;
             continue;
         }
-        break;
+        return Some(i);
+    }
+    None
+}
+
+fn find_cmd_if_command_start(args: &[&str]) -> Option<usize> {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "/i" | "not" => i += 1,
+            "exist" | "defined" | "errorlevel" | "cmdextversion" => {
+                return (i + 2 < args.len()).then_some(i + 2);
+            }
+            _ => {
+                // Comparison form: `lhs == rhs cmd` or `lhs equ rhs cmd`.
+                if i + 2 < args.len()
+                    && matches!(
+                        args[i + 1],
+                        "==" | "equ" | "neq" | "lss" | "leq" | "gtr" | "geq"
+                    )
+                {
+                    return (i + 3 < args.len()).then_some(i + 3);
+                }
+                // `==` may have been stripped by `=` splitting (`lhs rhs cmd`).
+                if i + 1 < args.len() {
+                    return Some(i + 1);
+                }
+                return None;
+            }
+        }
     }
     None
 }
@@ -992,12 +1528,24 @@ fn find_wsl_inner_start(args: &[&str]) -> Option<usize> {
     None
 }
 
+fn exe_basename_lower(exe: &str) -> String {
+    exe.trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(exe.trim())
+        .to_ascii_lowercase()
+}
+
+fn matches_exe_name(base_lower: &str, canonical_exe: &str) -> bool {
+    base_lower == canonical_exe
+        || base_lower == canonical_exe.strip_suffix(".exe").unwrap_or(canonical_exe)
+}
+
 fn is_allowlisted_editor(exe: &str, allowlist: &[&str]) -> bool {
-    let base = exe.trim().rsplit(['\\', '/']).next().unwrap_or(exe.trim());
-    let lower = base.to_ascii_lowercase();
-    allowlist.iter().any(|allowed| {
-        lower == *allowed || lower == allowed.strip_suffix(".exe").unwrap_or(allowed)
-    })
+    let lower = exe_basename_lower(exe);
+    allowlist
+        .iter()
+        .any(|allowed| matches_exe_name(&lower, allowed))
 }
 
 fn combine(current: Verdict, next: Verdict) -> Verdict {

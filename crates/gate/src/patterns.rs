@@ -15,17 +15,17 @@ use crate::GateReason;
 pub const BACKTRACK_LIMIT: usize = 50_000;
 
 pub(crate) static PS_ENCODED_FLAG_RE: LazyLock<Regex> = LazyLock::new(|| {
-    // Matches `-ec` and `-e` through `-encodedcommand` (all short unambiguous
-    // forms), optionally followed by `:value`.
+    // Matches `-ec`/`/ec` and `-e`/`/e` through `-encodedcommand` (all short
+    // unambiguous forms), optionally followed by `:value`.
     Regex::new(
-        r"^-(?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?::|$)",
+        r"^[-/](?:e|ec|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)(?::|$)",
     )
     .expect("valid static regex")
 });
 
 pub(crate) static DEFENDER_FLAG_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"^-(?:disable(?:realtimemonitoring|ioavprotection|behaviormonitoring|scriptscanning)|exclusion(?:path|process|extension|ipaddress))(?::|$)",
+        r"^[-/](?:disable(?:realtimemonitoring|ioavprotection|behaviormonitoring|scriptscanning)|exclusion(?:path|process|extension|ipaddress))(?::|$)",
     )
     .expect("valid static regex")
 });
