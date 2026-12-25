@@ -5,6 +5,7 @@
 //! - [`openai::OpenAiProvider`] (OpenAI Responses API streaming SSE, `"store": false`)
 //! - [`anthropic::AnthropicProvider`] (Anthropic Messages API streaming SSE)
 //! - [`gemini::GeminiProvider`] (Gemini `streamGenerateContent` SSE, `"store": false`)
+//! - [`openrouter::OpenRouterProvider`] (OpenRouter Chat Completions SSE, ZDR routing)
 
 #![forbid(unsafe_code)]
 
@@ -13,6 +14,7 @@ pub mod fake;
 pub mod gemini;
 pub mod http;
 pub mod openai;
+pub mod openrouter;
 pub mod sse;
 
 pub use anthropic::{
@@ -25,4 +27,5 @@ pub use http::{
     is_loopback_host, validate_base_url,
 };
 pub use openai::{OPENAI_DEFAULT_BASE_URL, OpenAiConfig, OpenAiProvider};
+pub use openrouter::{OPENROUTER_DEFAULT_BASE_URL, OpenRouterConfig, OpenRouterProvider};
 pub use sse::{MAX_SSE_EVENT_BYTES, SseError, SseEvent, SseParser};
