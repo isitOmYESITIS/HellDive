@@ -73,7 +73,7 @@ static KNOWN_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
 
 static KV_SECRET_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b(?:api_?key|access_?token|auth_?token|client_?secret|secret|password|passwd)\b\s*[:=]\s*["']?([^\s"',;&}]{4,})"#,
+        r#"(?i)(?:^|[^A-Za-z0-9_-])["']?(?:[A-Za-z0-9_-]+[_-])?(?:api[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|token|secret|password|passwd)["']?\s*[:=]\s*["']?([^\s"',;&}]{4,})"#,
     )
     .expect("valid static regex")
 });
@@ -174,44 +174,35 @@ impl SecretScrubber {
 
         for secret in ordered {
             let whole_token_only = secret.chars().count() <= 3;
-            collect_matches(input, secret, whole_token_only, SECRET_PLACEHOLDER, spans);
+            collect_matches(input, secret, whole_token_only, SpanPriority::Secret, spans);
         }
 
         // Pattern-based secret scrubbing (linear regexes).
         for caps in BEARER_RE.captures_iter(input) {
             if let Some(tok) = caps.get(2) {
-                insert_non_overlapping(
-                    spans,
-                    Span {
-                        start: tok.start(),
-                        end: tok.end(),
-                        replacement: SECRET_PLACEHOLDER.to_owned(),
-                    },
-                );
+                spans.push(Span {
+                    start: tok.start(),
+                    end: tok.end(),
+                    priority: SpanPriority::Secret,
+                });
             }
         }
 
         for m in KNOWN_PREFIX_RE.find_iter(input) {
-            insert_non_overlapping(
-                spans,
-                Span {
-                    start: m.start(),
-                    end: m.end(),
-                    replacement: SECRET_PLACEHOLDER.to_owned(),
-                },
-            );
+            spans.push(Span {
+                start: m.start(),
+                end: m.end(),
+                priority: SpanPriority::Secret,
+            });
         }
 
         for caps in KV_SECRET_RE.captures_iter(input) {
             if let Some(val) = caps.get(1) {
-                insert_non_overlapping(
-                    spans,
-                    Span {
-                        start: val.start(),
-                        end: val.end(),
-                        replacement: SECRET_PLACEHOLDER.to_owned(),
-                    },
-                );
+                spans.push(Span {
+                    start: val.start(),
+                    end: val.end(),
+                    priority: SpanPriority::Secret,
+                });
             }
         }
     }
@@ -340,10 +331,14 @@ impl TypedTextRedactor {
         });
 
         for (value, kind) in ordered {
-            let char_count = value.chars().count();
-            let whole_token_only = char_count <= 3;
-            let replacement = format!("[typed {char_count} chars: {}]", kind.label());
-            collect_matches(input, value, whole_token_only, &replacement, spans);
+            let whole_token_only = value.chars().count() <= 3;
+            let priority = SpanPriority::Typed(kind);
+            collect_matches(input, value, whole_token_only, priority, spans);
+
+            let json_escaped = escape_json_inner(value);
+            if json_escaped != value {
+                collect_matches(input, &json_escaped, whole_token_only, priority, spans);
+            }
         }
     }
 }
@@ -497,17 +492,23 @@ impl TypedTextSink for SharedRedactor {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SpanPriority {
+    Typed(TypedTextKind),
+    Secret,
+}
+
 struct Span {
     start: usize,
     end: usize,
-    replacement: String,
+    priority: SpanPriority,
 }
 
 fn collect_matches(
     input: &str,
     needle: &str,
     whole_token_only: bool,
-    replacement: &str,
+    priority: SpanPriority,
     spans: &mut Vec<Span>,
 ) {
     if needle.is_empty() {
@@ -521,16 +522,15 @@ fn collect_matches(
         let next_step = start + input[start..].chars().next().map_or(1, char::len_utf8);
 
         if !whole_token_only || is_whole_token_boundary(input, start, end) {
-            insert_non_overlapping(
-                spans,
-                Span {
-                    start,
-                    end,
-                    replacement: replacement.to_owned(),
-                },
-            );
+            spans.push(Span {
+                start,
+                end,
+                priority,
+            });
         }
-        search_from = if whole_token_only { next_step } else { end };
+        // Always step by one character so overlapping self-matches (e.g.,
+        // `"aaa"` inside `"aaaa"`) are all captured and merged.
+        search_from = next_step;
     }
 }
 
@@ -546,30 +546,39 @@ fn is_whole_token_boundary(input: &str, start: usize, end: usize) -> bool {
     before_ok && after_ok
 }
 
-fn insert_non_overlapping(spans: &mut Vec<Span>, candidate: Span) {
-    if spans
-        .iter()
-        .any(|existing| candidate.start < existing.end && existing.start < candidate.end)
-    {
-        return;
-    }
-    spans.push(candidate);
-}
-
 fn apply_spans(input: &str, mut spans: Vec<Span>) -> String {
     if spans.is_empty() {
         return input.to_owned();
     }
-    spans.sort_by_key(|s| s.start);
+    spans.sort_by_key(|s| (s.start, std::cmp::Reverse(s.end)));
+
+    // Merge overlapping or nested spans so no portion of any candidate survives.
+    let mut merged: Vec<Span> = Vec::with_capacity(spans.len());
+    for span in spans {
+        if let Some(last) = merged.last_mut()
+            && span.start < last.end
+        {
+            last.end = last.end.max(span.end);
+            last.priority = last.priority.max(span.priority);
+        } else {
+            merged.push(span);
+        }
+    }
 
     let mut out = String::with_capacity(input.len());
     let mut cursor = 0;
-    for span in spans {
+    for span in merged {
         if span.start < cursor || span.end > input.len() {
             continue;
         }
         out.push_str(&input[cursor..span.start]);
-        out.push_str(&span.replacement);
+        match span.priority {
+            SpanPriority::Secret => out.push_str(SECRET_PLACEHOLDER),
+            SpanPriority::Typed(kind) => {
+                let char_count = input[span.start..span.end].chars().count();
+                out.push_str(&format!("[typed {char_count} chars: {}]", kind.label()));
+            }
+        }
         cursor = span.end;
     }
     out.push_str(&input[cursor..]);
@@ -631,6 +640,27 @@ mod tests {
             scrubber.scrub("api_key=myFakeApiKeyValue123"),
             format!("api_key={SECRET_PLACEHOLDER}")
         );
+        // Prefixed, hyphenated, and quoted JSON keys.
+        assert_eq!(
+            scrubber.scrub("OPENAI_API_KEY=fakeOpenAi12345"),
+            format!("OPENAI_API_KEY={SECRET_PLACEHOLDER}")
+        );
+        assert_eq!(
+            scrubber.scrub(r#"ANTHROPIC_API_KEY="fakeAnth12345""#),
+            format!(r#"ANTHROPIC_API_KEY="{SECRET_PLACEHOLDER}""#)
+        );
+        assert_eq!(
+            scrubber.scrub("x-api-key: fakeHeaderKey999"),
+            format!("x-api-key: {SECRET_PLACEHOLDER}")
+        );
+        assert_eq!(
+            scrubber.scrub(r#"{"api_key": "fakeJsonKey123", "password":"fakeJsonPw456"}"#),
+            format!(r#"{{"api_key": "{SECRET_PLACEHOLDER}", "password":"{SECRET_PLACEHOLDER}"}}"#)
+        );
+        assert_eq!(
+            scrubber.scrub(r#"{"x-api-key":"fakeHyphenJson789"}"#),
+            format!(r#"{{"x-api-key":"{SECRET_PLACEHOLDER}"}}"#)
+        );
 
         // Harmless text must NOT be redacted.
         for harmless in [
@@ -639,6 +669,8 @@ mod tests {
             "API key documentation",
             "password settings menu",
             "order 12345 confirmed",
+            "token count: 4096",
+            "max_tokens=1000",
         ] {
             assert_eq!(scrubber.scrub(harmless), harmless);
         }
@@ -733,5 +765,54 @@ mod tests {
             shared.scrub_for_storage("sensitive text"),
             REDACTOR_UNAVAILABLE_PLACEHOLDER
         );
+    }
+
+    #[test]
+    fn merges_overlapping_nested_and_self_overlapping_spans() {
+        let mut redactor = PrivacyRedactor::new();
+        redactor.record_typed_with_kind("abcdef", TypedTextKind::Text);
+        redactor.record_typed_with_kind("defghi", TypedTextKind::Password);
+
+        // Overlapping typed values merge into one contiguous span with the
+        // higher sensitivity label and full merged length.
+        assert_eq!(
+            redactor.scrub_for_storage("xx abcdefghi yy"),
+            "xx [typed 9 chars: password] yy"
+        );
+
+        // Self-overlapping substring: all 4 chars must be redacted, not just 3.
+        let mut self_overlap = TypedTextRedactor::new();
+        self_overlap.record_with_kind("aaaa", TypedTextKind::Secret);
+        assert_eq!(
+            self_overlap.scrub("x aaaaa y"),
+            "x [typed 5 chars: secret] y"
+        );
+    }
+
+    #[test]
+    fn typed_password_containing_sk_ant_key_leaves_no_fragment() {
+        let mut redactor = PrivacyRedactor::new();
+        let nested_pw = "pre-sk-ant-fake0123456789abcdef-post";
+        redactor.record_typed_with_kind(nested_pw, TypedTextKind::Password);
+
+        let out = redactor.scrub_for_storage(&format!("typed: {nested_pw} done"));
+        assert_eq!(out, format!("typed: {SECRET_PLACEHOLDER} done"));
+        assert!(!out.contains("pre-"));
+        assert!(!out.contains("-post"));
+        assert!(!out.contains("sk-ant-"));
+        assert!(!out.contains("fake0123456789abcdef"));
+    }
+
+    #[test]
+    fn typed_text_matches_json_escaped_form() {
+        let mut redactor = TypedTextRedactor::new();
+        let raw = "my\"sec\\val\n1";
+        redactor.record_with_kind(raw, TypedTextKind::Password);
+
+        let json_log = r#"{"typed":"my\"sec\\val\n1"}"#;
+        let out = redactor.scrub(json_log);
+        assert!(!out.contains("sec"));
+        assert!(!out.contains("val"));
+        assert_eq!(out, r#"{"typed":"[typed 15 chars: password]"}"#);
     }
 }
