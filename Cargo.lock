@@ -395,6 +395,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "helldive-storage"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
