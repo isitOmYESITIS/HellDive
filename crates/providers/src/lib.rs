@@ -4,11 +4,13 @@
 //! - [`fake::FakeProvider`] (`fake:demo`, `fake:fixture`, scripted streams)
 //! - [`openai::OpenAiProvider`] (OpenAI Responses API streaming SSE, `"store": false`)
 //! - [`anthropic::AnthropicProvider`] (Anthropic Messages API streaming SSE)
+//! - [`gemini::GeminiProvider`] (Gemini `streamGenerateContent` SSE, `"store": false`)
 
 #![forbid(unsafe_code)]
 
 pub mod anthropic;
 pub mod fake;
+pub mod gemini;
 pub mod http;
 pub mod openai;
 pub mod sse;
@@ -17,6 +19,7 @@ pub use anthropic::{
     ANTHROPIC_DEFAULT_BASE_URL, ANTHROPIC_DEFAULT_VERSION, AnthropicConfig, AnthropicProvider,
 };
 pub use fake::{FakeAttempt, FakeProvider};
+pub use gemini::{GEMINI_DEFAULT_BASE_URL, GeminiConfig, GeminiProvider};
 pub use http::{
     DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, build_http_client,
     is_loopback_host, validate_base_url,
