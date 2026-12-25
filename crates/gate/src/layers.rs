@@ -878,8 +878,7 @@ fn check_segment_tokens(raw_segment: &str, tokens: &[&str], depth: usize) -> Ver
                 "Blocked encoded PowerShell invocation.",
             );
         }
-        if let Some(inner_idx) = find_powershell_command_start(&tokens[1..]) {
-            let inner = tokens[1 + inner_idx..].join(" ");
+        if let Some(inner) = extract_powershell_inner(&tokens[1..]) {
             return combine(verdict, check_layer1_text(&inner, depth + 1));
         }
         return verdict;
@@ -1127,12 +1126,12 @@ fn check_layer2(
             let is_enter_equiv = is_single_enter || is_ctrl_m_or_j;
 
             if target == TargetKind::CommandContext {
-                if is_enter_equiv {
+                if has_enter || is_ctrl_m_or_j {
                     verdict = combine(
                         verdict,
                         ask(
                             "gate.command_context_enter",
-                            "Enter (or numpadenter / Ctrl+M / Ctrl+J) always requires confirmation in a command context.",
+                            "Enter (including Shift+Enter / Alt+Enter / numpadenter / Ctrl+M / Ctrl+J) always requires confirmation in a command context.",
                         ),
                     );
                 }
@@ -1438,12 +1437,23 @@ fn extract_cmd_inner(args: &[&str]) -> Option<String> {
     None
 }
 
-fn find_powershell_command_start(args: &[&str]) -> Option<usize> {
+fn extract_powershell_inner(args: &[&str]) -> Option<String> {
     let mut i = 0;
     while i < args.len() {
         let tok = args[i];
         if matches!(tok, "-command" | "-c" | "/command" | "/c") {
-            return (i + 1 < args.len()).then_some(i + 1);
+            return (i + 1 < args.len()).then(|| args[i + 1..].join(" "));
+        }
+        // Colon-attached forms: `powershell -c:del x`, `powershell -Command:"Remove-Item x"`.
+        for prefix in ["-command:", "-c:", "/command:", "/c:"] {
+            if let Some(attached) = tok.strip_prefix(prefix) {
+                let mut inner = Vec::with_capacity(args.len() - i);
+                if !attached.is_empty() {
+                    inner.push(attached);
+                }
+                inner.extend_from_slice(&args[i + 1..]);
+                return (!inner.is_empty()).then(|| inner.join(" "));
+            }
         }
         if matches!(
             tok,
@@ -1465,7 +1475,7 @@ fn find_powershell_command_start(args: &[&str]) -> Option<usize> {
         }
         // Positional command without explicit `-Command` (e.g.,
         // `powershell -NoProfile del x`, `powershell "Remove-Item x"`).
-        return Some(i);
+        return Some(args[i..].join(" "));
     }
     None
 }
@@ -1532,6 +1542,25 @@ fn extract_start_process_inner(args: &[&str]) -> String {
         }
         if matches!(tok, "-argumentlist" | "-args") {
             in_argument_list = true;
+            i += 1;
+            continue;
+        }
+        // Colon-attached forms: `-ArgumentList:-enc AAA=`, `-FilePath:diskpart.exe`.
+        if let Some(attached) = tok
+            .strip_prefix("-argumentlist:")
+            .or_else(|| tok.strip_prefix("-args:"))
+        {
+            in_argument_list = true;
+            if !attached.is_empty() {
+                collected.push(attached);
+            }
+            i += 1;
+            continue;
+        }
+        if let Some(attached) = tok.strip_prefix("-filepath:") {
+            if !attached.is_empty() {
+                collected.push(attached);
+            }
             i += 1;
             continue;
         }

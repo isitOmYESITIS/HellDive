@@ -243,6 +243,8 @@ mod tests {
             "for %i in (*) do del %i",
             "powershell -NoProfile del x",
             "powershell \"Remove-Item x\"",
+            "powershell -c:del x",
+            "powershell -Command:\"Remove-Item x\"",
             "powershell /enc AAA=",
             "conhost cmd /c del x",
             // Separators and pipes.
@@ -280,6 +282,8 @@ mod tests {
             "powershell -NoProfile -Command \"Remove-Item C:\\temp\"",
             "pwsh -c iex $payload",
             "Start-Process -FilePath powershell.exe -ArgumentList \"-WindowStyle Hidden -enc AAA=\"",
+            "Start-Process -FilePath:diskpart.exe",
+            "Start-Process powershell -ArgumentList:\"-enc AAA=\"",
             "saps cmd -ArgumentList \"/c del foo.txt\"",
             "start diskpart",
             // Glued slash switches and colon flags.
@@ -393,6 +397,8 @@ mod tests {
                 for chord in [
                     &["enter"][..],
                     &["numpadenter"][..],
+                    &["shift", "enter"][..],
+                    &["alt", "enter"][..],
                     &["ctrl", "m"][..],
                     &["ctrl", "j"][..],
                 ] {
@@ -413,6 +419,8 @@ mod tests {
             assert!(evaluate(&key_in_exe(Some("chrome.exe"), chord, true)).requires_confirmation());
             assert!(evaluate(&key_in_exe(Some("notepad.exe"), chord, true)).is_allowed());
         }
+        // Shift+Enter inserts a newline in chat apps (Slack/Chrome) rather than submitting.
+        assert!(evaluate(&key_in_exe(Some("slack.exe"), &["shift", "enter"], true)).is_allowed());
 
         // CommandContext paste and history-recall chords always Ask.
         for exe in [Some("cmd.exe"), Some("code.exe"), None] {
