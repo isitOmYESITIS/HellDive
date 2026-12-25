@@ -8,5 +8,5 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-helldive-gate = { path = "../gate" }
-helldive-protocol = { path = "../protocol" }
+helldive-gate = { version = "0.1.0", path = "../gate" }
+helldive-protocol = { version = "0.1.0", path = "../protocol" }

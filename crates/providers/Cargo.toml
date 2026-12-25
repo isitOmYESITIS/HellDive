@@ -10,8 +10,8 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 futures-util.workspace = true
-helldive-privacy = { path = "../privacy" }
-helldive-protocol = { path = "../protocol" }
+helldive-privacy = { version = "0.1.0", path = "../privacy" }
+helldive-protocol = { version = "0.1.0", path = "../protocol" }
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
