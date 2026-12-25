@@ -2,19 +2,20 @@
 //!
 //! Implements `helldive_protocol::Provider`:
 //! - [`fake::FakeProvider`] (`fake:demo`, `fake:fixture`, scripted streams)
-//! - [`openai::OpenAiProvider`] (OpenAI Responses API streaming SSE, `"store": false`,
-//!   redirects disabled, idle timeout, single pre-delta retry, key-scrubbed errors)
-//!
-//! Additional adapters (Anthropic, Gemini, OpenRouter, Ollama) will follow
-//! after review of the OpenAI adapter.
+//! - [`openai::OpenAiProvider`] (OpenAI Responses API streaming SSE, `"store": false`)
+//! - [`anthropic::AnthropicProvider`] (Anthropic Messages API streaming SSE)
 
 #![forbid(unsafe_code)]
 
+pub mod anthropic;
 pub mod fake;
 pub mod http;
 pub mod openai;
 pub mod sse;
 
+pub use anthropic::{
+    ANTHROPIC_DEFAULT_BASE_URL, ANTHROPIC_DEFAULT_VERSION, AnthropicConfig, AnthropicProvider,
+};
 pub use fake::{FakeAttempt, FakeProvider};
 pub use http::{
     DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, build_http_client,
