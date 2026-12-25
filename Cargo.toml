@@ -11,6 +11,8 @@ repository = "https://github.com/isitOmYESITIS/HellDive"
 publish = false
 
 [workspace.dependencies]
+fancy-regex = "=0.21.0"
+regex = "=1.13.2"
 serde = { version = "=1.0.230", features = ["derive"] }
 serde_json = "=1.0.157"
 
