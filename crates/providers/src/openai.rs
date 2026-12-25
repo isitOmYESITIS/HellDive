@@ -43,6 +43,12 @@ use crate::sse::SseParser;
 /// Default OpenAI API origin.
 pub const OPENAI_DEFAULT_BASE_URL: &str = "https://api.openai.com";
 
+/// Maximum bytes read from a non-2xx HTTP error response body (bounds memory).
+const MAX_ERROR_BODY_READ_BYTES: usize = 64 * 1024;
+
+/// Maximum characters kept in a scrubbed HTTP error message after redaction.
+const MAX_ERROR_MESSAGE_CHARS: usize = 2048;
+
 /// Configuration for [`OpenAiProvider`]. `Debug` redacts `api_key`.
 #[derive(Clone)]
 pub struct OpenAiConfig {
@@ -229,14 +235,23 @@ impl OpenAiProvider {
 
         let status = response.status();
         if !status.is_success() {
-            let err_body = read_error_body(response, self.idle_timeout).await;
+            let err_body =
+                read_and_redact_error_body(response, self.idle_timeout, &self.redactor).await;
             let (kind, retryable) = classify_http_status(status.as_u16());
             let detail = if err_body.is_empty() {
                 format!("HTTP {}", status.as_u16())
             } else {
                 format!("HTTP {}: {err_body}", status.as_u16())
             };
-            return Err((scrub_error(&self.redactor, kind, &detail), retryable));
+            // `err_body` is already redacted before truncation; `ProviderError`
+            // keeps that exact scrubbed message.
+            return Err((
+                ProviderError {
+                    kind,
+                    message: detail,
+                },
+                retryable,
+            ));
         }
 
         let mut bytes_stream = response.bytes_stream();
@@ -246,9 +261,10 @@ impl OpenAiProvider {
         let mut input_tokens: Option<u64> = None;
         let mut output_tokens: Option<u64> = None;
         let mut broke_early = false;
+        let mut saw_completed = false;
 
         let mut stream_err: Option<(ProviderError, bool)> = None;
-        let mut hit_terminal_event = false;
+        let mut hit_done = false;
 
         'stream: loop {
             let next_item = tokio::time::timeout(self.idle_timeout, bytes_stream.next()).await;
@@ -308,8 +324,12 @@ impl OpenAiProvider {
                     on_delta,
                 ) {
                     Ok(EventAction::Continue) => {}
-                    Ok(EventAction::Done) => {
-                        hit_terminal_event = true;
+                    Ok(EventAction::Completed) => {
+                        saw_completed = true;
+                        break 'stream;
+                    }
+                    Ok(EventAction::DoneMarker) => {
+                        hit_done = true;
                         break 'stream;
                     }
                     Ok(EventAction::BreakEarly) => {
@@ -328,8 +348,9 @@ impl OpenAiProvider {
         // TCP connection closes on timeout, error, completion, or early break.
         drop(bytes_stream);
 
-        if let Some(err) = stream_err {
-            return Err(err);
+        if let Some((err, retryable)) = stream_err {
+            // Never retry once any delta has been emitted.
+            return Err((err, retryable && offset == 0));
         }
 
         if broke_early {
@@ -344,45 +365,67 @@ impl OpenAiProvider {
             ));
         }
 
-        if hit_terminal_event {
-            return finish_timing(
-                offset,
-                ttft_ms,
-                started,
-                input_tokens,
-                output_tokens,
-                &self.redactor,
-            )
-            .map(|t| (t, false))
-            .map_err(|e| (e, false));
+        if !saw_completed && !hit_done {
+            for ev_res in parser.finish() {
+                let ev = ev_res.map_err(|e| {
+                    (
+                        scrub_error(
+                            &self.redactor,
+                            ProviderErrorKind::BadResponse,
+                            &e.to_string(),
+                        ),
+                        false,
+                    )
+                })?;
+                match self.handle_sse_event(
+                    ev.event.as_deref(),
+                    &ev.data,
+                    attempt,
+                    started,
+                    &mut offset,
+                    &mut ttft_ms,
+                    &mut input_tokens,
+                    &mut output_tokens,
+                    on_delta,
+                ) {
+                    Ok(EventAction::Continue) => {}
+                    Ok(EventAction::Completed) => {
+                        saw_completed = true;
+                        break;
+                    }
+                    Ok(EventAction::DoneMarker) => break,
+                    Ok(EventAction::BreakEarly) => {
+                        broke_early = true;
+                        break;
+                    }
+                    Err(err) => return Err((err, false)),
+                }
+            }
         }
 
-        for ev_res in parser.finish() {
-            let ev = ev_res.map_err(|e| {
-                (
-                    scrub_error(
-                        &self.redactor,
-                        ProviderErrorKind::BadResponse,
-                        &e.to_string(),
-                    ),
-                    false,
-                )
-            })?;
-            match self.handle_sse_event(
-                ev.event.as_deref(),
-                &ev.data,
-                attempt,
-                started,
-                &mut offset,
-                &mut ttft_ms,
-                &mut input_tokens,
-                &mut output_tokens,
-                on_delta,
-            ) {
-                Ok(EventAction::Continue | EventAction::Done) => {}
-                Ok(EventAction::BreakEarly) => break,
-                Err(err) => return Err((err, false)),
-            }
+        if broke_early {
+            return Ok((
+                ProviderTiming {
+                    ttft_ms,
+                    total_ms: started.elapsed().as_secs_f64() * 1000.0,
+                    input_tokens,
+                    output_tokens,
+                },
+                true,
+            ));
+        }
+
+        if !saw_completed {
+            // EOF or `[DONE]` without `response.completed` is always an error
+            // and must never retry once any delta was emitted.
+            return Err((
+                scrub_error(
+                    &self.redactor,
+                    ProviderErrorKind::BadResponse,
+                    "OpenAI stream ended without response.completed",
+                ),
+                false,
+            ));
         }
 
         finish_timing(
@@ -415,7 +458,7 @@ impl OpenAiProvider {
             return Ok(EventAction::Continue);
         }
         if trimmed == "[DONE]" {
-            return Ok(EventAction::Done);
+            return Ok(EventAction::DoneMarker);
         }
 
         let val: Value = serde_json::from_str(trimmed).map_err(|e| {
@@ -458,7 +501,7 @@ impl OpenAiProvider {
                     *input_tokens = usage.get("input_tokens").and_then(Value::as_u64);
                     *output_tokens = usage.get("output_tokens").and_then(Value::as_u64);
                 }
-                return Ok(EventAction::Done);
+                return Ok(EventAction::Completed);
             }
             "response.failed" => {
                 let msg = val
@@ -533,7 +576,8 @@ impl Provider for OpenAiProvider {
 
 enum EventAction {
     Continue,
-    Done,
+    Completed,
+    DoneMarker,
     BreakEarly,
 }
 
@@ -570,14 +614,51 @@ fn classify_http_status(code: u16) -> (ProviderErrorKind, bool) {
     }
 }
 
-async fn read_error_body(response: reqwest::Response, timeout: Duration) -> String {
-    match tokio::time::timeout(timeout, response.bytes()).await {
-        Ok(Ok(bytes)) => {
-            let capped = &bytes[..bytes.len().min(2048)];
-            String::from_utf8_lossy(capped).trim().to_owned()
+async fn read_and_redact_error_body(
+    response: reqwest::Response,
+    timeout: Duration,
+    redactor: &SharedRedactor,
+) -> String {
+    let mut stream = response.bytes_stream();
+    let mut buf = Vec::new();
+
+    while buf.len() < MAX_ERROR_BODY_READ_BYTES {
+        match tokio::time::timeout(timeout, stream.next()).await {
+            Ok(Some(Ok(chunk))) => {
+                let remaining = MAX_ERROR_BODY_READ_BYTES - buf.len();
+                let take = chunk.len().min(remaining);
+                buf.extend_from_slice(&chunk[..take]);
+                if take < chunk.len() {
+                    break;
+                }
+            }
+            _ => break,
         }
-        _ => String::new(),
     }
+    drop(stream);
+
+    // Redact the full bounded body FIRST so a secret straddling the display
+    // truncation boundary is fully scrubbed before truncating.
+    let raw = String::from_utf8_lossy(&buf);
+    let scrubbed = redactor.scrub_for_storage(raw.trim());
+    truncate_chars(&scrubbed, MAX_ERROR_MESSAGE_CHARS)
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    let mut chars = input.char_indices();
+    let Some((byte_idx, _)) = chars.nth(max_chars) else {
+        return input.to_owned();
+    };
+    let mut end = byte_idx;
+    // Avoid slicing through a `[REDACTED_SECRET]` placeholder.
+    let placeholder = helldive_privacy::SECRET_PLACEHOLDER;
+    if let Some(pos) = input[..end].rfind('[')
+        && pos + placeholder.len() > end
+        && input[pos..].starts_with(placeholder)
+    {
+        end = pos;
+    }
+    format!("{}...", &input[..end])
 }
 
 fn scrub_error(redactor: &SharedRedactor, kind: ProviderErrorKind, raw: &str) -> ProviderError {
@@ -941,7 +1022,7 @@ mod tests {
 
         let empty_url = spawn_server(|mut sock| async move {
             let _ = read_http_request(&mut sock).await;
-            let body = "data: [DONE]\n\n";
+            let body = "event: response.completed\r\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\r\n\r\n";
             let resp = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                 body.len()
@@ -958,5 +1039,84 @@ mod tests {
             .await
             .expect_err("empty must fail");
         assert_eq!(err.kind, ProviderErrorKind::EmptyReply);
+    }
+
+    #[tokio::test]
+    async fn truncated_stream_without_completed_errors_and_does_not_retry() {
+        // Test both EOF and `[DONE]` without `response.completed`.
+        for suffix in ["", "data: [DONE]\r\n\r\n"] {
+            let hits = Arc::new(AtomicUsize::new(0));
+            let hits_c = Arc::clone(&hits);
+            let suffix_owned = suffix.to_owned();
+            let url = spawn_server(move |mut sock| {
+                let hits = Arc::clone(&hits_c);
+                let suffix = suffix_owned.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let _ = read_http_request(&mut sock).await;
+                    let body = format!(
+                        "event: response.output_text.delta\r\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}}\r\n\r\n{suffix}"
+                    );
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            })
+            .await;
+
+            let mut cfg = OpenAiConfig::new("test-model", "sk-trunc-fake-key");
+            cfg.base_url = url;
+            let provider =
+                OpenAiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+            let mut seen = Vec::new();
+            let err = provider
+                .stream(&make_req(false), &mut |d| {
+                    seen.push(d);
+                    ControlFlow::Continue(())
+                })
+                .await
+                .expect_err("stream without response.completed must error");
+            assert_eq!(err.kind, ProviderErrorKind::BadResponse);
+            assert_eq!(seen.len(), 1);
+            assert_eq!(hits.load(Ordering::SeqCst), 1, "must not retry after delta");
+        }
+    }
+
+    #[tokio::test]
+    async fn error_body_redacts_key_straddling_truncation_cut_and_caps_read() {
+        let fake_key = "fake-straddle-secret-KEY-987654";
+        let prefix = "x".repeat(super::MAX_ERROR_MESSAGE_CHARS - 8);
+        let tail = "y".repeat(100_000); // exceeds MAX_ERROR_BODY_READ_BYTES
+        let body = format!("{prefix}{fake_key}{tail}");
+
+        let url = spawn_server(move |mut sock| {
+            let body = body.clone();
+            async move {
+                let _ = read_http_request(&mut sock).await;
+                let resp = format!(
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        })
+        .await;
+
+        let mut cfg = OpenAiConfig::new("test-model", fake_key);
+        cfg.base_url = url;
+        cfg.blip_delay = Duration::from_millis(5);
+        let provider =
+            OpenAiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let err = provider
+            .stream(&make_req(false), &mut |_| ControlFlow::Continue(()))
+            .await
+            .expect_err("500 must error");
+
+        assert!(!err.message.contains("fake-straddle"));
+        assert!(!err.message.contains("KEY-987654"));
+        assert!(!err.message.contains(fake_key));
+        assert!(err.message.len() <= super::MAX_ERROR_MESSAGE_CHARS + 32);
     }
 }

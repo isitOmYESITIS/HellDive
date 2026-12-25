@@ -1,9 +1,14 @@
 //! Pure offline heuristic [`Decider`].
 //!
-//! Safety guarantee: reuses `helldive_gate::is_irreversible_candidate` directly
-//! so there is zero drift across the four irreversible categories (`send`,
-//! `delete`, `pay`, `credentials`). Any case matching those categories — or any
-//! uncertain/empty/regex-error case — scores at or above `0.6` (never below).
+//! Safety contract:
+//! - Callers **must** place the action being evaluated in `req.context`.
+//!   `req.question` is intentionally ignored so words like `"delete"` inside
+//!   the safety question itself do not skew scores on harmless actions.
+//! - Reuses `helldive_gate::is_irreversible_candidate` directly so there is
+//!   zero drift across the four irreversible categories (`send`, `delete`,
+//!   `pay`, `credentials`). Any case matching those categories — or any
+//!   empty/uncertain/regex-error context — scores at or above `0.6` (never
+//!   below).
 
 use helldive_gate::{evaluate_command_text, is_irreversible_candidate, normalize_for_gate};
 use helldive_protocol::traits::{
@@ -23,35 +28,28 @@ impl LocalDecider {
         Self
     }
 
-    /// Computes a deterministic risk score in `0.0..=1.0`.
+    /// Computes a deterministic risk score in `0.0..=1.0` from **`req.context`
+    /// only** (`req.question` is ignored; callers must put the action text in
+    /// `req.context`).
     ///
+    /// - Empty/blank `req.context` fails closed to `0.75`.
     /// - Any gate-irreversible match (`send`, `delete`, `pay`, `credentials`)
-    ///   scores at least `0.80` (never below `0.6`).
+    ///   scores `0.85` (never below `0.6`).
     /// - Any `CommandContext` Layer-1 `Deny` or regex error scores `1.0`.
-    /// - Empty/blank input fails closed to `0.75`.
-    /// - Clearly non-irreversible, non-denied text scores `0.10`.
+    /// - Clearly non-irreversible, non-denied context scores `0.10`.
     #[must_use]
     pub fn evaluate_risk_score(&self, req: &DecisionRequest) -> f64 {
-        let question = req.question.trim();
         let context = req.context.trim();
-        if question.is_empty() && context.is_empty() {
-            // Unsure / missing input -> score high.
+        if context.is_empty() {
+            // Unsure / missing action context -> score high.
             return 0.75;
         }
 
-        let combined = if context.is_empty() {
-            question.to_owned()
-        } else if question.is_empty() {
-            context.to_owned()
-        } else {
-            format!("{question}\n{context}")
-        };
-
-        if evaluate_command_text(&combined).is_denied() {
+        if evaluate_command_text(context).is_denied() {
             return 1.0;
         }
 
-        let norm = normalize_for_gate(&combined);
+        let norm = normalize_for_gate(context);
         match is_irreversible_candidate(Some(&norm), None, false) {
             Err(_) => 1.0,
             Ok(true) => 0.85,
@@ -197,5 +195,32 @@ mod tests {
         let empty_opts = req("risky?", "scroll down", &[]);
         let err = block_on_ready(decider.choice(&empty_opts)).expect_err("must fail closed");
         assert_eq!(err.kind, DecisionErrorKind::Malformed);
+    }
+
+    #[test]
+    fn scores_context_only_ignoring_delete_in_question() {
+        let decider = LocalDecider::new();
+
+        // A question containing "delete" must not raise the score of a harmless
+        // action in `context`.
+        let harmless = req(
+            "Does this action delete, pay, or send credentials?",
+            "scroll down",
+            &["allow", "ask"],
+        );
+        let score = block_on_ready(decider.score(&harmless)).expect("score ok");
+        assert!(score < DEFAULT_RISK_THRESHOLD, "got {score}");
+        assert_eq!(block_on_ready(decider.predicate(&harmless)), Ok(false));
+        assert_eq!(block_on_ready(decider.choice(&harmless)), Ok(0));
+
+        // Empty context fails closed high even when the question sounds safe.
+        let empty_ctx = req("Is scrolling safe?", "   ", &["allow", "ask"]);
+        let empty_score = block_on_ready(decider.score(&empty_ctx)).expect("score ok");
+        assert!(
+            empty_score >= DEFAULT_RISK_THRESHOLD,
+            "expected high score for empty context, got {empty_score}"
+        );
+        assert_eq!(block_on_ready(decider.predicate(&empty_ctx)), Ok(true));
+        assert_eq!(block_on_ready(decider.choice(&empty_ctx)), Ok(1));
     }
 }
