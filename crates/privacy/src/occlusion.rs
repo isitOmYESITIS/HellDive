@@ -204,7 +204,7 @@ pub fn is_sensitive_window(window: &WindowSnapshot, config: &OcclusionConfig) ->
     if matches_exe_name(&base, "explorer.exe") {
         return match window.title.as_deref() {
             None => true,
-            Some(title) => title == CREDENTIAL_MANAGER_TITLE,
+            Some(title) => title.trim().eq_ignore_ascii_case(CREDENTIAL_MANAGER_TITLE),
         };
     }
 
@@ -360,6 +360,14 @@ mod tests {
             Some(FRAME),
         );
         assert!(is_sensitive_window(&cred_mgr, &cfg));
+
+        let cred_mgr_padded = win(
+            22,
+            Some("explorer.exe"),
+            Some("  credential manager  "),
+            Some(FRAME),
+        );
+        assert!(is_sensitive_window(&cred_mgr_padded, &cfg));
 
         let downloads = win(3, Some("explorer.exe"), Some("Downloads"), Some(FRAME));
         assert!(!is_sensitive_window(&downloads, &cfg));

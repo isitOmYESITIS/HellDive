@@ -605,6 +605,8 @@ fn escape_json_inner(input: &str) -> String {
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
+            '\x08' => out.push_str("\\b"),
+            '\x0c' => out.push_str("\\f"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
@@ -863,5 +865,12 @@ mod tests {
         assert!(!out.contains("sec"));
         assert!(!out.contains("val"));
         assert_eq!(out, r#"{"typed":"[typed 15 chars: password]"}"#);
+
+        let mut ctrl = TypedTextRedactor::new();
+        ctrl.record_with_kind("a\x08b\x0cc", TypedTextKind::Secret);
+        assert_eq!(
+            ctrl.scrub(r#"{"v":"a\bb\fc"}"#),
+            r#"{"v":"[typed 7 chars: secret]"}"#
+        );
     }
 }
