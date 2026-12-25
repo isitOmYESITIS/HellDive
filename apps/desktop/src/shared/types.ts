@@ -21,34 +21,6 @@ export interface DisplayInfo {
   origin: [number, number];
 }
 
-export interface SessionCreate {
-  client?: string;
-  capture: CaptureScope;
-  mode: AgentMode;
-  modes?: AgentMode[];
-  displays?: DisplayInfo[];
-  input_backend?: string;
-  target_app?: string;
-  capabilities?: string[];
-  confirmations?: boolean;
-  app_notes?: boolean;
-  drive_consent?: boolean;
-  platform?: "windows";
-  owner_nonce?: string;
-  owner_proof?: string;
-}
-
-export interface SessionCreated {
-  session: string;
-  brain: string;
-  provider?: string;
-  decider?: string;
-  stt?: string;
-  routines: boolean;
-  voice_local: boolean;
-  owner_proof?: string;
-}
-
 export interface TargetWindow {
   pid: number;
   exe: string;
@@ -75,17 +47,33 @@ export interface ActiveTask {
   origin: "user" | "model";
 }
 
+export interface HistoryClockStep {
+  id: string;
+  line: string;
+  text: string;
+  ok: boolean;
+  totalMs: number;
+  /** Six clocks in ms: See, Send, Think, Act, App, Check */
+  clocks: [number, number, number, number, number, number];
+  waitedMs?: number;
+}
+
 export interface HistoryItem {
   id: string;
   title: string;
   mode: AgentMode;
   status: "done" | "stopped" | "failed";
+  dayGroup: "Today" | "Yesterday" | "Earlier";
+  timeLabel: string;
   origin: "user" | "model";
   durationLabel: string;
   stepsCount: number;
   timestampLabel: string;
   summary: string;
+  notes?: string[];
+  titleIsRedacted?: boolean;
   canSaveRoutine: boolean;
+  actions: HistoryClockStep[];
 }
 
 export interface ConfirmPrompt {
@@ -138,7 +126,7 @@ export interface CompanionSnapshot {
   x: number;
   y: number;
   label: string;
-  micLevel: number; // 0..1
+  micLevel: number;
   trail: Array<[number, number]>;
   speculativeTarget?: { x: number; y: number } | null;
 }
@@ -198,10 +186,17 @@ export interface AppSettings {
   memoryEnabled: boolean;
   driveAllowed: boolean;
   confirmations: boolean;
+  countdownS: number;
+  speed: number;
+  showBuddy: boolean;
+  followCursor: boolean;
+  drawingOn: boolean;
+  cursorSpeed: "slow" | "normal" | "fast";
   pointerTolerance: "normal" | "assistive";
   pttShortcut: string;
   wsServerEnabled: boolean;
   wsPort: number;
+  autoStartBrain: boolean;
   autostart: boolean;
   logSessions: boolean;
   autoUpdateCheck: boolean;
@@ -221,6 +216,8 @@ export interface UiSnapshot {
   micActive: boolean;
   micLevel: number;
   activeTask: ActiveTask | null;
+  answer: string | null;
+  answerIsProblem: boolean;
   windows: TargetWindow[];
   history: HistoryItem[];
   settings: AppSettings;

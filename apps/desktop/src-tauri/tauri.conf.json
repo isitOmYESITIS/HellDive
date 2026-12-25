@@ -11,15 +11,15 @@
   },
   "app": {
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
+      "csp": "default-src 'self'; font-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' ipc: http://ipc.localhost"
     },
     "windows": [
       {
         "label": "popover",
         "title": "HellDive",
         "url": "index.html?window=popover",
-        "width": 416,
-        "height": 540,
+        "width": 368,
+        "height": 560,
         "resizable": false,
         "decorations": false,
         "transparent": true,
@@ -33,7 +33,7 @@
         "title": "Welcome to HellDive",
         "url": "index.html?window=onboarding",
         "width": 700,
-        "height": 680,
+        "height": 640,
         "resizable": false,
         "center": true,
         "visible": false
@@ -42,8 +42,8 @@
         "label": "settings",
         "title": "HellDive Settings",
         "url": "index.html?window=settings",
-        "width": 860,
-        "height": 660,
+        "width": 740,
+        "height": 540,
         "resizable": true,
         "center": true,
         "visible": false
@@ -65,8 +65,8 @@
         "label": "confirm",
         "title": "HellDive Confirmation",
         "url": "index.html?window=confirm",
-        "width": 540,
-        "height": 96,
+        "width": 460,
+        "height": 52,
         "resizable": false,
         "decorations": false,
         "transparent": true,
