@@ -11,6 +11,9 @@ use std::fmt;
 /// Size in bytes of the big-endian binary media header (`kind: u8`, `ts: f64`, `seq: u32`).
 pub const MEDIA_HEADER_LEN: usize = 13;
 
+/// Maximum permitted raw payload size per binary media frame (16 MiB).
+pub const MAX_MEDIA_PAYLOAD_LEN: usize = 16 * 1024 * 1024;
+
 /// Media payload discriminator carried in byte `0` of the binary header.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,6 +51,8 @@ pub enum MediaError {
     UnknownKind(u8),
     /// Header timestamp was `NaN` or infinite.
     NonFiniteTimestamp,
+    /// Frame payload exceeded [`MAX_MEDIA_PAYLOAD_LEN`].
+    PayloadTooLarge { len: usize, max: usize },
 }
 
 impl fmt::Display for MediaError {
@@ -61,6 +66,12 @@ impl fmt::Display for MediaError {
             }
             Self::UnknownKind(kind) => write!(f, "unknown media kind: {kind}"),
             Self::NonFiniteTimestamp => write!(f, "media timestamp must be finite"),
+            Self::PayloadTooLarge { len, max } => {
+                write!(
+                    f,
+                    "media payload too large: {len} bytes exceeds max {max} bytes"
+                )
+            }
         }
     }
 }
@@ -116,10 +127,22 @@ impl MediaHeader {
 }
 
 /// Complete binary media frame containing a header and owned payload.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Custom [`fmt::Debug`] summarizes payload byte length rather than dumping raw
+/// screenshot/audio bytes into logs or panic messages.
+#[derive(Clone, PartialEq)]
 pub struct MediaFrame {
     pub header: MediaHeader,
     pub payload: Vec<u8>,
+}
+
+impl fmt::Debug for MediaFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MediaFrame")
+            .field("header", &self.header)
+            .field("payload", &format_args!("[{} bytes]", self.payload.len()))
+            .finish()
+    }
 }
 
 impl MediaFrame {
@@ -130,13 +153,15 @@ impl MediaFrame {
 
     /// Encodes the header and payload into a newly allocated buffer.
     pub fn encode(&self) -> Result<Vec<u8>, MediaError> {
+        validate_payload_len(self.payload.len())?;
         let mut out = Vec::with_capacity(MEDIA_HEADER_LEN + self.payload.len());
         self.encode_into(&mut out)?;
         Ok(out)
     }
 
-    /// Appends the encoded header and payload into `out`.
+    /// Appends the encoded header and payload into `out` atomically on error.
     pub fn encode_into(&self, out: &mut Vec<u8>) -> Result<(), MediaError> {
+        validate_payload_len(self.payload.len())?;
         let header = self.header.encode_bytes()?;
         out.extend_from_slice(&header);
         out.extend_from_slice(&self.payload);
@@ -156,7 +181,19 @@ impl MediaFrame {
 /// Decodes a wire buffer without copying the payload slice.
 pub fn decode_borrowed(bytes: &[u8]) -> Result<(MediaHeader, &[u8]), MediaError> {
     let header = MediaHeader::decode_bytes(bytes)?;
-    Ok((header, &bytes[MEDIA_HEADER_LEN..]))
+    let payload = &bytes[MEDIA_HEADER_LEN..];
+    validate_payload_len(payload.len())?;
+    Ok((header, payload))
+}
+
+fn validate_payload_len(len: usize) -> Result<(), MediaError> {
+    if len > MAX_MEDIA_PAYLOAD_LEN {
+        return Err(MediaError::PayloadTooLarge {
+            len,
+            max: MAX_MEDIA_PAYLOAD_LEN,
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -246,5 +283,75 @@ mod tests {
                 Err(MediaError::NonFiniteTimestamp)
             );
         }
+    }
+
+    #[test]
+    fn debug_redacts_raw_payload_bytes() {
+        let frame = MediaFrame::new(
+            MediaHeader::new(MediaKind::AudioIn, 1.0, 7).unwrap(),
+            vec![0xDE, 0xAD, 0xBE, 0xEF],
+        );
+        let dbg = format!("{frame:?}");
+        assert!(dbg.contains("[4 bytes]"), "unexpected Debug output: {dbg}");
+        assert!(!dbg.contains("222"), "raw payload leaked in Debug: {dbg}");
+        assert!(!dbg.contains("239"), "raw payload leaked in Debug: {dbg}");
+    }
+
+    #[test]
+    fn rejects_oversized_payload_and_keeps_out_buffer_intact() {
+        let header = MediaHeader::new(MediaKind::ScreenFrame, 2.0, 1).unwrap();
+        let oversized = MediaFrame::new(header, vec![0u8; MAX_MEDIA_PAYLOAD_LEN + 1]);
+        assert_eq!(
+            oversized.encode(),
+            Err(MediaError::PayloadTooLarge {
+                len: MAX_MEDIA_PAYLOAD_LEN + 1,
+                max: MAX_MEDIA_PAYLOAD_LEN,
+            })
+        );
+
+        let mut out = vec![0xAA];
+        assert_eq!(
+            oversized.encode_into(&mut out),
+            Err(MediaError::PayloadTooLarge {
+                len: MAX_MEDIA_PAYLOAD_LEN + 1,
+                max: MAX_MEDIA_PAYLOAD_LEN,
+            })
+        );
+        assert_eq!(out, vec![0xAA]);
+
+        let mut raw_wire = vec![0u8; MEDIA_HEADER_LEN + MAX_MEDIA_PAYLOAD_LEN + 1];
+        raw_wire[..MEDIA_HEADER_LEN].copy_from_slice(&header.encode_bytes().unwrap());
+        assert_eq!(
+            decode_borrowed(&raw_wire),
+            Err(MediaError::PayloadTooLarge {
+                len: MAX_MEDIA_PAYLOAD_LEN + 1,
+                max: MAX_MEDIA_PAYLOAD_LEN,
+            })
+        );
+        assert_eq!(
+            MediaFrame::decode(&raw_wire),
+            Err(MediaError::PayloadTooLarge {
+                len: MAX_MEDIA_PAYLOAD_LEN + 1,
+                max: MAX_MEDIA_PAYLOAD_LEN,
+            })
+        );
+    }
+
+    #[test]
+    fn encode_into_does_not_mutate_out_on_bad_timestamp() {
+        let bad = MediaFrame::new(
+            MediaHeader {
+                kind: MediaKind::VoiceOut,
+                ts: f64::NAN,
+                seq: 3,
+            },
+            vec![1, 2, 3],
+        );
+        let mut out = vec![0x42];
+        assert_eq!(
+            bad.encode_into(&mut out),
+            Err(MediaError::NonFiniteTimestamp)
+        );
+        assert_eq!(out, vec![0x42]);
     }
 }

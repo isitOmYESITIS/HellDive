@@ -150,13 +150,17 @@ pub trait Decider: Send + Sync {
         req: &'a DecisionRequest,
     ) -> BoxFuture<'a, Result<bool, DecisionError>>;
 
-    /// Returns the selected index into `req.options`.
+    /// Returns the selected index into `req.options` (`< req.options.len()`).
+    ///
+    /// Callers must fail closed if an implementation returns an out-of-range index.
     fn choice<'a>(
         &'a self,
         req: &'a DecisionRequest,
     ) -> BoxFuture<'a, Result<usize, DecisionError>>;
 
-    /// Returns a normalized risk/confidence score in `0.0..=1.0`.
+    /// Returns a finite normalized risk/confidence score in `0.0..=1.0`.
+    ///
+    /// Callers must fail closed on non-finite or out-of-range values.
     fn score<'a>(&'a self, req: &'a DecisionRequest) -> BoxFuture<'a, Result<f64, DecisionError>>;
 }
 

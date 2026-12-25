@@ -10,7 +10,7 @@ pub mod traits;
 /// Wire protocol version identifier.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-pub use media::MEDIA_HEADER_LEN;
+pub use media::{MAX_MEDIA_PAYLOAD_LEN, MEDIA_HEADER_LEN};
 
 #[cfg(test)]
 mod tests {
