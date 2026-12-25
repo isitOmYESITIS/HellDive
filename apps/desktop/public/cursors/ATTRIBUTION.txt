@@ -1,0 +1,4 @@
+Cursor assets in this directory are derived from Google Cursor (ful1e5/Google_Cursor)
+Source: https://github.com/ful1e5/Google_Cursor
+License: GNU General Public License v3.0 (see LICENSE-GPL3.txt in this directory).
+These rasterized cursor PNGs remain under GPL-3.0, separate from HellDive's Apache-2.0 source code.

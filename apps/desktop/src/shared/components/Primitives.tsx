@@ -1,4 +1,6 @@
 import { For, Show, createSignal, type JSX } from "solid-js";
+import { Check, Minus, X } from "lucide-solid";
+import type { AgentMode } from "../types";
 
 export function Button(props: {
   variant?: "primary" | "secondary" | "ghost" | "danger";
@@ -11,18 +13,18 @@ export function Button(props: {
   children: JSX.Element;
 }) {
   const base =
-    "inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition-all duration-150 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed select-none";
-  const sizes = () => (props.size === "sm" ? "px-2.5 py-1.5 text-xs" : "px-3.5 py-2 text-[13px]");
+    "inline-flex items-center justify-center gap-1.5 rounded-[6px] font-medium transition-colors duration-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed select-none whitespace-nowrap";
+  const sizes = () => (props.size === "sm" ? "h-[26px] px-2.5 text-[11px]" : "h-[30px] px-3.5 text-[12px]");
   const variants = () => {
     switch (props.variant ?? "secondary") {
       case "primary":
-        return "bg-hd-green-500 text-hd-void font-semibold hover:bg-hd-green-400 active:bg-hd-green-600 shadow-[0_0_20px_rgba(16,185,129,0.28)]";
+        return "bg-hd-canopy text-[#04140a] font-semibold hover:bg-hd-canopy-hi active:bg-hd-canopy-deep";
       case "danger":
-        return "bg-hd-danger/15 text-[#fecdd3] border border-hd-danger/35 hover:bg-hd-danger/25";
+        return "bg-hd-cutaway/14 text-[#fda4af] border border-hd-cutaway/30 hover:bg-hd-cutaway/22";
       case "ghost":
-        return "text-hd-sage hover:text-hd-green-100 hover:bg-hd-green-500/10";
+        return "text-hd-ink2 hover:text-hd-ink hover:bg-hd-hover";
       default:
-        return "bg-hd-elevated text-hd-green-100 border border-[var(--hd-border)] hover:bg-hd-hover hover:border-[var(--hd-border-strong)]";
+        return "bg-hd-elevated text-hd-ink border border-[var(--hd-hairline-strong)] hover:bg-hd-hover shadow-[inset_0_1px_0_rgba(255,255,255,0.04)]";
     }
   };
   return (
@@ -32,6 +34,44 @@ export function Button(props: {
       disabled={props.disabled}
       onClick={props.onClick}
       class={`${base} ${sizes()} ${variants()} ${props.class ?? ""}`}
+    >
+      {props.children}
+    </button>
+  );
+}
+
+export function SecondaryButton(props: {
+  disabled?: boolean;
+  class?: string;
+  onClick?: () => void;
+  title?: string;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      type="button"
+      title={props.title}
+      disabled={props.disabled}
+      onClick={props.onClick}
+      class={`inline-flex h-[26px] items-center justify-center gap-1.5 rounded-[6px] border border-[var(--hd-hairline-strong)] bg-hd-elevated px-2.5 text-[11px] font-medium text-hd-ink transition-colors hover:bg-hd-hover disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer select-none whitespace-nowrap shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] ${props.class ?? ""}`}
+    >
+      {props.children}
+    </button>
+  );
+}
+
+export function LinkButton(props: {
+  disabled?: boolean;
+  class?: string;
+  onClick?: () => void;
+  children: JSX.Element;
+}) {
+  return (
+    <button
+      type="button"
+      disabled={props.disabled}
+      onClick={props.onClick}
+      class={`text-[11px] font-medium text-hd-ink2 hover:text-hd-canopy disabled:opacity-40 cursor-pointer select-none transition-colors ${props.class ?? ""}`}
     >
       {props.children}
     </button>
@@ -51,10 +91,10 @@ export function IconButton(props: {
       aria-label={props.label}
       title={props.label}
       onClick={props.onClick}
-      class={`inline-flex h-7 w-7 items-center justify-center rounded-lg border transition-all cursor-pointer ${
+      class={`inline-flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors cursor-pointer ${
         props.active
-          ? "bg-hd-green-500/20 border-hd-green-400/45 text-hd-green-300"
-          : "bg-transparent border-transparent text-hd-sage hover:text-hd-green-200 hover:bg-hd-green-500/10 hover:border-[var(--hd-border)]"
+          ? "bg-hd-elevated text-hd-canopy"
+          : "text-hd-ink3 hover:text-hd-ink hover:bg-hd-hover"
       } ${props.class ?? ""}`}
     >
       {props.children}
@@ -62,14 +102,18 @@ export function IconButton(props: {
   );
 }
 
-export function Kbd(props: { children: JSX.Element; class?: string }) {
+export function Keycap(props: { children: JSX.Element; class?: string }) {
   return (
     <kbd
-      class={`inline-flex items-center rounded-md border border-[var(--hd-border-strong)] bg-hd-black/90 px-1.5 py-0.5 font-mono text-[10px] font-medium text-hd-green-300 tracking-tight ${props.class ?? ""}`}
+      class={`inline-flex items-center rounded-[5px] border border-[var(--hd-hairline-strong)] bg-hd-elevated px-[6px] py-[2px] text-[10px] font-medium text-hd-ink2 leading-none whitespace-nowrap shadow-[inset_0_-1px_0_rgba(0,0,0,0.45)] ${props.class ?? ""}`}
     >
       {props.children}
     </kbd>
   );
+}
+
+export function Kbd(props: { children: JSX.Element; class?: string }) {
+  return <Keycap class={props.class}>{props.children}</Keycap>;
 }
 
 export function Badge(props: {
@@ -80,18 +124,18 @@ export function Badge(props: {
   const cls = () => {
     switch (props.tone ?? "green") {
       case "warn":
-        return "bg-hd-amber/12 text-hd-warn border-hd-amber/30";
+        return "bg-hd-hold/12 text-hd-hold border-hd-hold/25";
       case "danger":
-        return "bg-hd-danger/12 text-[#fecdd3] border-hd-danger/35";
+        return "bg-hd-cutaway/12 text-[#fda4af] border-hd-cutaway/25";
       case "muted":
-        return "bg-hd-surface text-hd-sage border-[var(--hd-border)]";
+        return "bg-hd-elevated text-hd-ink2 border-[var(--hd-hairline)]";
       default:
-        return "bg-hd-green-950/90 text-hd-green-300 border-hd-green-500/30";
+        return "bg-hd-canopy/12 text-hd-canopy-hi border-hd-canopy/25";
     }
   };
   return (
     <span
-      class={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium ${cls()} ${props.class ?? ""}`}
+      class={`inline-flex items-center gap-1 rounded-[4px] border px-1.5 py-[1px] text-[10px] font-medium leading-tight ${cls()} ${props.class ?? ""}`}
     >
       {props.children}
     </span>
@@ -103,67 +147,96 @@ export function StatusDot(props: { tone: "ready" | "active" | "waiting" | "pause
     switch (props.tone) {
       case "waiting":
       case "paused":
-        return "bg-hd-amber";
+        return "bg-hd-hold";
       case "error":
-        return "bg-hd-danger";
+        return "bg-hd-cutaway";
       case "active":
-        return "bg-hd-lime animate-hd-breathe";
+        return "bg-hd-canopy";
       default:
-        return "bg-hd-green-400";
+        return "bg-hd-landed";
     }
   };
-  return <span class={`inline-block h-2 w-2 rounded-full shrink-0 ${color()}`} />;
+  return <span class={`inline-block h-[6px] w-[6px] rounded-full shrink-0 ${color()}`} />;
+}
+
+export function SectionHeader(props: { text: string; right?: JSX.Element; class?: string }) {
+  return (
+    <div class={`flex items-center justify-between gap-2 ${props.class ?? ""}`}>
+      <span class="text-[10.5px] font-medium uppercase tracking-[0.04em] text-hd-ink3">
+        {props.text}
+      </span>
+      {props.right}
+    </div>
+  );
 }
 
 export function Toggle(props: {
   checked: boolean;
   onChange: (next: boolean) => void;
-  label: string;
+  label?: string;
   description?: string;
   disabled?: boolean;
+  small?: boolean;
 }) {
-  return (
-    <div class="flex items-start justify-between gap-4 py-2.5">
-      <div class="min-w-0">
-        <div class="text-[13px] font-medium text-hd-green-50">{props.label}</div>
-        <Show when={props.description}>
-          <div class="mt-0.5 text-xs text-hd-sage leading-relaxed">{props.description}</div>
-        </Show>
-      </div>
-      <button
-        type="button"
-        role="switch"
-        aria-checked={props.checked}
-        aria-label={props.label}
-        disabled={props.disabled}
-        onClick={() => props.onChange(!props.checked)}
-        class={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed mt-0.5 ${
+  const switchEl = () => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={props.checked}
+      aria-label={props.label ?? "Toggle"}
+      disabled={props.disabled}
+      onClick={() => props.onChange(!props.checked)}
+      class={`relative inline-flex shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+        props.small ? "h-[18px] w-[32px]" : "h-[20px] w-[36px]"
+      } ${
+        props.checked
+          ? "bg-hd-canopy border-hd-canopy"
+          : "bg-hd-elevated border-[var(--hd-hairline-strong)]"
+      }`}
+    >
+      <span
+        class={`inline-block rounded-full transition-transform ${
+          props.small ? "h-[12px] w-[12px]" : "h-[14px] w-[14px]"
+        } ${
           props.checked
-            ? "bg-hd-green-500 border-hd-green-400/70 shadow-[0_0_12px_rgba(16,185,129,0.35)]"
-            : "bg-hd-black border-[var(--hd-border-strong)]"
+            ? props.small
+              ? "translate-x-[16px] bg-[#04140a]"
+              : "translate-x-[18px] bg-[#04140a]"
+            : "translate-x-[2px] bg-hd-ink2"
         }`}
-      >
-        <span
-          class={`inline-block h-3.5 w-3.5 rounded-full transition-transform ${
-            props.checked ? "translate-x-[18px] bg-hd-void" : "translate-x-[2px] bg-hd-muted"
-          }`}
-        />
-      </button>
-    </div>
+      />
+    </button>
+  );
+
+  return (
+    <Show when={props.label || props.description} fallback={switchEl()}>
+      <div class="flex items-start justify-between gap-4 py-2.5">
+        <div class="min-w-0">
+          <Show when={props.label}>
+            <div class="text-[12px] font-medium text-hd-ink leading-snug">{props.label}</div>
+          </Show>
+          <Show when={props.description}>
+            <div class="mt-0.5 text-[11px] text-hd-ink3 leading-relaxed">{props.description}</div>
+          </Show>
+        </div>
+        <div class="mt-0.5 shrink-0">{switchEl()}</div>
+      </div>
+    </Show>
   );
 }
 
 export function SegmentedControl<T extends string>(props: {
-  options: Array<{ value: T; label: string; badge?: string; disabled?: boolean }>;
+  options: Array<{ value: T; label: string; disabled?: boolean; title?: string }>;
   value: T;
   onChange: (next: T) => void;
   ariaLabel: string;
+  compact?: boolean;
 }) {
   return (
     <div
       role="tablist"
       aria-label={props.ariaLabel}
-      class="grid gap-1 rounded-xl border border-[var(--hd-border)] bg-hd-black/90 p-1"
+      class="grid gap-[2px] rounded-[7px] border border-[var(--hd-hairline)] bg-hd-sunken p-[2px]"
       style={{ "grid-template-columns": `repeat(${props.options.length}, minmax(0, 1fr))` }}
     >
       <For each={props.options}>
@@ -173,19 +246,19 @@ export function SegmentedControl<T extends string>(props: {
             <button
               type="button"
               role="tab"
+              title={opt.title}
               aria-selected={active()}
               disabled={opt.disabled}
               onClick={() => props.onChange(opt.value)}
-              class={`relative flex items-center justify-center gap-1 rounded-lg px-2 py-1.5 text-xs font-medium transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              class={`flex items-center justify-center rounded-[5px] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap ${
+                props.compact ? "h-[24px] px-2 text-[10.5px]" : "h-[26px] px-2 text-[11px]"
+              } ${
                 active()
-                  ? "bg-hd-green-500/18 text-hd-green-100 border border-hd-green-400/35 shadow-[inset_0_1px_0_rgba(167,243,208,0.12)]"
-                  : "text-hd-sage border border-transparent hover:text-hd-green-200 hover:bg-hd-green-500/8"
+                  ? "bg-hd-elevated text-hd-ink font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.06),0_1px_2px_rgba(0,0,0,0.4)]"
+                  : "text-hd-ink3 font-medium hover:text-hd-ink2"
               }`}
             >
-              <span>{opt.label}</span>
-              <Show when={opt.badge}>
-                <span class="text-[9px] font-mono uppercase text-hd-green-400/90">{opt.badge}</span>
-              </Show>
+              {opt.label}
             </button>
           );
         }}
@@ -194,30 +267,60 @@ export function SegmentedControl<T extends string>(props: {
   );
 }
 
-export function SectionCard(props: {
-  title?: string;
-  subtitle?: string;
-  right?: JSX.Element;
-  class?: string;
-  children: JSX.Element;
+export function ModeSegments(props: {
+  mode: AgentMode;
+  driveAllowed: boolean;
+  onChange: (mode: AgentMode) => void;
 }) {
   return (
-    <section class={`hd-card rounded-xl p-4 ${props.class ?? ""}`}>
-      <Show when={props.title || props.right}>
-        <div class="mb-3 flex items-start justify-between gap-3">
-          <div>
-            <Show when={props.title}>
-              <h3 class="text-[13px] font-semibold text-hd-green-100">{props.title}</h3>
+    <SegmentedControl<AgentMode>
+      ariaLabel="Input mode"
+      value={props.mode}
+      onChange={props.onChange}
+      compact
+      options={[
+        { value: "dry-run", label: "Dry-run" },
+        { value: "background", label: "Background" },
+        {
+          value: "drive",
+          label: "Drive",
+          disabled: !props.driveAllowed,
+          title: props.driveAllowed ? undefined : "Enable Allow Drive mode in Settings > Safety",
+        },
+        { value: "guide", label: "Guide" },
+      ]}
+    />
+  );
+}
+
+export function StepGlyph(props: { status: "done" | "active" | "pending" | "failed" }) {
+  return (
+    <Show
+      when={props.status === "done"}
+      fallback={
+        <Show
+          when={props.status === "active"}
+          fallback={
+            <Show
+              when={props.status === "failed"}
+              fallback={
+                <span class="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border border-[var(--hd-hairline-strong)] bg-hd-sunken" />
+              }
+            >
+              <span class="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full bg-hd-cutaway/15 border border-hd-cutaway/45 text-hd-cutaway">
+                <X class="h-[8px] w-[8px] stroke-[3]" />
+              </span>
             </Show>
-            <Show when={props.subtitle}>
-              <p class="mt-0.5 text-xs text-hd-sage">{props.subtitle}</p>
-            </Show>
-          </div>
-          {props.right}
-        </div>
-      </Show>
-      {props.children}
-    </section>
+          }
+        >
+          <span class="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full border-[1.75px] border-hd-hold bg-hd-sunken" />
+        </Show>
+      }
+    >
+      <span class="flex h-[15px] w-[15px] shrink-0 items-center justify-center rounded-full bg-hd-canopy/15 border border-hd-canopy/40 text-hd-canopy">
+        <Check class="h-[8px] w-[8px] stroke-[3]" />
+      </span>
+    </Show>
   );
 }
 
@@ -229,23 +332,22 @@ export function TextField(props: {
   type?: "text" | "password" | "number";
   mono?: boolean;
   hint?: string;
+  class?: string;
 }) {
   return (
-    <label class="block">
+    <label class={`block ${props.class ?? ""}`}>
       <Show when={props.label}>
-        <span class="mb-1.5 block text-xs font-medium text-hd-green-200">{props.label}</span>
+        <span class="mb-1 block text-[11px] font-medium text-hd-ink2">{props.label}</span>
       </Show>
       <input
         type={props.type ?? "text"}
         value={props.value}
         placeholder={props.placeholder}
         onInput={(e) => props.onInput(e.currentTarget.value)}
-        class={`w-full rounded-lg border border-[var(--hd-border)] bg-hd-black/90 px-3 py-2 text-[13px] text-hd-green-50 placeholder:text-hd-dim focus:border-hd-green-400/60 focus:outline-none focus:ring-2 focus:ring-hd-green-500/20 ${
-          props.mono ? "font-mono text-xs" : ""
-        }`}
+        class={`h-[30px] w-full rounded-[6px] border border-[var(--hd-hairline-strong)] bg-hd-void px-2.5 text-[11.5px] text-hd-ink placeholder:text-hd-ink3 focus:border-hd-canopy focus:outline-none transition-colors`}
       />
       <Show when={props.hint}>
-        <span class="mt-1 block text-[11px] text-hd-sage">{props.hint}</span>
+        <span class="mt-1 block text-[10.5px] text-hd-ink3">{props.hint}</span>
       </Show>
     </label>
   );
@@ -256,26 +358,62 @@ export function SelectField<T extends string>(props: {
   value: T;
   options: Array<{ value: T; label: string }>;
   onChange: (next: T) => void;
+  class?: string;
 }) {
   return (
-    <label class="block">
+    <label class={`block ${props.class ?? ""}`}>
       <Show when={props.label}>
-        <span class="mb-1.5 block text-xs font-medium text-hd-green-200">{props.label}</span>
+        <span class="mb-1 block text-[11px] font-medium text-hd-ink2">{props.label}</span>
       </Show>
       <select
         value={props.value}
         onChange={(e) => props.onChange(e.currentTarget.value as T)}
-        class="w-full rounded-lg border border-[var(--hd-border)] bg-hd-black/90 px-3 py-2 text-[13px] text-hd-green-50 focus:border-hd-green-400/60 focus:outline-none focus:ring-2 focus:ring-hd-green-500/20 cursor-pointer"
+        class="h-[30px] w-full rounded-[6px] border border-[var(--hd-hairline-strong)] bg-hd-elevated px-2 text-[11.5px] font-medium text-hd-ink focus:border-hd-canopy focus:outline-none cursor-pointer transition-colors"
       >
         <For each={props.options}>
           {(opt) => (
-            <option value={opt.value} class="bg-hd-base text-hd-green-50">
+            <option value={opt.value} class="bg-hd-surface text-hd-ink">
               {opt.label}
             </option>
           )}
         </For>
       </select>
     </label>
+  );
+}
+
+export function Stepper(props: {
+  value: number;
+  min: number;
+  max: number;
+  suffix?: string;
+  onChange: (next: number) => void;
+}) {
+  return (
+    <div class="inline-flex items-center gap-0.5 rounded-[6px] border border-[var(--hd-hairline-strong)] bg-hd-void p-0.5">
+      <button
+        type="button"
+        aria-label="Decrease"
+        disabled={props.value <= props.min}
+        onClick={() => props.onChange(Math.max(props.min, props.value - 1))}
+        class="flex h-[22px] w-[22px] items-center justify-center rounded-[4px] text-hd-ink2 hover:bg-hd-hover hover:text-hd-ink disabled:opacity-35 cursor-pointer"
+      >
+        <Minus class="h-3 w-3" />
+      </button>
+      <span class="min-w-[36px] text-center text-[11.5px] tabular-nums text-hd-ink">
+        {props.value}
+        {props.suffix ?? ""}
+      </span>
+      <button
+        type="button"
+        aria-label="Increase"
+        disabled={props.value >= props.max}
+        onClick={() => props.onChange(Math.min(props.max, props.value + 1))}
+        class="flex h-[22px] w-[22px] items-center justify-center rounded-[4px] text-hd-ink2 hover:bg-hd-hover hover:text-hd-ink disabled:opacity-35 cursor-pointer"
+      >
+        +
+      </button>
+    </div>
   );
 }
 
@@ -305,10 +443,10 @@ export function ShortcutRecorder(props: { value: string; onChange: (next: string
       onClick={() => setRecording((v) => !v)}
       onKeyDown={handleKeyDown}
       onBlur={() => setRecording(false)}
-      class={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 font-mono text-xs transition-all cursor-pointer ${
+      class={`inline-flex h-[26px] items-center rounded-[6px] border px-2.5 text-[11px] transition-colors cursor-pointer ${
         recording()
-          ? "border-hd-green-400 bg-hd-green-500/15 text-hd-bright shadow-[0_0_16px_rgba(34,197,94,0.28)]"
-          : "border-[var(--hd-border-strong)] bg-hd-black text-hd-green-300 hover:border-hd-green-400/50"
+          ? "border-hd-canopy bg-hd-canopy/15 text-hd-ink"
+          : "border-[var(--hd-hairline-strong)] bg-hd-elevated text-hd-ink hover:border-white/25"
       }`}
     >
       {recording() ? "Press shortcut…" : props.value}

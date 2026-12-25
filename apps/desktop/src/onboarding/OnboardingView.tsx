@@ -1,22 +1,58 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
 import {
   AlertTriangle,
-  ArrowLeft,
-  ArrowRight,
+  Check,
   CheckCircle2,
+  ChevronLeft,
   Download,
   KeyRound,
   Lock,
-  Mic,
   ShieldCheck,
-  Sparkles,
 } from "lucide-solid";
 import type { LocalSpeechModel, UiSnapshot } from "../shared/types";
 import { PROVIDER_CATALOG } from "../shared/ipc";
 import { HellDiveMark } from "../shared/components/HellDiveMark";
-import { Badge, Button, Kbd, SelectField, TextField } from "../shared/components/Primitives";
+import { Badge, Button, Keycap, SelectField, TextField } from "../shared/components/Primitives";
 
-const FLOATING_CHIPS = ["Local", "OpenRouter", "Anthropic", "OpenAI", "Gemini", "DeepSeek"];
+type StepId = 1 | 2 | 3 | 4 | 5;
+
+const PILL_TABS: Array<{ num: number; label: string; steps: StepId[] }> = [
+  { num: 1, label: "Agent", steps: [1, 2] },
+  { num: 2, label: "Permissions", steps: [3] },
+  { num: 3, label: "Voice", steps: [4] },
+];
+
+const HERO_PROVIDERS = ["Local", "OpenRouter", "Anthropic", "OpenAI", "Gemini"];
+
+const STEP_COPY: Record<StepId, { title: string; subtitle: string; primary: string }> = {
+  1: {
+    title: "Pick a model",
+    subtitle:
+      "Any provider works. Your key goes to Windows Credential Manager and is handed only to the brain on this PC.",
+    primary: "Continue",
+  },
+  2: {
+    title: "What leaves your PC",
+    subtitle:
+      "Nothing is captured or sent before you agree. Switch to Private mode or Local (Ollama) anytime.",
+    primary: "I understand",
+  },
+  3: {
+    title: "Windows readiness",
+    subtitle: "Checks screen capture, WebView2, low-level hooks, microphone, and elevation status.",
+    primary: "Continue",
+  },
+  4: {
+    title: "Voice setup",
+    subtitle: "Hold Ctrl+Space from any Windows app to talk, or keep speech 100% on this PC.",
+    primary: "Continue",
+  },
+  5: {
+    title: "Practice run",
+    subtitle: "Watch HellDive run a safe dry run on your screen without clicking or typing anything.",
+    primary: "Done",
+  },
+};
 
 export function OnboardingView(props: {
   snapshot: UiSnapshot;
@@ -26,17 +62,24 @@ export function OnboardingView(props: {
   onInstallSpeech: (id: LocalSpeechModel["id"]) => void;
   onComplete: () => void;
 }) {
-  const [step, setStep] = createSignal(1);
+  const [step, setStep] = createSignal<StepId>(1);
   const [provider, setProvider] = createSignal(props.snapshot.settings.provider);
   const [model, setModel] = createSignal(props.snapshot.settings.model);
   const [apiKeyDraft, setApiKeyDraft] = createSignal("");
   const [keySaved, setKeySaved] = createSignal(false);
-  const [demoRan, setDemoRan] = createSignal(false);
   const [dryRunDone, setDryRunDone] = createSignal(false);
 
   const selectedProvider = createMemo(
     () => PROVIDER_CATALOG.find((p) => p.id === provider()) ?? PROVIDER_CATALOG[0],
   );
+
+  const activeTabNum = () => {
+    const s = step();
+    if (s <= 2) return 1;
+    if (s === 3) return 2;
+    if (s === 4) return 3;
+    return 4;
+  };
 
   const handleProviderChange = (next: string) => {
     setProvider(next);
@@ -45,156 +88,191 @@ export function OnboardingView(props: {
     setKeySaved(false);
   };
 
-  const handleModelContinue = () => {
-    props.onSelectProvider(provider(), model());
-    if (apiKeyDraft().trim()) {
-      props.onSaveKey(provider(), apiKeyDraft().trim());
-      setApiKeyDraft(""); // Never keep secrets lingering in WebView state
-      setKeySaved(true);
+  const handlePrimary = () => {
+    const s = step();
+    if (s === 1) {
+      props.onSelectProvider(provider(), model());
+      if (apiKeyDraft().trim()) {
+        props.onSaveKey(provider(), apiKeyDraft().trim());
+        setApiKeyDraft("");
+        setKeySaved(true);
+      }
+      setStep(2);
+      return;
     }
-    setStep(3);
+    if (s === 2) {
+      props.onAcceptConsent();
+      setStep(3);
+      return;
+    }
+    if (s < 5) {
+      setStep((s + 1) as StepId);
+      return;
+    }
+    props.onComplete();
   };
 
   return (
-    <div class="hd-panel flex w-full max-w-[660px] flex-col overflow-hidden rounded-2xl text-hd-green-50">
-      {/* Atmospheric Obsidian -> Emerald Header */}
-      <div class="hd-grid-bg relative flex h-[176px] flex-col items-center justify-center overflow-hidden border-b border-[var(--hd-border)] px-6">
-        <div class="pointer-events-none flex flex-wrap justify-center gap-2 opacity-85 mb-4">
-          <For each={FLOATING_CHIPS}>
-            {(label) => (
-              <span
-                class={`rounded-full border px-3 py-1 text-[11px] font-medium backdrop-blur-md transition-all ${
-                  selectedProvider().name.toLowerCase().includes(label.toLowerCase())
-                    ? "border-hd-green-400/70 bg-hd-green-500/20 text-hd-green-100 shadow-[0_0_18px_rgba(34,197,94,0.3)]"
-                    : "border-[var(--hd-border)] bg-hd-black/75 text-hd-sage"
-                }`}
-              >
-                {label}
-              </span>
-            )}
+    <div class="hd-popover-shell flex w-full max-w-[700px] min-h-[600px] flex-col overflow-hidden rounded-[12px] text-hd-ink">
+      {/* Top bar */}
+      <header class="flex items-center justify-between bg-hd-surface px-[24px] py-[16px]">
+        <div class="flex items-center gap-2">
+          <HellDiveMark size={18} state="idle" />
+          <span class="text-[14px] font-bold tracking-[-0.02em] text-hd-ink">HellDive</span>
+        </div>
+
+        <nav
+          aria-label="Onboarding progress"
+          class="flex items-center gap-[2px] rounded-[7px] border border-[var(--hd-hairline)] bg-hd-sunken p-[2px]"
+        >
+          <For each={PILL_TABS}>
+            {(tab) => {
+              const current = () => activeTabNum() === tab.num;
+              const done = () => activeTabNum() > tab.num;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setStep(tab.steps[0])}
+                  class={`flex h-[24px] items-center gap-[5px] rounded-[5px] px-[10px] text-[10.5px] transition-colors cursor-pointer ${
+                    current()
+                      ? "bg-hd-elevated font-semibold text-hd-ink"
+                      : done()
+                        ? "font-medium text-hd-canopy hover:bg-hd-hover"
+                        : "font-medium text-hd-ink3 hover:text-hd-ink2"
+                  }`}
+                >
+                  <Show
+                    when={done() && !current()}
+                    fallback={<span class="tabular-nums opacity-70">{tab.num}</span>}
+                  >
+                    <Check class="h-[10px] w-[10px] stroke-[3]" />
+                  </Show>
+                  <span>{tab.label}</span>
+                </button>
+              );
+            }}
+          </For>
+        </nav>
+      </header>
+
+      {/* Architectural matte dot-grid hero strip with clean aligned provider row */}
+      <div class="hd-hero-band flex flex-col items-center justify-center gap-[14px] border-y border-[var(--hd-hairline)] px-6 py-[22px]">
+        <div class="flex flex-wrap items-center justify-center gap-[6px]">
+          <For each={HERO_PROVIDERS}>
+            {(label) => {
+              const active = () =>
+                selectedProvider().name.toLowerCase() === label.toLowerCase();
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const found = PROVIDER_CATALOG.find(
+                      (p) => p.name.toLowerCase() === label.toLowerCase(),
+                    );
+                    if (found) handleProviderChange(found.id);
+                  }}
+                  class={`h-[26px] rounded-[6px] border px-[11px] text-[11px] font-medium transition-colors cursor-pointer ${
+                    active()
+                      ? "border-hd-canopy/60 bg-hd-canopy/14 text-hd-ink"
+                      : "border-[var(--hd-hairline)] bg-hd-sunken/85 text-hd-ink3 hover:border-[var(--hd-hairline-strong)] hover:text-hd-ink2"
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            }}
           </For>
         </div>
-        <div class="animate-hd-float">
-          <HellDiveMark size={52} state={step() === 5 ? "listening" : step() === 6 ? "done" : "working"} />
-        </div>
+
+        <HellDiveMark
+          size={42}
+          state={step() === 4 ? "listening" : step() === 5 && dryRunDone() ? "done" : "idle"}
+        />
       </div>
 
-      {/* Body */}
-      <div class="px-8 py-6">
-        {/* 6-step emerald progress bar */}
-        <div class="mb-5 flex items-center gap-2">
-          <For each={[1, 2, 3, 4, 5, 6]}>
+      {/* Main body */}
+      <main class="flex-1 bg-hd-surface px-[36px] pt-[24px] pb-[20px]">
+        {/* Thin progress ticks */}
+        <div class="mb-[14px] flex items-center gap-[5px]">
+          <For each={[1, 2, 3, 4, 5]}>
             {(n) => (
               <button
                 type="button"
                 aria-label={`Go to step ${n}`}
-                onClick={() => setStep(n)}
-                class={`h-1 w-8 rounded-full transition-all cursor-pointer ${
-                  n <= step() ? "bg-hd-green-400 shadow-[0_0_8px_rgba(52,211,153,0.6)]" : "bg-hd-elevated"
+                onClick={() => setStep(n as StepId)}
+                class={`h-[2px] w-[20px] rounded-full transition-colors cursor-pointer ${
+                  n === step()
+                    ? "bg-hd-canopy"
+                    : n < step()
+                      ? "bg-hd-canopy/40"
+                      : "bg-hd-elevated"
                 }`}
               />
             )}
           </For>
-          <span class="ml-2 font-mono text-[11px] text-hd-muted">Step {step()} of 6</span>
+          <span class="ml-[6px] text-[10px] text-hd-ink3">Step {step()} of 5</span>
         </div>
 
-        {/* STEP 1: Welcome & See it work first */}
+        <h2 class="text-[22px] font-bold tracking-[-0.03em] text-hd-ink">
+          {STEP_COPY[step()].title}
+        </h2>
+        <p class="mt-[6px] max-w-[560px] text-[12px] leading-relaxed text-hd-ink2">
+          {STEP_COPY[step()].subtitle}
+        </p>
+
+        {/* STEP 1: Pick a model (single CTA lives in footer!) */}
         <Show when={step() === 1}>
-          <div class="animate-hd-fade-up">
-            <h2 class="text-2xl font-semibold tracking-tight text-hd-green-50">
-              Meet HellDive for Windows
-            </h2>
-            <p class="mt-2 text-sm text-hd-sage leading-relaxed">
-              Talk or type, see real-time guidance on your screen, and stay in complete control. Zero
-              telemetry, pure Rust speed, and any AI model you choose.
-            </p>
-            <div class="mt-5 rounded-xl border border-[var(--hd-border)] bg-hd-black/80 p-4">
-              <div class="flex items-center justify-between gap-4">
-                <div>
-                  <div class="text-xs font-semibold text-hd-green-200 flex items-center gap-1.5">
-                    <Sparkles class="h-3.5 w-3.5 text-hd-green-400" />
-                    See it work first
-                  </div>
-                  <p class="mt-1 text-xs text-hd-sage">
-                    Runs a simulated <span class="font-mono text-hd-green-300">"scroll down"</span> dry
-                    run. No key, no screen capture, nothing leaves your PC.
-                  </p>
-                </div>
-                <Button variant={demoRan() ? "secondary" : "primary"} onClick={() => setDemoRan(true)}>
-                  {demoRan() ? "Replay demo" : "Try dry run"}
-                </Button>
+          <div class="mt-[18px] animate-hd-fade-up">
+            <div class="flex flex-col gap-[8px] sm:flex-row sm:items-center">
+              <div class="shrink-0 sm:w-[160px]">
+                <SelectField
+                  label="Provider"
+                  value={provider()}
+                  onChange={handleProviderChange}
+                  options={PROVIDER_CATALOG.map((p) => ({ value: p.id, label: p.name }))}
+                />
               </div>
-              <Show when={demoRan()}>
-                <div class="mt-3 flex items-center gap-2 rounded-lg border border-hd-green-500/30 bg-hd-green-950/60 px-3 py-2 text-xs text-hd-green-200">
-                  <CheckCircle2 class="h-4 w-4 text-hd-green-400 shrink-0" />
-                  <span>
-                    Planned <span class="font-mono">scroll 640 360 0 180</span> in{" "}
-                    <span class="font-mono text-hd-bright">~1 ms</span> — dry-run posted zero events.
-                  </span>
-                </div>
-              </Show>
-            </div>
-          </div>
-        </Show>
-
-        {/* STEP 2: Pick a model & Credential Manager key */}
-        <Show when={step() === 2}>
-          <div class="animate-hd-fade-up">
-            <h2 class="text-2xl font-semibold tracking-tight text-hd-green-50">Pick a model</h2>
-            <p class="mt-2 text-sm text-hd-sage leading-relaxed">
-              Any provider works. Your key goes directly into{" "}
-              <span class="text-hd-green-200">Windows Credential Manager</span> and is never stored in
-              plaintext or returned to the UI.
-            </p>
-            <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-[200px_1fr]">
-              <SelectField
-                label="Provider"
-                value={provider()}
-                onChange={handleProviderChange}
-                options={PROVIDER_CATALOG.map((p) => ({ value: p.id, label: p.name }))}
-              />
-              <TextField
-                label="Model ID"
-                value={model()}
-                onInput={setModel}
-                mono
-                placeholder={selectedProvider().defaultModel}
-              />
+              <div class="flex-1">
+                <TextField
+                  label="Model ID"
+                  value={model()}
+                  onInput={setModel}
+                  placeholder={selectedProvider().defaultModel}
+                />
+              </div>
             </div>
 
-            <p class="mt-2 text-xs text-hd-sage">{selectedProvider().description}</p>
+            <p class="mt-[8px] text-[11px] text-hd-ink3">{selectedProvider().description}</p>
 
             <Show when={selectedProvider().hint}>
-              <div class="mt-2.5 flex items-center gap-2 rounded-lg border border-[var(--hd-border)] bg-hd-black/80 px-3 py-2 font-mono text-xs text-hd-green-300">
-                <span>$ {selectedProvider().hint}</span>
+              <div class="mt-[10px] inline-flex items-center rounded-[5px] border border-[var(--hd-hairline)] bg-hd-sunken px-2.5 py-1 text-[11px] text-hd-canopy-hi">
+                {selectedProvider().hint}
               </div>
             </Show>
 
             <Show when={selectedProvider().requiresKey}>
-              <div class="mt-4">
+              <div class="mt-[14px] max-w-[440px]">
                 <TextField
                   label={`API Key (${selectedProvider().keyEnvName})`}
                   type="password"
-                  mono
                   value={apiKeyDraft()}
                   onInput={setApiKeyDraft}
                   placeholder={
                     props.snapshot.hasKeyForProvider[provider()]
-                      ? "Key already saved in Credential Manager (paste to replace)"
-                      : "Paste API key — write-only"
+                      ? "Saved in Credential Manager (paste to replace)"
+                      : "Paste key (write-only)"
                   }
-                  hint="Stored encrypted in Windows Credential Manager. Press Esc anytime to clear."
                 />
               </div>
             </Show>
 
-            <div class="mt-4 flex items-center gap-3">
+            <div class="mt-[14px] flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => handleProviderChange("demo")}
-                class="text-xs font-medium text-hd-green-400 hover:text-hd-bright underline underline-offset-4 cursor-pointer"
+                class="text-[11px] font-medium text-hd-ink2 underline decoration-[var(--hd-hairline-strong)] underline-offset-4 hover:text-hd-canopy cursor-pointer"
               >
-                Use Demo model instead (offline, no key)
+                Use offline Demo model instead
               </button>
               <Show when={keySaved()}>
                 <Badge>
@@ -205,206 +283,149 @@ export function OnboardingView(props: {
           </div>
         </Show>
 
-        {/* STEP 3: Windows Readiness & Safety */}
-        <Show when={step() === 3}>
-          <div class="animate-hd-fade-up">
-            <h2 class="text-2xl font-semibold tracking-tight text-hd-green-50">
-              Windows readiness check
-            </h2>
-            <p class="mt-2 text-sm text-hd-sage">
-              HellDive checked capture, WebView2, low-level hooks, microphone, and elevation status.
-            </p>
-            <div class="mt-4 space-y-2">
-              <For each={props.snapshot.readiness}>
-                {(chk) => (
-                  <div class="flex items-start gap-3 rounded-xl border border-[var(--hd-border)] bg-hd-black/75 px-3.5 py-2.5">
-                    <Show
-                      when={chk.status === "ok"}
-                      fallback={<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-hd-amber" />}
-                    >
-                      <CheckCircle2 class="mt-0.5 h-4 w-4 shrink-0 text-hd-green-400" />
-                    </Show>
-                    <div class="min-w-0">
-                      <div class="text-[13px] font-medium text-hd-green-100">{chk.label}</div>
-                      <div class="text-xs text-hd-sage">{chk.detail}</div>
-                    </div>
-                  </div>
-                )}
-              </For>
-            </div>
-          </div>
-        </Show>
-
-        {/* STEP 4: Explicit Disclosure & Consent */}
-        <Show when={step() === 4}>
-          <div class="animate-hd-fade-up">
-            <h2 class="text-2xl font-semibold tracking-tight text-hd-green-50">
-              What leaves your PC
-            </h2>
-            <p class="mt-2 text-sm text-hd-sage leading-relaxed">
-              Nothing is captured or sent until you accept. Switch to{" "}
-              <span class="text-hd-green-200">Private mode</span> or a{" "}
-              <span class="text-hd-green-200">Local (Ollama)</span> model anytime.
-            </p>
-            <div class="mt-4 overflow-hidden rounded-xl border border-[var(--hd-border)] bg-hd-black/80 text-xs">
-              <div class="grid grid-cols-3 border-b border-[var(--hd-border)] bg-hd-surface/80 px-3.5 py-2 font-semibold text-hd-green-200">
+        {/* STEP 2: What leaves your PC */}
+        <Show when={step() === 2}>
+          <div class="mt-[18px] animate-hd-fade-up">
+            <div class="overflow-hidden rounded-[8px] border border-[var(--hd-hairline)] bg-hd-sunken text-[11px]">
+              <div class="grid grid-cols-3 border-b border-[var(--hd-hairline)] bg-hd-elevated/60 px-3.5 py-2 font-semibold text-hd-ink">
                 <span>Data</span>
                 <span>Sent to</span>
                 <span>Protection</span>
               </div>
-              <div class="divide-y divide-[var(--hd-border)]">
+              <div class="divide-y divide-[var(--hd-hairline)]">
                 <div class="grid grid-cols-3 gap-2 px-3.5 py-2.5">
-                  <span class="text-hd-green-50">Screen frames</span>
-                  <span class="font-mono text-hd-green-300">{selectedProvider().name}</span>
-                  <span class="text-hd-sage">Password managers masked</span>
+                  <span class="text-hd-ink">Screen frames</span>
+                  <span class="text-hd-canopy-hi">{selectedProvider().name}</span>
+                  <span class="text-hd-ink2">Password managers masked</span>
                 </div>
                 <div class="grid grid-cols-3 gap-2 px-3.5 py-2.5">
-                  <span class="text-hd-green-50">UI Automation text</span>
-                  <span class="font-mono text-hd-green-300">{selectedProvider().name}</span>
-                  <span class="text-hd-sage">Password fields never read</span>
+                  <span class="text-hd-ink">UI Automation text</span>
+                  <span class="text-hd-canopy-hi">{selectedProvider().name}</span>
+                  <span class="text-hd-ink2">Password fields skipped</span>
                 </div>
                 <div class="grid grid-cols-3 gap-2 px-3.5 py-2.5">
-                  <span class="text-hd-green-50">Voice audio</span>
-                  <span class="font-mono text-hd-green-300">Only while PTT held</span>
-                  <span class="text-hd-sage">Local ONNX option available</span>
+                  <span class="text-hd-ink">Voice audio</span>
+                  <span class="text-hd-canopy-hi">Only while PTT held</span>
+                  <span class="text-hd-ink2">Local ONNX available</span>
                 </div>
                 <div class="grid grid-cols-3 gap-2 px-3.5 py-2.5">
-                  <span class="text-hd-green-50">Telemetry</span>
-                  <span class="font-mono text-hd-green-400">Nobody (zero)</span>
-                  <span class="text-hd-sage">Local JSONL only</span>
+                  <span class="text-hd-ink">Telemetry</span>
+                  <span class="text-hd-landed">None</span>
+                  <span class="text-hd-ink2">Local JSONL only</span>
                 </div>
               </div>
             </div>
-            <div class="mt-3 flex items-center gap-2 text-xs text-hd-sage">
-              <Lock class="h-3.5 w-3.5 text-hd-green-400 shrink-0" />
-              <span>Press Esc twice within 1 second to stop HellDive in every mode.</span>
+            <div class="mt-3 flex items-center gap-2 text-[11px] text-hd-ink3">
+              <Lock class="h-3.5 w-3.5 text-hd-canopy shrink-0" />
+              <span>Press Esc twice within 1 second to stop HellDive in any mode.</span>
             </div>
           </div>
         </Show>
 
-        {/* STEP 5: Voice & On-Device STT */}
-        <Show when={step() === 5}>
-          <div class="animate-hd-fade-up">
-            <h2 class="text-2xl font-semibold tracking-tight text-hd-green-50">Voice setup</h2>
-            <p class="mt-2 text-sm text-hd-sage">
-              Hold <Kbd>{props.snapshot.settings.pttShortcut}</Kbd> from any app to talk, or keep voice
-              100% on this PC with an on-device speech model.
-            </p>
-            <div class="mt-4 grid gap-2 sm:grid-cols-2">
+        {/* STEP 3: Windows Readiness */}
+        <Show when={step() === 3}>
+          <div class="mt-[16px] divide-y divide-[var(--hd-hairline)] rounded-[8px] border border-[var(--hd-hairline)] bg-hd-sunken animate-hd-fade-up">
+            <For each={props.snapshot.readiness}>
+              {(chk) => (
+                <div class="flex items-start gap-3 px-3.5 py-2.5">
+                  <Show
+                    when={chk.status === "ok"}
+                    fallback={<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-hd-hold" />}
+                  >
+                    <CheckCircle2 class="mt-0.5 h-3.5 w-3.5 shrink-0 text-hd-canopy" />
+                  </Show>
+                  <div class="min-w-0">
+                    <div class="text-[11.5px] font-medium text-hd-ink">{chk.label}</div>
+                    <div class="text-[10.5px] text-hd-ink3">{chk.detail}</div>
+                  </div>
+                </div>
+              )}
+            </For>
+          </div>
+        </Show>
+
+        {/* STEP 4: Voice Setup */}
+        <Show when={step() === 4}>
+          <div class="mt-[16px] animate-hd-fade-up">
+            <div class="mb-3 flex items-center gap-2 text-[11px] text-hd-ink2">
+              <span>Talk shortcut:</span>
+              <Keycap>{props.snapshot.settings.pttShortcut}</Keycap>
+            </div>
+            <div class="grid gap-[8px] sm:grid-cols-2">
               <For each={props.snapshot.speechModels}>
                 {(m) => (
-                  <div class="flex flex-col justify-between rounded-xl border border-[var(--hd-border)] bg-hd-black/75 p-3">
-                    <div>
-                      <div class="flex items-center justify-between gap-2">
-                        <span class="text-[13px] font-semibold text-hd-green-100">{m.name}</span>
+                  <div class="flex items-center justify-between gap-2 rounded-[8px] border border-[var(--hd-hairline)] bg-hd-sunken px-3 py-2.5">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-1.5">
+                        <span class="text-[11.5px] font-medium text-hd-ink">{m.name}</span>
                         <Show when={m.recommended}>
                           <Badge>Recommended</Badge>
                         </Show>
                       </div>
-                      <div class="mt-1 text-[11px] text-hd-sage">
+                      <div class="text-[10px] text-hd-ink3">
                         {m.sizeLabel} · {m.languages}
                       </div>
                     </div>
-                    <div class="mt-3">
-                      <Show
-                        when={m.status !== "installed"}
-                        fallback={
-                          <Badge>
-                            <CheckCircle2 class="h-3 w-3" /> Installed
-                          </Badge>
-                        }
-                      >
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={() => props.onInstallSpeech(m.id)}
-                        >
-                          <Download class="h-3 w-3" />
-                          Download
-                        </Button>
-                      </Show>
-                    </div>
+                    <Show
+                      when={m.status !== "installed"}
+                      fallback={
+                        <Badge>
+                          <Check class="h-3 w-3" /> Ready
+                        </Badge>
+                      }
+                    >
+                      <Button size="sm" onClick={() => props.onInstallSpeech(m.id)}>
+                        <Download class="h-3 w-3" />
+                        Get
+                      </Button>
+                    </Show>
                   </div>
                 )}
               </For>
             </div>
-            <div class="mt-3 flex items-center gap-2 text-xs text-hd-muted">
-              <Mic class="h-3.5 w-3.5 text-hd-green-400" />
-              <span>Spoken replies (TTS) are off by default. Turn them on anytime in Settings → Voice.</span>
-            </div>
           </div>
         </Show>
 
-        {/* STEP 6: Safe Real-Screen Dry Run */}
-        <Show when={step() === 6}>
-          <div class="animate-hd-fade-up">
-            <h2 class="text-2xl font-semibold tracking-tight text-hd-green-50">
-              You're ready to dive
-            </h2>
-            <p class="mt-2 text-sm text-hd-sage leading-relaxed">
-              HellDive stays tucked in your Windows system tray. Run one final dry run on your screen
-              to watch the companion fly to a target without clicking anything.
-            </p>
-            <div class="mt-5 flex items-center justify-between rounded-xl border border-[var(--hd-border-strong)] bg-hd-black/85 p-4">
+        {/* STEP 5: Practice Dry Run */}
+        <Show when={step() === 5}>
+          <div class="mt-[18px] animate-hd-fade-up">
+            <div class="flex items-center justify-between rounded-[8px] border border-[var(--hd-hairline-strong)] bg-hd-sunken p-4">
               <div class="flex items-center gap-3">
-                <ShieldCheck class="h-5 w-5 text-hd-green-400 shrink-0" />
-                <div class="text-xs">
-                  <div class="font-semibold text-hd-green-100">Dry-run test</div>
-                  <div class="text-hd-sage">Zero clicks, zero keystrokes posted.</div>
+                <ShieldCheck class="h-5 w-5 text-hd-canopy shrink-0" />
+                <div>
+                  <div class="text-[12px] font-semibold text-hd-ink">Safe dry-run test</div>
+                  <div class="text-[11px] text-hd-ink3">Zero clicks, zero keystrokes posted.</div>
                 </div>
               </div>
               <Button variant={dryRunDone() ? "secondary" : "primary"} onClick={() => setDryRunDone(true)}>
-                {dryRunDone() ? "Run again" : "Run dry run"}
+                {dryRunDone() ? "Run again" : "Try dry run"}
               </Button>
             </div>
             <Show when={dryRunDone()}>
-              <div class="mt-3 flex items-center gap-2 rounded-lg border border-hd-green-500/35 bg-hd-green-950/60 px-3 py-2 text-xs text-hd-green-200">
-                <CheckCircle2 class="h-4 w-4 text-hd-green-400" />
-                Companion verified on screen. Click Finish to open HellDive in your tray!
+              <div class="mt-3 flex items-center gap-2 rounded-[6px] border border-hd-canopy/30 bg-hd-canopy/10 px-3 py-2 text-[11px] text-hd-ink">
+                <CheckCircle2 class="h-3.5 w-3.5 text-hd-canopy shrink-0" />
+                <span>Dry run finished in 0.9 s — HellDive is ready in your system tray.</span>
               </div>
             </Show>
           </div>
         </Show>
+      </main>
 
-        {/* Footer nav */}
-        <div class="mt-7 flex items-center justify-between border-t border-[var(--hd-border)] pt-4">
-          <Button variant="ghost" disabled={step() === 1} onClick={() => setStep((s) => Math.max(1, s - 1))}>
-            <ArrowLeft class="h-3.5 w-3.5" />
-            Back
-          </Button>
-
-          <Show when={step() === 2}>
-            <Button variant="primary" onClick={handleModelContinue}>
-              Continue
-              <ArrowRight class="h-3.5 w-3.5" />
-            </Button>
-          </Show>
-          <Show when={step() === 4}>
-            <Button
-              variant="primary"
-              onClick={() => {
-                props.onAcceptConsent();
-                setStep(5);
-              }}
-            >
-              I understand & accept
-              <ArrowRight class="h-3.5 w-3.5" />
-            </Button>
-          </Show>
-          <Show when={step() !== 2 && step() !== 4 && step() < 6}>
-            <Button variant="primary" onClick={() => setStep((s) => Math.min(6, s + 1))}>
-              Continue
-              <ArrowRight class="h-3.5 w-3.5" />
-            </Button>
-          </Show>
-          <Show when={step() === 6}>
-            <Button variant="primary" onClick={props.onComplete}>
-              Finish & open tray
-              <CheckCircle2 class="h-3.5 w-3.5" />
-            </Button>
-          </Show>
-        </div>
-      </div>
+      {/* Single consistent footer action bar */}
+      <footer class="flex items-center justify-between border-t border-[var(--hd-hairline)] bg-hd-surface px-[36px] py-[12px]">
+        <button
+          type="button"
+          disabled={step() === 1}
+          onClick={() => setStep((s) => Math.max(1, s - 1) as StepId)}
+          class="inline-flex items-center gap-1 text-[11.5px] font-medium text-hd-ink2 hover:text-hd-ink disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+        >
+          <ChevronLeft class="h-3.5 w-3.5" />
+          Back
+        </button>
+        <Button variant="primary" onClick={handlePrimary}>
+          {STEP_COPY[step()].primary}
+        </Button>
+      </footer>
     </div>
   );
 }

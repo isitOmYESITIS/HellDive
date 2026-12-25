@@ -1,35 +1,35 @@
 import { For, Show, createSignal } from "solid-js";
-import type {
-  AgentMode,
-  AppSettings,
-  CompanionState,
-  UiSnapshot,
-} from "../shared/types";
+import type { AgentMode, AppSettings, CompanionState, UiSnapshot } from "../shared/types";
 import { HellDiveMark } from "../shared/components/HellDiveMark";
-import { Badge, Button, SegmentedControl } from "../shared/components/Primitives";
+import { SecondaryButton } from "../shared/components/Primitives";
 import { PopoverView } from "../popover/PopoverView";
 import { OnboardingView } from "../onboarding/OnboardingView";
 import { SettingsView } from "../settings/SettingsView";
 import { HistoryView } from "../history/HistoryView";
-import { OverlayView } from "../overlay/OverlayView";
+import { LabelPill, OverlayView } from "../overlay/OverlayView";
 import { ConfirmPill } from "../confirm/ConfirmPill";
 
 type Section = "popover" | "onboarding" | "settings" | "history" | "overlay" | "states";
 
-const ALL_STATES: Array<{ state: CompanionState; title: string; subtitle: string; label: string }> = [
-  { state: "idle", title: "Idle", subtitle: "Follows your cursor", label: "Idle" },
-  { state: "listening", title: "Listening", subtitle: "Rings follow your voice", label: "Listening" },
-  { state: "thinking", title: "Thinking", subtitle: "Mint light shimmer", label: "Thinking" },
-  { state: "working", title: "Working", subtitle: "Flies, leaves emerald trail", label: "Working" },
-  { state: "paused", title: "Paused", subtitle: "Calm amber and still", label: "Paused" },
-  { state: "error", title: "Error", subtitle: "One shake, plain words", label: "Can't find Search" },
-  { state: "done", title: "Done", subtitle: "Landed, verified", label: "Done" },
+const TABS: Array<{ id: Section; label: string }> = [
+  { id: "popover", label: "Popover" },
+  { id: "onboarding", label: "Onboarding" },
+  { id: "settings", label: "Settings" },
+  { id: "history", label: "History" },
+  { id: "overlay", label: "Overlay" },
+  { id: "states", label: "States" },
 ];
 
-/**
- * Interactive browser preview gallery (`?window=preview`) — lets the team inspect
- * every HellDive screen, companion state, confirmation pill, and draw primitive immediately.
- */
+const ALL_STATES: Array<{ state: CompanionState; title: string; subtitle: string; label: string }> = [
+  { state: "idle", title: "Idle", subtitle: "Follows cursor", label: "Idle" },
+  { state: "listening", title: "Listening", subtitle: "Voice rings", label: "Listening" },
+  { state: "thinking", title: "Thinking", subtitle: "Light shimmer", label: "Thinking" },
+  { state: "working", title: "Working", subtitle: "Flies, trail", label: "Working" },
+  { state: "paused", title: "Paused", subtitle: "Still, waiting", label: "Paused" },
+  { state: "error", title: "Error", subtitle: "Single shake", label: "Can't find Search" },
+  { state: "done", title: "Done", subtitle: "Verified", label: "Done" },
+];
+
 export function ShowcaseView(props: {
   snapshot: UiSnapshot;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
@@ -46,71 +46,71 @@ export function ShowcaseView(props: {
   onReplyConfirm: (confirmId: string, approved: boolean) => void;
   onClearDrawings: () => void;
   onRestoreDrawings: () => void;
-  onClearHistory: () => void;
+  onDismissAnswer: () => void;
 }) {
   const [section, setSection] = createSignal<Section>("popover");
   const [toast, setToast] = createSignal<string | null>(null);
 
   const flash = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2200);
+    setTimeout(() => setToast(null), 2000);
   };
 
   return (
-    <div class="hd-grid-bg min-h-screen w-full bg-hd-void text-hd-green-50 p-6">
-      <div class="mx-auto max-w-[1040px]">
-        {/* Gallery Header */}
-        <header class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div class="flex items-center gap-3">
-            <HellDiveMark size={38} state="working" />
-            <div>
-              <div class="flex items-center gap-2">
-                <h1 class="text-xl font-semibold tracking-tight text-hd-green-50">HellDive UI Studio</h1>
-                <Badge>Obsidian · Emerald</Badge>
-              </div>
-              <p class="text-xs text-hd-sage">
-                SolidJS + Tailwind CSS v4 + Tauri v2 · Interactive preview (browser mock mode)
-              </p>
-            </div>
-          </div>
-
-          <Show when={toast()}>
-            <div class="rounded-lg border border-hd-green-400/45 bg-hd-green-950/90 px-3 py-1.5 font-mono text-xs text-hd-green-200 shadow-lg">
-              {toast()}
-            </div>
-          </Show>
-        </header>
-
-        {/* View Switcher */}
-        <div class="mb-6">
-          <SegmentedControl<Section>
-            ariaLabel="UI screen preview"
-            value={section()}
-            onChange={setSection}
-            options={[
-              { value: "popover", label: "Popover" },
-              { value: "onboarding", label: "Onboarding" },
-              { value: "settings", label: "Settings" },
-              { value: "history", label: "History" },
-              { value: "overlay", label: "Overlay & Ink" },
-              { value: "states", label: "7 States & Pill" },
-            ]}
-          />
+    <div class="min-h-screen w-full bg-hd-void text-hd-ink flex flex-col">
+      {/* Minimal understated top switcher bar */}
+      <header class="flex h-[48px] shrink-0 items-center justify-between gap-4 border-b border-[var(--hd-hairline)] px-6">
+        <div class="flex items-center gap-2">
+          <HellDiveMark size={18} state="idle" />
+          <span class="text-[12.5px] font-semibold tracking-[-0.02em] text-hd-ink">HellDive</span>
+          <span class="text-[10.5px] text-hd-ink3">0.1.0</span>
         </div>
 
-        {/* Rendered View */}
-        <div class="flex justify-center py-2">
+        <nav aria-label="Preview views" class="flex items-center gap-1 overflow-x-auto">
+          <For each={TABS}>
+            {(tab) => {
+              const active = () => section() === tab.id;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setSection(tab.id)}
+                  class={`relative h-[48px] px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    active() ? "text-hd-ink" : "text-hd-ink3 hover:text-hd-ink2"
+                  }`}
+                >
+                  {tab.label}
+                  <Show when={active()}>
+                    <span class="absolute bottom-0 left-2 right-2 h-[1.5px] bg-hd-canopy" />
+                  </Show>
+                </button>
+              );
+            }}
+          </For>
+        </nav>
+
+        <div class="min-w-[140px] flex justify-end">
+          <Show when={toast()}>
+            <span class="rounded-[5px] border border-[var(--hd-hairline-strong)] bg-hd-sunken px-2 py-0.5 text-[10px] text-hd-canopy-hi truncate max-w-[200px]">
+              {toast()}
+            </span>
+          </Show>
+        </div>
+      </header>
+
+      {/* Open matte canvas */}
+      <main class="flex flex-1 items-center justify-center p-8">
+        <div class="flex w-full max-w-[1040px] justify-center">
           <Show when={section() === "popover"}>
-            <div class="flex flex-col items-center gap-6">
+            <div class="flex flex-col items-center gap-7">
               <PopoverView
                 snapshot={props.snapshot}
                 onSubmit={(t, m) => {
                   props.onSubmit(t, m);
-                  flash(`Dispatched (${m}): ${t}`);
+                  flash(`Dispatched (${m})`);
                 }}
                 onStop={() => {
                   props.onStop();
-                  flash("Stopped active task");
+                  flash("Stopped");
                 }}
                 onModeChange={props.onModeChange}
                 onTargetChange={props.onTargetChange}
@@ -118,6 +118,7 @@ export function ShowcaseView(props: {
                 onToggleMic={props.onToggleMic}
                 onOpenSettings={() => setSection("settings")}
                 onOpenHistory={() => setSection("history")}
+                onDismissAnswer={props.onDismissAnswer}
               />
               <Show when={props.snapshot.confirm}>
                 {(prompt) => (
@@ -125,7 +126,7 @@ export function ShowcaseView(props: {
                     prompt={prompt()}
                     onReply={(id, ok) => {
                       props.onReplyConfirm(id, ok);
-                      flash(ok ? "Confirmation approved" : "Confirmation cancelled");
+                      flash(ok ? "Approved" : "Cancelled");
                     }}
                   />
                 )}
@@ -136,14 +137,14 @@ export function ShowcaseView(props: {
           <Show when={section() === "onboarding"}>
             <OnboardingView
               snapshot={props.snapshot}
-              onSaveKey={(p, _k) => {
-                props.onSaveKey(p, _k);
-                flash(`Saved ${p} key to Credential Manager (write-only)`);
+              onSaveKey={(p, k) => {
+                props.onSaveKey(p, k);
+                flash(`Saved ${p} key`);
               }}
               onSelectProvider={(provider, model) => props.onUpdateSettings({ provider, model })}
               onAcceptConsent={() => {
                 props.onUpdateSettings({ consentAccepted: true });
-                flash("Consent recorded");
+                flash("Consent saved");
               }}
               onInstallSpeech={(id) => {
                 props.onInstallSpeech(id);
@@ -152,7 +153,7 @@ export function ShowcaseView(props: {
               onComplete={() => {
                 props.onUpdateSettings({ onboardingComplete: true });
                 setSection("popover");
-                flash("Onboarding finished");
+                flash("Setup complete");
               }}
             />
           </Show>
@@ -160,10 +161,11 @@ export function ShowcaseView(props: {
           <Show when={section() === "settings"}>
             <SettingsView
               snapshot={props.snapshot}
-              onUpdate={(patch) => props.onUpdateSettings(patch)}
+              onUpdate={props.onUpdateSettings}
+              onModeChange={props.onModeChange}
               onSaveKey={(p, k) => {
                 props.onSaveKey(p, k);
-                flash(`Updated ${p} key (write-only)`);
+                flash(`Saved ${p} key`);
               }}
               onInstallSpeech={(id) => {
                 props.onInstallSpeech(id);
@@ -175,37 +177,28 @@ export function ShowcaseView(props: {
               }}
               onCopyReport={() => {
                 props.onCopyReport();
-                flash("Copied sanitized report");
+                flash("Report copied");
               }}
+              onRunOnboarding={() => setSection("onboarding")}
             />
           </Show>
 
           <Show when={section() === "history"}>
             <HistoryView
               snapshot={props.snapshot}
-              onReplay={(item) => flash(`Replaying "${item.title}" through safety gate`)}
-              onSaveRoutine={(item) => flash(`Saved routine for "${item.title}"`)}
-              onClear={() => {
-                props.onClearHistory();
-                flash("History cleared");
-              }}
+              onReplay={(item) => flash(`Replay: ${item.title}`)}
             />
           </Show>
 
           <Show when={section() === "overlay"}>
             <div class="w-full space-y-3">
-              <div class="flex items-center justify-between">
-                <p class="text-xs text-hd-sage">
-                  Transparent click-through overlay (`WDA_EXCLUDEFROMCAPTURE`): box, step badge,
-                  curved arrow, circle, highlighter marker, glass card, answer card, trail & speculative target.
+              <div class="flex items-center justify-between gap-2">
+                <p class="text-[11px] text-hd-ink3">
+                  Click-through overlay (WDA_EXCLUDEFROMCAPTURE)
                 </p>
                 <div class="flex gap-2">
-                  <Button size="sm" variant="ghost" onClick={props.onClearDrawings}>
-                    Clear ink
-                  </Button>
-                  <Button size="sm" variant="secondary" onClick={props.onRestoreDrawings}>
-                    Restore sample ink
-                  </Button>
+                  <SecondaryButton onClick={props.onClearDrawings}>Clear</SecondaryButton>
+                  <SecondaryButton onClick={props.onRestoreDrawings}>Restore</SecondaryButton>
                 </div>
               </div>
               <OverlayView
@@ -213,56 +206,62 @@ export function ShowcaseView(props: {
                 companion={props.snapshot.companion}
                 drawings={props.snapshot.drawings}
                 onClearDrawings={props.onClearDrawings}
-                onStop={() => flash("Companion Stop pressed")}
-                onInsertAnswer={() => flash("Inserted answer via safety gate")}
+                onStop={() => flash("Stop")}
+                onInsertAnswer={() => flash("Inserted")}
               />
             </div>
           </Show>
 
           <Show when={section() === "states"}>
             <div class="w-full space-y-6">
-              <div class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+              <div class="grid grid-cols-2 gap-[10px] sm:grid-cols-4 lg:grid-cols-7">
                 <For each={ALL_STATES}>
                   {(entry) => (
-                    <div class="hd-card flex flex-col items-center rounded-xl p-4 text-center">
-                      <div class="flex h-16 items-center justify-center">
-                        <HellDiveMark size={42} state={entry.state} micLevel={0.7} />
+                    <div class="flex flex-col overflow-hidden rounded-[10px] border border-[var(--hd-hairline)] bg-hd-sunken">
+                      <div class="flex h-[122px] flex-col items-center justify-center gap-[14px] px-2">
+                        <HellDiveMark size={34} state={entry.state} micLevel={0.72} />
+                        <div class="flex h-[26px] items-center justify-center">
+                          <Show when={entry.state !== "idle"}>
+                            <LabelPill
+                              state={entry.state}
+                              label={entry.label}
+                              onStop={() => flash(`Stop (${entry.title})`)}
+                            />
+                          </Show>
+                        </div>
                       </div>
-                      <div class="mt-2 h-6 flex items-center">
-                        <Show when={entry.state !== "idle"}>
-                          <span class="rounded-full border border-[var(--hd-border)] bg-hd-black px-2 py-0.5 text-[10px] font-medium text-hd-green-100 whitespace-nowrap">
-                            {entry.label}
-                          </span>
-                        </Show>
+                      <div class="border-t border-[var(--hd-hairline)] bg-hd-surface px-[11px] py-[9px]">
+                        <div class="text-[11.5px] font-semibold text-hd-ink">{entry.title}</div>
+                        <div class="mt-[1px] truncate text-[9.5px] text-hd-ink3">
+                          {entry.subtitle}
+                        </div>
                       </div>
-                      <div class="mt-2 text-xs font-semibold text-hd-green-50">{entry.title}</div>
-                      <div class="mt-0.5 text-[10.5px] text-hd-muted">{entry.subtitle}</div>
                     </div>
                   )}
                 </For>
               </div>
 
-              <div class="hd-card flex flex-col items-center gap-4 rounded-2xl p-6">
-                <div class="text-xs font-medium uppercase tracking-wider text-hd-muted">
-                  Anti-type-ahead Confirmation Pill
-                </div>
+              <div class="flex flex-col items-center gap-3 rounded-[10px] border border-[var(--hd-hairline)] bg-hd-sunken py-8 px-4">
+                <span class="text-[10px] uppercase tracking-[0.06em] text-hd-ink3">
+                  Confirmation capsule · 350 ms arming delay
+                </span>
                 <ConfirmPill
                   prompt={{
                     confirmId: "demo_c",
-                    summary: 'Press "Send" in Slack',
-                    detail: "Even with confirmations off, sends & credentials ask first.",
+                    summary: "Press Search",
+                    detail: "Always asks before sending or deleting.",
                     countdownS: 30,
                     totalS: 60,
                     alwaysAsk: true,
                     riskTag: "send",
                   }}
-                  onReply={(_id, ok) => flash(ok ? "Approved (Now)" : "Cancelled")}
+                  onReply={(_id, ok) => flash(ok ? "Approved" : "Cancelled")}
                 />
               </div>
             </div>
           </Show>
         </div>
-      </div>
+      </main>
     </div>
   );
 }

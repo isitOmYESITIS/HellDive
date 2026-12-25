@@ -1,123 +1,265 @@
 import { For, Show, createMemo, createSignal } from "solid-js";
-import { BookmarkPlus, Play, Search, Trash2 } from "lucide-solid";
-import type { HistoryItem, UiSnapshot } from "../shared/types";
-import { Badge, Button, SegmentedControl } from "../shared/components/Primitives";
+import { Check, Search, X } from "lucide-solid";
+import type { HistoryClockStep, HistoryItem, UiSnapshot } from "../shared/types";
+import { SecondaryButton, StepGlyph } from "../shared/components/Primitives";
 
-type StatusFilter = "all" | "done" | "stopped" | "failed";
+const CLOCK_NAMES = ["See", "Send", "Think", "Act", "App", "Check"] as const;
+const CLOCK_COLORS = [
+  "#52525b", // See (zinc)
+  "#3f3f46", // Send (dim zinc)
+  "#22c55e", // Think (emerald)
+  "#4ade80", // Act (light emerald)
+  "#10b981", // App (jade)
+  "#059669", // Check (deep emerald)
+] as const;
 
 export function HistoryView(props: {
   snapshot: UiSnapshot;
   onReplay: (item: HistoryItem) => void;
-  onSaveRoutine: (item: HistoryItem) => void;
-  onClear: () => void;
 }) {
   const [query, setQuery] = createSignal("");
-  const [filter, setFilter] = createSignal<StatusFilter>("all");
+  const [selectedId, setSelectedId] = createSignal<string | null>(
+    props.snapshot.history[0]?.id ?? null,
+  );
 
   const filtered = createMemo(() => {
-    const q = query().trim().replace(/\s+/g, " ").toLowerCase();
-    return props.snapshot.history.filter((item) => {
-      if (filter() !== "all" && item.status !== filter()) return false;
-      if (!q) return true;
-      return `${item.title} ${item.summary} ${item.mode}`.toLowerCase().includes(q);
-    });
+    const term = query().trim().toLowerCase();
+    return term
+      ? props.snapshot.history.filter((h) => h.title.toLowerCase().includes(term))
+      : props.snapshot.history;
   });
 
-  const toneFor = (st: HistoryItem["status"]) =>
-    st === "done" ? "green" : st === "stopped" ? "warn" : "danger";
+  const groups = createMemo(() => {
+    const order: Array<HistoryItem["dayGroup"]> = ["Today", "Yesterday", "Earlier"];
+    return order
+      .map((day) => ({ day, items: filtered().filter((h) => h.dayGroup === day) }))
+      .filter((g) => g.items.length > 0);
+  });
+
+  const selected = createMemo(
+    () => filtered().find((h) => h.id === selectedId()) ?? filtered()[0] ?? null,
+  );
+
+  const copyLog = (item: HistoryItem) => {
+    const log = item.actions
+      .map((a) => `${a.line}\t${(a.totalMs / 1000).toFixed(2)} s`)
+      .join("\n");
+    navigator.clipboard?.writeText(log).catch(() => {});
+  };
 
   return (
-    <div class="hd-panel flex h-[540px] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl text-hd-green-50">
-      <header class="border-b border-[var(--hd-border)] px-5 py-4">
-        <div class="flex items-center justify-between gap-3">
-          <div>
-            <h2 class="text-base font-semibold text-hd-green-50">Task History</h2>
-            <p class="mt-0.5 text-xs text-hd-sage">
-              Typed secrets are always redacted. Replays re-run the safety gate on every step.
-            </p>
-          </div>
-          <Button size="sm" variant="ghost" onClick={props.onClear}>
-            <Trash2 class="h-3.5 w-3.5" />
-            Clear
-          </Button>
-        </div>
-
-        <div class="mt-3.5 flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          <div class="relative flex-1">
-            <Search class="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-hd-muted" />
+    <div class="hd-popover-shell flex h-[520px] w-full max-w-[800px] overflow-hidden rounded-[12px] text-hd-ink">
+      {/* Sidebar */}
+      <aside class="flex w-[228px] shrink-0 flex-col border-r border-[var(--hd-hairline)] bg-hd-sunken">
+        <div class="p-[10px]">
+          <div class="relative">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 h-[12px] w-[12px] -translate-y-1/2 text-hd-ink3" />
             <input
               type="text"
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
-              placeholder="Search tasks…"
-              class="w-full rounded-lg border border-[var(--hd-border)] bg-hd-black/90 py-1.5 pl-8 pr-3 text-xs text-hd-green-50 placeholder:text-hd-dim focus:border-hd-green-400/60 focus:outline-none"
-            />
-          </div>
-          <div class="sm:w-[270px]">
-            <SegmentedControl<StatusFilter>
-              ariaLabel="Filter history by status"
-              value={filter()}
-              onChange={setFilter}
-              options={[
-                { value: "all", label: "All" },
-                { value: "done", label: "Done" },
-                { value: "stopped", label: "Stopped" },
-                { value: "failed", label: "Failed" },
-              ]}
+              placeholder="Search tasks"
+              class="h-[28px] w-full rounded-[6px] border border-[var(--hd-hairline)] bg-hd-void pl-[26px] pr-2 text-[11px] text-hd-ink placeholder:text-hd-ink3 focus:border-hd-canopy focus:outline-none"
             />
           </div>
         </div>
-      </header>
 
-      <div class="flex-1 overflow-y-auto p-4 space-y-2.5">
-        <Show
-          when={filtered().length > 0}
-          fallback={
-            <div class="flex h-full items-center justify-center text-xs text-hd-muted">
-              No matching tasks found.
-            </div>
-          }
-        >
-          <For each={filtered()}>
-            {(item) => (
-              <div class="rounded-xl border border-[var(--hd-border)] bg-hd-black/75 p-3.5 hover:border-[var(--hd-border-strong)] transition-colors">
-                <div class="flex items-start justify-between gap-3">
-                  <div class="min-w-0">
-                    <div class="flex flex-wrap items-center gap-2">
-                      <span class="text-[13.5px] font-semibold text-hd-green-50">{item.title}</span>
-                      <Badge tone={toneFor(item.status)}>{item.status}</Badge>
-                      <Badge tone="muted">{item.mode}</Badge>
-                      <Show when={item.origin === "model"}>
-                        <Badge tone="muted">model-started</Badge>
-                      </Show>
-                    </div>
-                    <p class="mt-1 text-xs text-hd-sage">{item.summary}</p>
-                    <div class="mt-1.5 font-mono text-[10.5px] text-hd-muted">
-                      {item.timestampLabel} · {item.stepsCount} steps · {item.durationLabel}
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    <Show when={item.canSaveRoutine}>
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        title="Save as safe UIA routine"
-                        onClick={() => props.onSaveRoutine(item)}
-                      >
-                        <BookmarkPlus class="h-3.5 w-3.5" />
-                      </Button>
-                    </Show>
-                    <Button size="sm" variant="secondary" onClick={() => props.onReplay(item)}>
-                      <Play class="h-3 w-3" />
-                      Replay
-                    </Button>
-                  </div>
+        <div class="flex-1 overflow-y-auto px-[8px] pb-[10px] space-y-[12px]">
+          <For each={groups()}>
+            {(g) => (
+              <div>
+                <div class="px-[8px] pb-[4px] text-[9.5px] font-medium uppercase tracking-[0.06em] text-hd-ink3">
+                  {g.day}
+                </div>
+                <div class="space-y-[2px]">
+                  <For each={g.items}>
+                    {(item) => {
+                      const active = () => selected()?.id === item.id;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedId(item.id)}
+                          class={`flex h-[38px] w-full items-center gap-[8px] rounded-[6px] px-[8px] text-left transition-colors cursor-pointer ${
+                            active()
+                              ? "bg-hd-elevated text-hd-ink"
+                              : "text-hd-ink2 hover:bg-hd-hover/50 hover:text-hd-ink"
+                          }`}
+                        >
+                          <StepGlyph status={item.status === "done" ? "done" : "failed"} />
+                          <div class="min-w-0 flex-1">
+                            <div class="truncate text-[11px] font-medium leading-tight">
+                              {item.title}
+                            </div>
+                            <div class="text-[9.5px] text-hd-ink3 leading-tight">
+                              {item.timeLabel}
+                            </div>
+                          </div>
+                          <span class="shrink-0 text-[10px] tabular-nums text-hd-ink3">
+                            {item.durationLabel}
+                          </span>
+                        </button>
+                      );
+                    }}
+                  </For>
                 </div>
               </div>
             )}
           </For>
+        </div>
+      </aside>
+
+      {/* Detail Pane */}
+      <main class="flex-1 overflow-y-auto bg-hd-surface p-[22px]">
+        <Show
+          when={selected()}
+          fallback={
+            <div class="flex h-full items-center justify-center text-[12px] text-hd-ink3">
+              {query().trim() ? "No tasks match your search" : "No tasks yet"}
+            </div>
+          }
+        >
+          {(item) => {
+            const scale = () => Math.max(1, ...item().actions.map((a) => a.totalMs));
+            const totalWaited = () =>
+              item().actions.reduce((acc, a) => acc + (a.waitedMs ?? 0), 0);
+
+            return (
+              <div class="space-y-[14px]">
+                <div>
+                  <h2 class="text-[16px] font-semibold tracking-[-0.02em] text-hd-ink">
+                    {item().title}
+                  </h2>
+                  <p class="mt-[3px] text-[11px] text-hd-ink3">
+                    {item().timestampLabel} · {item().mode} · {item().actions.length} actions ·{" "}
+                    {item().durationLabel}
+                    <Show when={totalWaited() > 0}>
+                      <span> · {(totalWaited() / 1000).toFixed(1)} s waiting</span>
+                    </Show>
+                  </p>
+                </div>
+
+                <Show when={item().notes && item().notes!.length > 0}>
+                  <div class="rounded-[7px] border border-[var(--hd-hairline)] bg-hd-sunken p-[11px] text-[11.5px] text-hd-ink2">
+                    {item().notes!.join(" ")}
+                  </div>
+                </Show>
+
+                {/* 6-Clock Legend */}
+                <div class="flex flex-wrap items-center gap-[12px]">
+                  <For each={CLOCK_NAMES}>
+                    {(name, i) => (
+                      <span class="inline-flex items-center gap-[5px] text-[10px] text-hd-ink2">
+                        <span
+                          class="h-[7px] w-[7px] rounded-[2px]"
+                          style={{ background: CLOCK_COLORS[i()] }}
+                        />
+                        {name}
+                      </span>
+                    )}
+                  </For>
+                  <span class="inline-flex items-center gap-[5px] text-[10px] text-hd-ink2">
+                    <span class="hd-hatch h-[7px] w-[7px] rounded-[2px]" />
+                    Waited
+                  </span>
+                </div>
+
+                {/* Action rows */}
+                <div class="divide-y divide-[var(--hd-hairline)] border-y border-[var(--hd-hairline)]">
+                  <For each={item().actions}>
+                    {(step, idx) => (
+                      <ActionRow index={idx() + 1} step={step} scale={scale()} />
+                    )}
+                  </For>
+                </div>
+
+                {/* Actions */}
+                <div class="flex items-center gap-[8px]">
+                  <SecondaryButton
+                    disabled={item().titleIsRedacted}
+                    title={
+                      item().titleIsRedacted
+                        ? "Redacted typing request — nothing to replay."
+                        : "Re-runs the task in Dry-run mode"
+                    }
+                    onClick={() => props.onReplay(item())}
+                  >
+                    Replay in Dry-run
+                  </SecondaryButton>
+                  <SecondaryButton onClick={() => copyLog(item())}>Copy log</SecondaryButton>
+                </div>
+              </div>
+            );
+          }}
+        </Show>
+      </main>
+    </div>
+  );
+}
+
+function ActionRow(props: { index: number; step: HistoryClockStep; scale: number }) {
+  const barWidth = 220;
+  const segWidth = (ms: number) => Math.max(0, (ms / props.scale) * barWidth);
+
+  return (
+    <div
+      class="flex items-center gap-[8px] py-[9px]"
+      title={CLOCK_NAMES.map((n, i) => `${n} ${props.step.clocks[i]} ms`).join("  ")}
+    >
+      <span class="w-[14px] shrink-0 text-[10.5px] text-hd-ink3">{props.index}</span>
+
+      <div class="w-[152px] min-w-0 shrink-0">
+        <div class="truncate text-[10.5px] text-hd-ink">{props.step.line}</div>
+        <div class="truncate text-[9.5px] text-hd-ink3">{props.step.text}</div>
+      </div>
+
+      <Show
+        when={props.step.ok}
+        fallback={<X class="h-[11px] w-[11px] shrink-0 stroke-[2.8] text-hd-cutaway" />}
+      >
+        <Check class="h-[11px] w-[11px] shrink-0 stroke-[2.8] text-hd-canopy" />
+      </Show>
+
+      <div class="flex flex-col gap-[2px]">
+        <div class="flex h-[9px] items-center gap-[1px]" style={{ width: `${barWidth}px` }}>
+          <For each={props.step.clocks}>
+            {(ms, i) => {
+              const w = () => segWidth(ms);
+              const waited = () => (i() === 3 ? props.step.waitedMs ?? 0 : 0);
+              const waitW = () => Math.min(w(), segWidth(waited()));
+              return (
+                <Show when={w() > 0}>
+                  <Show
+                    when={waited() > 0}
+                    fallback={
+                      <span
+                        class="h-full rounded-[1.5px]"
+                        style={{ width: `${Math.max(1.5, w())}px`, background: CLOCK_COLORS[i()] }}
+                      />
+                    }
+                  >
+                    <span class="flex h-full items-center overflow-hidden rounded-[1.5px]">
+                      <span
+                        class="h-full"
+                        style={{ width: `${Math.max(1, w() - waitW())}px`, background: CLOCK_COLORS[3] }}
+                      />
+                      <span class="hd-hatch h-full" style={{ width: `${waitW()}px` }} />
+                    </span>
+                  </Show>
+                </Show>
+              );
+            }}
+          </For>
+        </div>
+        <Show when={(props.step.waitedMs ?? 0) > 0}>
+          <span class="text-[9px] text-hd-hold">
+            waited {((props.step.waitedMs ?? 0) / 1000).toFixed(1)} s
+          </span>
         </Show>
       </div>
+
+      <span class="ml-auto w-[48px] shrink-0 text-right text-[10.5px] font-semibold tabular-nums text-hd-ink">
+        {(props.step.totalMs / 1000).toFixed(2)} s
+      </span>
     </div>
   );
 }

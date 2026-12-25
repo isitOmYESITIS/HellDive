@@ -121,7 +121,7 @@ export default function App() {
         elapsedLabel: "0:01",
         origin: "user",
         steps: [
-          { id: "s1", label: `Received "${text}"`, status: "done", elapsedLabel: "0.0 s" },
+          { id: "s1", label: `Heard "${text}"`, status: "done", elapsedLabel: "0.0 s" },
           { id: "s2", label: mode === "dry-run" ? "Planning dry run" : "Checking safety gate", status: "active" },
         ],
       },
@@ -183,14 +183,14 @@ export default function App() {
     setSnap((prev) => ({ ...prev, drawings: structuredClone(INITIAL_MOCK_SNAPSHOT.drawings) }));
   };
 
-  const handleClearHistory = () => {
-    setSnap((prev) => ({ ...prev, history: [] }));
+  const handleDismissAnswer = () => {
+    setSnap((prev) => ({ ...prev, answer: null, answerIsProblem: false }));
   };
 
   return (
     <>
       <Show when={kind() === "popover"}>
-        <div class="p-1">
+        <div class="p-0">
           <PopoverView
             snapshot={snap()}
             onSubmit={handleSubmit}
@@ -207,6 +207,7 @@ export default function App() {
               setShowHistoryInSettings(true);
               void openWindow("settings");
             }}
+            onDismissAnswer={handleDismissAnswer}
           />
         </div>
       </Show>
@@ -234,19 +235,19 @@ export default function App() {
             fallback={
               <HistoryView
                 snapshot={snap()}
-                onReplay={(item) => handleSubmit(item.title, item.mode)}
-                onSaveRoutine={() => {}}
-                onClear={handleClearHistory}
+                onReplay={(item) => handleSubmit(item.title, "dry-run")}
               />
             }
           >
             <SettingsView
               snapshot={snap()}
               onUpdate={patchSettings}
+              onModeChange={handleMode}
               onSaveKey={handleSaveKey}
               onInstallSpeech={handleInstallSpeech}
               onRemoveSpeech={handleRemoveSpeech}
               onCopyReport={() => void copyDiagnosticReport()}
+              onRunOnboarding={() => void openWindow("onboarding")}
             />
           </Show>
         </div>
@@ -287,7 +288,7 @@ export default function App() {
           onReplyConfirm={handleConfirm}
           onClearDrawings={handleClearDrawings}
           onRestoreDrawings={handleRestoreDrawings}
-          onClearHistory={handleClearHistory}
+          onDismissAnswer={handleDismissAnswer}
         />
       </Show>
     </>
