@@ -15,7 +15,7 @@
 
 HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Project status:** Active early development (M1). All seven core Rust crates (`protocol`, `lines`, `gate`, `privacy`, `decide`, `providers`, `storage` — **104 passing unit tests**) and the Tauri v2 + SolidJS desktop UI are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, SQLite `TaskStore`, and the brain orchestrator loop are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
+> **Project status:** Active early development (M1). All eight core Rust crates (`protocol`, `lines`, `gate`, `privacy`, `decide`, `providers`, `storage`, `brain` — **111 passing unit tests**) and the Tauri v2 + SolidJS desktop UI are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, SQLite `TaskStore`, and live brain orchestration are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
 ## Key Principles
 
@@ -49,12 +49,13 @@ HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclus
 | Path | Role | Status | Tests |
 | :--- | :--- | :--- | :---: |
 | `crates/protocol` | Wire envelopes (`SessionCreate`, `ClientEvent`, `BrainEvent`), command structs, binary media codec (`>BdI`, `16 MiB` cap), dyn-compatible async trait seams | Implemented | 21 |
-| `crates/lines` | Line-stream command parser, coordinate transforms (`Pixels` / `Norm1000`), key normalization, safe URL/`mailto:` validator, instant commands | Implemented | 21 |
+| `crates/lines` | Line-stream command parser, coordinate transforms (`Pixels` / `Norm1000`), key normalization, safe URL/`mailto:` validator with embedded IANA TLD list (1,435 entries, file-extension exclusions), instant commands | Implemented | 23 |
 | `crates/gate` | Pure zero-I/O Layers 1–4 safety gate, shell de-obfuscation, backtrack-capped `fancy-regex` rules, target-aware policy | Implemented | 13 |
 | `crates/decide` | Offline `LocalDecider` (anchored to gate irreversible categories, scores `context` only) and `FakeDecider` | Implemented | 3 |
 | `crates/privacy` | Secret scrubber, typed-text redactor, vault occlusion math, Private-mode PID-reuse checks, isolated Win32 inspector | Implemented | 13 |
-| `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Ollama` NDJSON, `FakeProvider`), shared `http`/`sse` helpers | Implemented | 21 |
+| `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Ollama` NDJSON, `FakeProvider`), shared `http`/`sse` helpers, offline-safe `smoke` example | Implemented | 21 |
 | `crates/storage` | 6+1 latency clocks, per-app notes, fenced in-session memory, safe UIA routines, opt-in JSONL telemetry, model catalog/picks, `TaskStore` trait, atomic writes | Implemented | 12 |
+| `crates/brain` | `StreamGuard` (attempt/sequence deduplication & gap detection), fail-closed dry-run pipeline, runnable `dry_run` example | Implemented | 5 |
 | `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell (popover, onboarding, settings, history, overlay, confirmation pill, browser preview studio) | Implemented (mock IPC) | Build + Clippy |
 
 ## Repository Structure
@@ -79,6 +80,7 @@ HellDive/
 │       │   └── styles/            # Design tokens, Win11 font stack, cursor bindings
 │       └── src-tauri/             # Separate Cargo workspace for Tauri v2 shell & Win32 styles
 ├── crates/
+│   ├── brain/
 │   ├── decide/
 │   ├── gate/
 │   ├── lines/
@@ -86,10 +88,13 @@ HellDive/
 │   ├── protocol/
 │   ├── providers/
 │   └── storage/
+├── scripts/
+│   └── gen_licenses.py            # Reproducible THIRD_PARTY_NOTICES.md generator
 ├── Cargo.toml                     # Root Rust workspace (edition 2024, locked deps)
 ├── deny.toml                      # Dependency license/advisory policy
 ├── HELLDIVE_PLAN.md               # Master engineering, safety, CI/CD, and launch plan
 ├── TEAM_SPLIT.md                  # 4-person ownership split and milestone matrix
+├── THIRD_PARTY_NOTICES.md         # Lockfile & bundled-asset license inventory
 ├── LICENSE                        # Apache-2.0
 ├── NOTICE                         # Project attribution
 └── rust-toolchain.toml            # Pinned Rust 1.100.1 (x86_64-pc-windows-msvc)
@@ -111,6 +116,10 @@ HellDive/
 cargo fmt --all --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
+
+# Optional offline examples
+cargo run --locked -p helldive-brain --example dry_run
+cargo run --locked -p helldive-providers --example smoke -- fake demo
 ```
 
 ### Run or Build the Desktop UI
@@ -140,6 +149,7 @@ The desktop shell is configured in [tauri.conf.json](./apps/desktop/src-tauri/ta
 - **Fonts:** Uses native Windows 11 fonts (`Segoe UI Variable Text` / `Segoe UI Variable Display` for UI and `Cascadia Mono` for monospace tokens). Four `JetBrains Mono` `.woff2` weights are bundled locally as a fallback for older Windows 10 systems under the **SIL Open Font License 1.1** ([OFL.txt](./apps/desktop/public/fonts/OFL.txt)).
 - **App & Companion Mark:** Original clean-room dot/ring vector and raster icons (`apps/desktop/public/helldive-mark.svg`, `apps/desktop/src-tauri/icons/`) under **Apache-2.0**.
 - **In-App Cursors:** Rasterized 1×/2× HiDPI cursor PNGs in `apps/desktop/public/cursors/` are derived from [ful1e5/Google_Cursor](https://github.com/ful1e5/Google_Cursor) and remain separately licensed under **GPL-3.0** — see [ATTRIBUTION.txt](./apps/desktop/public/cursors/ATTRIBUTION.txt) and [LICENSE-GPL3.txt](./apps/desktop/public/cursors/LICENSE-GPL3.txt).
+- **Dependency & Asset Inventory:** Full lockfile and bundled-asset license inventory is maintained in [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) and regenerated via `python scripts/gen_licenses.py`.
 
 ## Planning & Team Docs
 
