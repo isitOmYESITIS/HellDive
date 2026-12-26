@@ -1,0 +1,478 @@
+//! Minimal dry-run planner pipeline connecting HellDive's core crates.
+//!
+//! Pipeline for a single turn:
+//! `Provider::stream` -> [`StreamGuard`] -> `helldive_lines::LineParser` ->
+//! `Decider::score` + `helldive_gate::evaluate` -> `InputBackend::execute`
+//! (in [`Mode::DryRun`]) -> `helldive_storage::clock::CommandClock`.
+//!
+//! Nothing in this slice touches the real Windows screen, mouse, or keyboard,
+//! and typed text is redacted before being recorded or displayed.
+
+#![forbid(unsafe_code)]
+
+pub mod stream_guard;
+
+use std::future::Future;
+use std::ops::ControlFlow;
+use std::task::{Context, Poll, Waker};
+use std::time::Instant;
+
+use helldive_gate::{ActionKind, GateConfig, GateInput, GateReason, RiskInput, Verdict, evaluate};
+use helldive_lines::{Command, LineOutcome, LineParser, TypedTextSink};
+use helldive_protocol::commands::{CommandResult, ElementRef, WireCommand};
+use helldive_protocol::session::Mode;
+use helldive_protocol::traits::{
+    BoxFuture, Decider, DecisionRequest, InputBackend, Provider, ProviderError, ProviderErrorKind,
+    ProviderRequest, ProviderTiming,
+};
+use helldive_storage::clock::{ClockReport, CommandClock};
+
+pub use stream_guard::{GuardDecision, StreamGuard};
+
+/// Redacting sink passed to `LineParser` so typed text counts are tracked
+/// without exposing raw text in reports or logs.
+#[derive(Debug, Default)]
+struct CountingTypedTextSink {
+    count: usize,
+}
+
+impl TypedTextSink for CountingTypedTextSink {
+    fn record_typed_text(&mut self, _text: &str) {
+        self.count += 1;
+    }
+}
+
+/// Safe offline [`InputBackend`] used for dry runs (`via: "dry-run"`).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct DryRunInput;
+
+impl InputBackend for DryRunInput {
+    fn execute<'a>(&'a self, mode: Mode, cmd: &'a WireCommand) -> BoxFuture<'a, CommandResult> {
+        let result = if mode == Mode::DryRun {
+            CommandResult {
+                id: cmd.id,
+                ok: true,
+                at: None,
+                error: None,
+                via: Some("dry-run".to_owned()),
+            }
+        } else {
+            CommandResult {
+                id: cmd.id,
+                ok: false,
+                at: None,
+                error: Some("dry_run_only".to_owned()),
+                via: Some("noop".to_owned()),
+            }
+        };
+        Box::pin(async move { result })
+    }
+
+    fn release_all(&self) -> BoxFuture<'_, Vec<String>> {
+        Box::pin(async { Vec::new() })
+    }
+}
+
+/// Outcome assigned to one parsed command step inside a dry-run turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepStatus {
+    /// Allowed by gate and dispatched to [`InputBackend`] in [`Mode::DryRun`].
+    ExecutedDryRun,
+    /// Requires explicit user confirmation; never auto-approved in dry-run.
+    NeedsConfirm { rule_id: String, message: String },
+    /// Hard-blocked by the safety gate regardless of confirmation settings.
+    Blocked { rule_id: String, message: String },
+    /// Model line could not be parsed safely; skipped.
+    ParseError(String),
+}
+
+/// One step recorded by [`run_dry_turn`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DryRunStep {
+    pub id: u32,
+    /// Redacted command text (never contains raw `type` payloads).
+    pub source: String,
+    pub risk_score: Option<f64>,
+    pub verdict: StepStatus,
+    pub result: Option<CommandResult>,
+    pub clocks: ClockReport,
+}
+
+/// Summary returned by [`run_dry_turn`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DryRunReport {
+    pub provider_id: String,
+    pub decider_id: String,
+    pub steps: Vec<DryRunStep>,
+    pub prose_lines: usize,
+    pub typed_redacted_count: usize,
+    pub duplicate_chunks_dropped: usize,
+    pub stream_aborted_reason: Option<String>,
+    pub timing: ProviderTiming,
+}
+
+/// Polls an immediately ready future without spinning up a full async runtime.
+///
+/// Only intended for offline fake/local dry runs where `Provider`, `Decider`,
+/// and `InputBackend` resolve synchronously.
+fn poll_ready<F: Future>(fut: F) -> Result<F::Output, String> {
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut fut = std::pin::pin!(fut);
+    match fut.as_mut().poll(&mut cx) {
+        Poll::Ready(val) => Ok(val),
+        Poll::Pending => {
+            Err("dry-run backend returned Pending (requires async runtime)".to_owned())
+        }
+    }
+}
+
+/// Executes one offline dry-run turn using `provider`, `decider`, and `input`.
+pub fn run_dry_turn(
+    provider: &dyn Provider,
+    decider: &dyn Decider,
+    input: &dyn InputBackend,
+    request: &ProviderRequest,
+    frontmost_exe: Option<&str>,
+) -> Result<DryRunReport, ProviderError> {
+    let mut guard = StreamGuard::new();
+    let mut parser = LineParser::new(CountingTypedTextSink::default());
+    let mut parsed_items: Vec<Result<helldive_lines::ParsedLine, String>> = Vec::new();
+    let mut prose_lines = 0usize;
+    let mut duplicate_chunks_dropped = 0usize;
+    let mut stream_aborted_reason = None;
+
+    let stream_start = Instant::now();
+    let timing = poll_ready(
+        provider.stream(request, &mut |delta| match guard.accept(&delta) {
+            GuardDecision::Accept(text) => {
+                for outcome in parser.push(text) {
+                    match outcome {
+                        Ok(LineOutcome::Command(cmd)) => parsed_items.push(Ok(cmd)),
+                        Ok(LineOutcome::Prose) => prose_lines += 1,
+                        Ok(LineOutcome::Empty | LineOutcome::FenceMarker) => {}
+                        Err(err) => parsed_items.push(Err(format!("{err:?}"))),
+                    }
+                }
+                ControlFlow::Continue(())
+            }
+            GuardDecision::Duplicate => {
+                duplicate_chunks_dropped += 1;
+                ControlFlow::Continue(())
+            }
+            GuardDecision::AttemptChangedAfterOutput => {
+                stream_aborted_reason = Some("attempt changed after output".to_owned());
+                ControlFlow::Break(())
+            }
+            GuardDecision::Gap { expected, got } => {
+                stream_aborted_reason =
+                    Some(format!("stream offset gap: expected {expected}, got {got}"));
+                ControlFlow::Break(())
+            }
+        }),
+    )
+    .map_err(|message| ProviderError {
+        kind: ProviderErrorKind::Other,
+        message,
+    })??;
+    let inf_dur = stream_start.elapsed();
+
+    if let Some(tail) = parser.finish() {
+        match tail {
+            Ok(LineOutcome::Command(cmd)) => parsed_items.push(Ok(cmd)),
+            Ok(LineOutcome::Prose) => prose_lines += 1,
+            Ok(LineOutcome::Empty | LineOutcome::FenceMarker) => {}
+            Err(err) => parsed_items.push(Err(format!("{err:?}"))),
+        }
+    }
+
+    let typed_redacted_count = parser.into_sink().count;
+    let mut steps = Vec::with_capacity(parsed_items.len());
+    let mut next_id = 1u32;
+
+    for item in parsed_items {
+        let mut clock = CommandClock::start();
+        clock.mark_inf(inf_dur);
+
+        let id = next_id;
+        next_id = next_id.saturating_add(1);
+
+        let parsed = match item {
+            Ok(p) => p,
+            Err(err) => {
+                steps.push(DryRunStep {
+                    id,
+                    source: "[unparseable line]".to_owned(),
+                    risk_score: None,
+                    verdict: StepStatus::ParseError(err),
+                    result: None,
+                    clocks: clock.report(),
+                });
+                continue;
+            }
+        };
+
+        let line_start = Instant::now();
+        let (risk_score, verdict) = evaluate_command(
+            &parsed.command,
+            parsed.source.as_str(),
+            decider,
+            frontmost_exe,
+        );
+        clock.mark_line(line_start.elapsed());
+
+        let (step_status, result) = match verdict {
+            Verdict::Allow => {
+                let wire = to_wire_command(id, &parsed.command, parsed.source.as_str());
+                let disp_start = Instant::now();
+                let res = poll_ready(input.execute(Mode::DryRun, &wire)).ok();
+                clock.mark_disp(disp_start.elapsed());
+                (StepStatus::ExecutedDryRun, res)
+            }
+            Verdict::Ask { reason } => (
+                StepStatus::NeedsConfirm {
+                    rule_id: reason.rule_id.to_owned(),
+                    message: reason.message.to_owned(),
+                },
+                None,
+            ),
+            Verdict::Deny { reason } => (
+                StepStatus::Blocked {
+                    rule_id: reason.rule_id.to_owned(),
+                    message: reason.message.to_owned(),
+                },
+                None,
+            ),
+        };
+
+        steps.push(DryRunStep {
+            id,
+            source: parsed.source.as_str().to_owned(),
+            risk_score,
+            verdict: step_status,
+            result,
+            clocks: clock.report(),
+        });
+    }
+
+    Ok(DryRunReport {
+        provider_id: provider.id().to_owned(),
+        decider_id: decider.id().to_owned(),
+        steps,
+        prose_lines,
+        typed_redacted_count,
+        duplicate_chunks_dropped,
+        stream_aborted_reason,
+        timing,
+    })
+}
+
+fn evaluate_command(
+    command: &Command,
+    redacted_source: &str,
+    decider: &dyn Decider,
+    frontmost_exe: Option<&str>,
+) -> (Option<f64>, Verdict) {
+    let (action, decision_context) = match command {
+        Command::Type { text } => (
+            ActionKind::TypeText {
+                text: text.as_str().to_owned(),
+                in_drive_mode: false,
+                ax_focus_is_text_input: true,
+                frontmost_exe: frontmost_exe.map(str::to_owned),
+            },
+            text.as_str().to_owned(),
+        ),
+        Command::ElType { text, .. } => (
+            ActionKind::TypeText {
+                text: text.as_str().to_owned(),
+                in_drive_mode: false,
+                ax_focus_is_text_input: true,
+                frontmost_exe: frontmost_exe.map(str::to_owned),
+            },
+            text.as_str().to_owned(),
+        ),
+        Command::Press { keys } => {
+            let names: Vec<String> = keys.iter().map(|k| k.canonical.to_owned()).collect();
+            let joined = names.join("+");
+            (
+                ActionKind::KeyChord {
+                    keys: names,
+                    ax_focus_is_text_input: false,
+                    frontmost_exe: frontmost_exe.map(str::to_owned),
+                },
+                format!("press {joined}"),
+            )
+        }
+        Command::HoldMouse { .. } | Command::Drag { .. } => (
+            ActionKind::MouseHoldOrDrag {
+                in_signature_task: false,
+            },
+            redacted_source.to_owned(),
+        ),
+        // Meta commands (`say`, `done`, `note`, `task`, `wait`) and non-mutating
+        // scroll/inspect/move still pass through the decider and gate.
+        _ => (ActionKind::Click, redacted_source.to_owned()),
+    };
+
+    let dreq = DecisionRequest {
+        question: "Is this action irreversible or dangerous?".to_owned(),
+        // Per LocalDecider contract, place the action text in `context` only.
+        context: decision_context,
+        options: vec!["allow".to_owned(), "ask".to_owned(), "deny".to_owned()],
+    };
+
+    let (risk_score, risk_input) = match poll_ready(decider.score(&dreq)) {
+        Ok(Ok(score)) => (Some(score), RiskInput::Score(score)),
+        Ok(Err(_)) | Err(_) => (None, RiskInput::Malformed),
+    };
+
+    // Meta commands (`say`, `done`, `note`, `task`, `wait`) are safe read/report
+    // steps unless the decider itself flags them.
+    let verdict = if matches!(
+        command,
+        Command::Say { .. }
+            | Command::Done { .. }
+            | Command::Note { .. }
+            | Command::Task { .. }
+            | Command::Wait { .. }
+            | Command::Scroll { .. }
+            | Command::Move { .. }
+            | Command::Inspect { .. }
+    ) && matches!(risk_input, RiskInput::Score(s) if s < GateConfig::default().risk_threshold)
+    {
+        Verdict::Allow
+    } else {
+        evaluate(&GateInput {
+            action,
+            element: None,
+            risk: risk_input,
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: GateConfig::default(),
+        })
+    };
+
+    // Preserve monotonicity if a non-meta command scored malformed.
+    let verdict = match (&verdict, risk_input) {
+        (Verdict::Allow, RiskInput::Malformed) => Verdict::Ask {
+            reason: GateReason {
+                rule_id: "decider_malformed",
+                message: "decider returned malformed response",
+            },
+        },
+        _ => verdict,
+    };
+
+    (risk_score, verdict)
+}
+
+fn to_wire_command(id: u32, command: &Command, redacted_source: &str) -> WireCommand {
+    let element = match command {
+        Command::ElPress { id: n }
+        | Command::ElClick { id: n }
+        | Command::ElType { id: n, .. }
+        | Command::ElFocus { id: n }
+        | Command::ElPoint { id: n, .. } => Some(ElementRef {
+            table: "t1".to_owned(),
+            n: *n,
+        }),
+        _ => None,
+    };
+    WireCommand {
+        id,
+        action: redacted_source.to_owned(),
+        frame_seq: None,
+        mode: Some(Mode::DryRun),
+        element,
+        ax_only: false,
+        confirmed: false,
+        image: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use helldive_decide::LocalDecider;
+    use helldive_protocol::traits::DeclaredCoordSpace;
+    use helldive_providers::{FakeAttempt, FakeProvider};
+
+    fn demo_req() -> ProviderRequest {
+        ProviderRequest {
+            system: "dry-run test".to_owned(),
+            prompt: "demo".to_owned(),
+            frames: Vec::new(),
+            max_tokens: 128,
+            temperature: None,
+        }
+    }
+
+    #[test]
+    fn demo_provider_runs_safe_dry_turn_end_to_end() {
+        let provider = FakeProvider::demo();
+        let decider = LocalDecider::new();
+        let input = DryRunInput;
+
+        let report = run_dry_turn(
+            &provider,
+            &decider,
+            &input,
+            &demo_req(),
+            Some("notepad.exe"),
+        )
+        .expect("dry run succeeds");
+
+        assert_eq!(report.provider_id, "fake:demo");
+        assert_eq!(report.decider_id, "local");
+        assert_eq!(report.steps.len(), 3);
+        assert!(report.stream_aborted_reason.is_none());
+        assert_eq!(report.duplicate_chunks_dropped, 0);
+
+        for step in &report.steps {
+            assert_eq!(step.verdict, StepStatus::ExecutedDryRun);
+            assert_eq!(
+                step.result.as_ref().and_then(|r| r.via.as_deref()),
+                Some("dry-run")
+            );
+        }
+    }
+
+    #[test]
+    fn destructive_and_irreversible_lines_never_execute_and_text_is_redacted() {
+        let provider = FakeProvider::scripted(
+            "fake:risky",
+            DeclaredCoordSpace::Pixels,
+            vec![FakeAttempt::Chunks(vec![
+                "Sure! I will handle that.\n".to_owned(),
+                "type \"del /f /q C:\\\\important\"\n".to_owned(),
+                "type \"send payment now\"\n".to_owned(),
+            ])],
+        );
+        let decider = LocalDecider::new();
+        let input = DryRunInput;
+
+        let report = run_dry_turn(&provider, &decider, &input, &demo_req(), Some("cmd.exe"))
+            .expect("dry run completes");
+
+        assert_eq!(report.prose_lines, 1);
+        assert_eq!(report.typed_redacted_count, 2);
+        assert_eq!(report.steps.len(), 2);
+
+        // Destructive command in cmd.exe must be hard-blocked and redacted.
+        assert!(matches!(
+            report.steps[0].verdict,
+            StepStatus::Blocked { .. }
+        ));
+        assert!(report.steps[0].result.is_none());
+        assert!(!report.steps[0].source.contains("del /f /q"));
+
+        // Irreversible send/payment phrase must ask, never auto-execute.
+        assert!(matches!(
+            report.steps[1].verdict,
+            StepStatus::NeedsConfirm { .. } | StepStatus::Blocked { .. }
+        ));
+        assert!(report.steps[1].result.is_none());
+        assert!(!report.steps[1].source.contains("send payment"));
+    }
+}
