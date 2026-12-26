@@ -82,6 +82,16 @@ impl SqliteTaskStore {
                 .map_err(|e| StorageError::new(format!("failed to set synchronous=NORMAL: {e}")))?;
         }
 
+        // Refuse to open or silently downgrade a database created by a newer schema.
+        let existing_version: i64 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|e| StorageError::new(format!("failed to read user_version: {e}")))?;
+        if !(0..=SCHEMA_VERSION).contains(&existing_version) {
+            return Err(StorageError::new(format!(
+                "unsupported sqlite schema version {existing_version} (expected <= {SCHEMA_VERSION})"
+            )));
+        }
+
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS tasks (
                  id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,8 +107,10 @@ impl SqliteTaskStore {
         )
         .map_err(|e| StorageError::new(format!("failed to initialize schema: {e}")))?;
 
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)
-            .map_err(|e| StorageError::new(format!("failed to set user_version: {e}")))?;
+        if existing_version < SCHEMA_VERSION {
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(|e| StorageError::new(format!("failed to set user_version: {e}")))?;
+        }
 
         Ok(Self {
             conn: Mutex::new(conn),
@@ -284,6 +296,10 @@ impl TaskStore for SqliteTaskStore {
             .map_err(|e| StorageError::new(format!("failed to update task status: {e}")))?;
         if changed == 0 {
             return Err(StorageError::new(format!("task {id} not found")));
+        }
+        if matches!(status, TaskStatus::Done | TaskStatus::Stopped) && self.max_tasks > 0 {
+            let keep = to_i64(self.max_tasks as u64, "max_tasks")?;
+            let _ = Self::prune_conn(&conn, keep)?;
         }
         Ok(())
     }
@@ -519,17 +535,72 @@ mod tests {
         assert!(!saved.notes[0].contains(password));
         drop(store);
 
-        let raw_bytes = fs::read(&path).unwrap();
-        let raw_lossy = String::from_utf8_lossy(&raw_bytes);
-        assert!(
-            !raw_lossy.contains(api_key),
-            "API key leaked in tasks.sqlite"
-        );
-        assert!(
-            !raw_lossy.contains(password),
-            "password leaked in tasks.sqlite"
-        );
+        for file_path in [path.clone(), path.with_file_name("tasks.sqlite-wal")] {
+            if !file_path.exists() {
+                continue;
+            }
+            let raw_bytes = fs::read(&file_path).unwrap();
+            let raw_lossy = String::from_utf8_lossy(&raw_bytes);
+            assert!(
+                !raw_lossy.contains(api_key),
+                "API key leaked in {}",
+                file_path.display()
+            );
+            assert!(
+                !raw_lossy.contains(password),
+                "password leaked in {}",
+                file_path.display()
+            );
+        }
 
+        cleanup_db(&path);
+    }
+
+    #[test]
+    fn set_status_prunes_finished_and_rejects_future_schema_version() {
+        let mut store =
+            SqliteTaskStore::open_in_memory(SharedRedactor::new(PrivacyRedactor::new()))
+                .unwrap()
+                .with_max_tasks(2);
+
+        let id1 = store
+            .insert(sample_record(TaskStatus::Active, "one"))
+            .unwrap();
+        let id2 = store
+            .insert(sample_record(TaskStatus::Active, "two"))
+            .unwrap();
+        let id3 = store
+            .insert(sample_record(TaskStatus::Active, "three"))
+            .unwrap();
+        assert_eq!(store.count().unwrap(), 3);
+
+        store.set_status(id1, TaskStatus::Done, 10).unwrap();
+        store.set_status(id2, TaskStatus::Stopped, 20).unwrap();
+        store.set_status(id3, TaskStatus::Done, 30).unwrap();
+
+        assert_eq!(store.count().unwrap(), 2);
+        assert!(store.get(id1).unwrap().is_none());
+        assert!(store.get(id2).unwrap().is_some());
+        assert!(store.get(id3).unwrap().is_some());
+
+        let path = temp_db_path("future-version");
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        {
+            let _ = SqliteTaskStore::open(&path, redactor.clone()).unwrap();
+        }
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+        assert!(SqliteTaskStore::open(&path, redactor).is_err());
+        {
+            let conn = Connection::open(&path).unwrap();
+            let ver: i64 = conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .unwrap();
+            assert_eq!(ver, SCHEMA_VERSION + 1);
+        }
         cleanup_db(&path);
     }
 
