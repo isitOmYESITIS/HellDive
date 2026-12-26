@@ -17,10 +17,12 @@ use windows_sys::Win32::Security::Credentials::{
 };
 
 use crate::credman::{
-    ApiKey, CRED_MAX_KEY_BYTES, CRED_USERNAME, CredError, CredentialStore, format_target_name,
-    register_key, validate_key,
+    ApiKey, CRED_MAX_KEY_BYTES, CRED_USERNAME, CredError, CredentialStore, finalize_read_key,
+    format_target_name, register_key, validate_key,
 };
 use crate::redact::SharedRedactor;
+
+const _: () = assert!(CRED_MAX_KEY_BYTES == CRED_MAX_CREDENTIAL_BLOB_SIZE as usize);
 
 /// Live Win32 implementation of [`CredentialStore`] backed by generic
 /// credentials persisted locally (`CRED_PERSIST_LOCAL_MACHINE`).
@@ -180,10 +182,7 @@ impl CredentialStore for Win32CredentialStore {
             }
         };
 
-        register_key(&raw, redactor);
-        let api_key = ApiKey::new(raw);
-        let _ = validate_key(api_key.expose_secret())?;
-        Ok(Some(api_key))
+        Ok(Some(finalize_read_key(raw, redactor)?))
     }
 
     fn delete(&self, provider: &str) -> Result<bool, CredError> {
@@ -222,6 +221,12 @@ impl CredentialStore for Win32CredentialStore {
             return Err(CredError::BackendError {
                 code: Some(code),
                 context: "CredReadW failed",
+            });
+        }
+        if raw_ptr.is_null() {
+            return Err(CredError::BackendError {
+                code: None,
+                context: "CredReadW returned null pointer on success",
             });
         }
         let _owned = OwnedCred(raw_ptr);

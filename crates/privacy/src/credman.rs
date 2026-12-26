@@ -203,6 +203,27 @@ pub(crate) fn register_key(key: &str, redactor: &SharedRedactor) {
     }
 }
 
+/// Registers, validates, and trims a secret buffer read from storage, wiping
+/// the original allocation if validation fails or whitespace is trimmed.
+pub(crate) fn finalize_read_key(
+    mut raw: String,
+    redactor: &SharedRedactor,
+) -> Result<ApiKey, CredError> {
+    register_key(&raw, redactor);
+    let trimmed_owned = match validate_key(&raw) {
+        Ok(trimmed) if trimmed.len() == raw.len() => return Ok(ApiKey::new(raw)),
+        Ok(trimmed) => trimmed.to_owned(),
+        Err(err) => {
+            let mut old_bytes = std::mem::take(&mut raw).into_bytes();
+            wipe_secret_bytes(&mut old_bytes);
+            return Err(err);
+        }
+    };
+    let mut old_bytes = std::mem::take(&mut raw).into_bytes();
+    wipe_secret_bytes(&mut old_bytes);
+    Ok(ApiKey::new(trimmed_owned))
+}
+
 /// Wipes sensitive bytes in place before dropping the buffer.
 pub(crate) fn wipe_secret_bytes(bytes: &mut [u8]) {
     #[cfg(windows)]
@@ -348,11 +369,15 @@ impl CredentialStore for FakeCredentialStore {
         let Some(bytes) = guard.get(&target) else {
             return Ok(None);
         };
-        let raw = String::from_utf8(bytes.clone()).map_err(|_| CredError::InvalidUtf8)?;
-        register_key(&raw, redactor);
-        let api_key = ApiKey::new(raw);
-        let _ = validate_key(api_key.expose_secret())?;
-        Ok(Some(api_key))
+        let raw = match String::from_utf8(bytes.clone()) {
+            Ok(s) => s,
+            Err(err) => {
+                let mut bad_bytes = err.into_bytes();
+                wipe_secret_bytes(&mut bad_bytes);
+                return Err(CredError::InvalidUtf8);
+            }
+        };
+        Ok(Some(finalize_read_key(raw, redactor)?))
     }
 
     fn delete(&self, provider: &str) -> Result<bool, CredError> {
@@ -523,6 +548,38 @@ mod tests {
         };
         assert_eq!(present.source_label, "Windows Credential Manager");
         assert_eq!(absent.source_label, "not configured");
+    }
+
+    #[test]
+    fn read_trims_stored_whitespace_and_rejects_bad_utf8() {
+        let store = FakeCredentialStore::new();
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        let target = format_target_name("openai").expect("target");
+        {
+            let mut guard = store.entries.lock().expect("lock");
+            guard.insert(target.clone(), b"  fake-padded-key-77  ".to_vec());
+        }
+        let loaded = store
+            .read("openai", &redactor)
+            .expect("read")
+            .expect("present");
+        assert_eq!(loaded.expose_secret(), "fake-padded-key-77");
+        assert!(
+            !redactor
+                .scrub_for_storage("err fake-padded-key-77")
+                .contains("fake-padded-key-77")
+        );
+
+        {
+            let mut guard = store.entries.lock().expect("lock");
+            guard.insert(target, vec![0xff, 0xfe]);
+        }
+        assert_eq!(
+            store
+                .read("openai", &redactor)
+                .expect_err("bad utf8 must fail"),
+            CredError::InvalidUtf8
+        );
     }
 
     /// Opt-in live Windows Credential Manager test.
