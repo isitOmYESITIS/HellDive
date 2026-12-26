@@ -1,12 +1,9 @@
-//! Local storage, notes, memory, safe routines, clocks, telemetry, and model
-//! catalog caching for HellDive.
+//! Local storage, SQLite task history, notes, memory, safe routines, clocks,
+//! telemetry, and model catalog caching for HellDive.
 //!
 //! All data lives locally under `%LOCALAPPDATA%\HellDive\` — zero remote
 //! telemetry, zero stored API keys, and UTF-8 BOM-safe file reads (for files
 //! written by Windows PowerShell 5.1).
-//!
-//! The `rusqlite`-backed SQLite `TaskStore` implementation will be added in a
-//! follow-up PR so this initial crate stays free of new native dependencies.
 
 #![forbid(unsafe_code)]
 
@@ -19,8 +16,11 @@ pub mod clock;
 pub mod memory;
 pub mod notes;
 pub mod routines;
+pub mod sqlite;
 pub mod task;
 pub mod telemetry;
+
+pub use sqlite::{DEFAULT_MAX_TASKS, SCHEMA_VERSION, SqliteTaskStore};
 
 /// Strips a single leading UTF-8 BOM (`\u{feff}`), if present.
 #[must_use]
