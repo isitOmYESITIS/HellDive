@@ -2,7 +2,7 @@
 //! checks, and isolated Win32 process inspection for HellDive.
 //!
 //! Redaction and occlusion are pure and zero-I/O. Win32 `unsafe` code is
-//! strictly isolated in `win_process`.
+//! strictly isolated in `win_process` and `win_credman`.
 //!
 //! # Known Misses
 //! - `Authorization: Basic ...` credentials.
@@ -22,8 +22,10 @@
 //! - Unregistered secrets outside `Bearer`, known key prefixes, and
 //!   `key=value` syntax.
 //! - Incorrect Z-order or opacity metadata supplied by the capture layer.
-//! - Phase 2–3 items not yet implemented: Credential Manager (`credman`),
-//!   egress allowlists, `keep_local`, `--only-named-hosted`, `consent.json`.
+//! - **Windows Credential Manager user-scope limit:** any program running as
+//!   the same Windows user can read generic credentials stored by `credman`.
+//! - Phase 3 items not yet implemented: egress allowlists, `keep_local`,
+//!   `--only-named-hosted`, `consent.json`.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![deny(unsafe_code)]
@@ -35,7 +37,19 @@ pub mod redact;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
+pub mod win_credman;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
 pub mod win_process;
+
+pub use credman::{
+    ApiKey, CRED_MAX_KEY_BYTES, CRED_SOURCE_LABEL, CRED_TARGET_PREFIX, CRED_USERNAME, CredError,
+    CredentialStore, FakeCredentialStore, KeyStatus, MAX_PROVIDER_ID_CHARS, NO_KEY_SOURCE_LABEL,
+    delete_key, format_target_name, has_key, key_status, normalize_provider_id, read_key, save_key,
+};
+#[cfg(windows)]
+pub use win_credman::Win32CredentialStore;
 
 pub use occlusion::{
     CREDENTIAL_MANAGER_TITLE, DEFAULT_PASSWORD_MANAGERS, MAX_MASK_RECTS, MaskResult,
