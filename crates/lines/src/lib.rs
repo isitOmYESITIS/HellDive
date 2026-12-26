@@ -9,6 +9,7 @@
 #![forbid(unsafe_code)]
 
 mod coords;
+mod iana_tlds;
 mod instant;
 mod keys;
 mod open;
@@ -24,7 +25,9 @@ pub use instant::{
     ScrollDirection, is_known_browser, parse_instant, parse_instant_scroll,
 };
 pub use keys::{KeyError, MappedKey, parse_key_chord, parse_single_key};
-pub use open::{MAX_OPEN_CHARS, OpenError, OpenTarget, validate_open_target};
+pub use open::{
+    EXCLUDED_FILE_EXT_TLDS, MAX_OPEN_CHARS, OpenError, OpenTarget, validate_open_target,
+};
 pub use parser::{
     Command, DRIVE_MAX_TYPE_CHARS, LineOutcome, LineParser, MAX_CHORD_KEYS, MAX_CLICK_COUNT,
     MAX_ELEMENT_ID, MAX_LABEL_CHARS, MAX_LINE_BUFFER_BYTES, MAX_POINT_CHARS, MAX_TYPE_CHARS,
