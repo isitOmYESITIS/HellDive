@@ -176,6 +176,22 @@ pub fn run_dry_turn(
     })??;
     let inf_dur = stream_start.elapsed();
 
+    // Fail closed if the stream hit a gap or mixed retry attempt: do not flush
+    // partial lines or dispatch buffered commands from a corrupted turn.
+    if stream_aborted_reason.is_some() {
+        let typed_redacted_count = parser.into_sink().count;
+        return Ok(DryRunReport {
+            provider_id: provider.id().to_owned(),
+            decider_id: decider.id().to_owned(),
+            steps: Vec::new(),
+            prose_lines,
+            typed_redacted_count,
+            duplicate_chunks_dropped,
+            stream_aborted_reason,
+            timing,
+        });
+    }
+
     if let Some(tail) = parser.finish() {
         match tail {
             Ok(LineOutcome::Command(cmd)) => parsed_items.push(Ok(cmd)),
@@ -297,7 +313,9 @@ fn evaluate_command(
             (
                 ActionKind::KeyChord {
                     keys: names,
-                    ax_focus_is_text_input: false,
+                    // Without a live UIA focus probe in dry-run, fail closed so
+                    // Enter in browser/chat apps asks rather than sending.
+                    ax_focus_is_text_input: true,
                     frontmost_exe: frontmost_exe.map(str::to_owned),
                 },
                 format!("press {joined}"),
@@ -327,7 +345,8 @@ fn evaluate_command(
     };
 
     // Meta commands (`say`, `done`, `note`, `task`, `wait`) are safe read/report
-    // steps unless the decider itself flags them.
+    // steps only when the decider returns a valid finite score below threshold.
+    let threshold = GateConfig::default().risk_threshold;
     let verdict = if matches!(
         command,
         Command::Say { .. }
@@ -338,8 +357,10 @@ fn evaluate_command(
             | Command::Scroll { .. }
             | Command::Move { .. }
             | Command::Inspect { .. }
-    ) && matches!(risk_input, RiskInput::Score(s) if s < GateConfig::default().risk_threshold)
-    {
+    ) && matches!(
+        risk_input,
+        RiskInput::Score(s) if s.is_finite() && (0.0..threshold).contains(&s)
+    ) {
         Verdict::Allow
     } else {
         evaluate(&GateInput {
@@ -353,12 +374,19 @@ fn evaluate_command(
         })
     };
 
-    // Preserve monotonicity if a non-meta command scored malformed.
-    let verdict = match (&verdict, risk_input) {
-        (Verdict::Allow, RiskInput::Malformed) => Verdict::Ask {
+    // Preserve monotonicity if the decider errored or returned an invalid score.
+    let invalid_score = matches!(
+        risk_input,
+        RiskInput::Malformed | RiskInput::TimedOut | RiskInput::Missing
+    ) || matches!(
+        risk_input,
+        RiskInput::Score(s) if !s.is_finite() || !(0.0..=1.0).contains(&s)
+    );
+    let verdict = match (&verdict, invalid_score) {
+        (Verdict::Allow, true) => Verdict::Ask {
             reason: GateReason {
-                rule_id: "decider_malformed",
-                message: "decider returned malformed response",
+                rule_id: "decider_invalid_score",
+                message: "decider returned malformed or out-of-range score",
             },
         },
         _ => verdict,
@@ -474,5 +502,84 @@ mod tests {
         ));
         assert!(report.steps[1].result.is_none());
         assert!(!report.steps[1].source.contains("send payment"));
+    }
+
+    #[test]
+    fn negative_decider_score_and_stream_gap_fail_closed() {
+        use helldive_decide::FakeDecider;
+        use helldive_protocol::traits::StreamDelta;
+
+        // Invalid negative score must not bypass gate for meta commands.
+        let bad_decider = FakeDecider::fixed("fake:neg", false, 0, -0.5);
+        let provider = FakeProvider::demo();
+        let report = run_dry_turn(
+            &provider,
+            &bad_decider,
+            &DryRunInput,
+            &demo_req(),
+            Some("notepad.exe"),
+        )
+        .expect("dry run completes");
+        assert!(
+            report
+                .steps
+                .iter()
+                .all(|s| !matches!(s.verdict, StepStatus::ExecutedDryRun)),
+            "negative score must never allow execution"
+        );
+
+        // Stream gap must abort turn without executing buffered or partial commands.
+        struct GappedProvider;
+        impl Provider for GappedProvider {
+            fn id(&self) -> &str {
+                "fake:gap"
+            }
+            fn stream<'a>(
+                &'a self,
+                _req: &'a ProviderRequest,
+                on_delta: &'a mut (dyn FnMut(StreamDelta) -> ControlFlow<()> + Send),
+            ) -> BoxFuture<'a, Result<ProviderTiming, ProviderError>> {
+                let _ = on_delta(StreamDelta {
+                    text: "say \"ok\"\n".to_owned(),
+                    offset: 0,
+                    attempt: 0,
+                });
+                let _ = on_delta(StreamDelta {
+                    text: "done \"skipped\"".to_owned(),
+                    offset: 50,
+                    attempt: 0,
+                });
+                Box::pin(async { Ok(ProviderTiming::default()) })
+            }
+        }
+        let gapped = run_dry_turn(
+            &GappedProvider,
+            &LocalDecider::new(),
+            &DryRunInput,
+            &demo_req(),
+            Some("notepad.exe"),
+        )
+        .expect("aborted report returned");
+        assert!(gapped.stream_aborted_reason.is_some());
+        assert!(gapped.steps.is_empty());
+
+        // `press enter` fails closed in browsers without UIA focus probe.
+        let enter_p = FakeProvider::scripted(
+            "fake:enter",
+            DeclaredCoordSpace::Pixels,
+            vec![FakeAttempt::Chunks(vec!["press enter\n".to_owned()])],
+        );
+        let chrome_report = run_dry_turn(
+            &enter_p,
+            &LocalDecider::new(),
+            &DryRunInput,
+            &demo_req(),
+            Some("chrome.exe"),
+        )
+        .expect("ok");
+        assert!(matches!(
+            chrome_report.steps[0].verdict,
+            StepStatus::NeedsConfirm { .. }
+        ));
     }
 }
