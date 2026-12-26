@@ -1228,6 +1228,11 @@ mod tests {
             assert!(evaluate_fast_path(&inp, &ctx).requires_confirmation());
         }
 
+        // Mismatched action vs fast-path snapshot executable must fail closed.
+        let mut mismatch_ctx = base_ctx.clone();
+        mismatch_ctx.fast_path.as_mut().expect("fp").frontmost_exe = Some("cmd.exe".to_owned());
+        assert!(evaluate_fast_path(&type_input, &mismatch_ctx).requires_confirmation());
+
         for bad_text in [
             "line1\nline2",
             "hello\u{200b}world",

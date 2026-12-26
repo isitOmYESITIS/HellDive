@@ -1638,6 +1638,12 @@ fn is_fast_path_eligible(input: &GateInput, ctx: &EvalContext) -> bool {
     // unknown, terminal, code.exe, explorer.exe, or missing).
     let exe_opt = match &input.action {
         ActionKind::TypeText { frontmost_exe, .. } => {
+            if let (Some(action_exe), Some(fp_exe)) =
+                (frontmost_exe.as_deref(), fp.frontmost_exe.as_deref())
+                && exe_basename_lower(action_exe) != exe_basename_lower(fp_exe)
+            {
+                return false;
+            }
             frontmost_exe.as_deref().or(fp.frontmost_exe.as_deref())
         }
         ActionKind::Click => fp.frontmost_exe.as_deref(),
