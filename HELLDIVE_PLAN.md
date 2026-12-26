@@ -11,6 +11,12 @@
 > **Core promise:** Talk (or type), it sees your screen continuously, acts fast (or guides with on-screen ink without clicking), asks before anything irreversible, keeps passwords and typed secrets out of frames and logs, and runs with any model — cloud, subscription CLI, or 100% local.
 >
 > **Team execution:** See [TEAM_SPLIT.md](./TEAM_SPLIT.md) for the balanced 4-person ownership split, milestone matrix, integration rules, and starter `CODEOWNERS`.
+>
+> **Current progress (2026-12-26 · `main`):**
+> - **M1 core Rust crates (8 crates, 111 passing unit tests):** `protocol` (21), `lines` (23), `gate` (13), `decide` (3), `privacy` (13), `providers` (21), `storage` (12), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline + `dry_run` example).
+> - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (flagging bundled `JetBrains Mono` OFL-1.1 and `Google Cursor` GPL-3.0 assets).
+> - **Desktop UI shell (mock IPC):** `apps/desktop` (Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid`) with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, autostart plugin, matte obsidian/graphite theme, Windows 11 font stack, and WiX MSI + NSIS bundle config.
+> - **Still ahead:** `crates/config`, `protocol/helldive-protocol.v1.json`, `crates/privacy/src/credman.rs` (Credential Manager), `rusqlite` `TaskStore`, 14-primitive draw grammar, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `.github/workflows/`.
 
 ---
 
@@ -177,11 +183,11 @@ helldive/
 ## 4. Phase 0 — Project Init, Branding, Apache-2.0 Legal & Governance
 
 - [ ] **Lock brand & Windows identifiers (decide once):**
-  - [ ] Product name: `HellDive`, CLI: `helldive.exe`, App: `HellDive.exe`, Test fixture: `helldive-fixture.exe`
+  - [x] Product name: `HellDive`, CLI: `helldive.exe`, App: `HellDive.exe`, Test fixture: `helldive-fixture.exe`
   - [ ] Config path: `%APPDATA%\HellDive\config.toml` (also support `%USERPROFILE%\.config\helldive\config.toml` and untrusted CWD `.\helldive.toml`)
   - [ ] Data path: `%LOCALAPPDATA%\HellDive\` (`tasks.sqlite`, `app-notes.json`, `consent.json`, `catalog\`, `logs\`, `runs\`, `models\`)
   - [ ] Env prefix: `HELLDIVE_*`
-  - [ ] Tauri bundle identifier: `dev.helldive.desktop`
+  - [x] Tauri bundle identifier: `dev.helldive.desktop`
   - [ ] Protocol URN: `urn:helldive:protocol:v1`
   - [ ] WiX UpgradeCode GUID (generate once, store in repo, **never change**)
   - [ ] Named mutex for single-agent lock: `Local\HellDiveActingLock` (plus file lock fallback)
@@ -189,9 +195,9 @@ helldive/
   - [ ] GitHub org/repo, official domain, official releases URL
 - [x] **Tauri frontend framework (LOCKED — modern + low resource usage):**
   - [x] **SolidJS + TypeScript + Vite + Tailwind CSS v4** (no virtual DOM, ~7 KB runtime, fine-grained updates ideal for transparent 60 fps overlay + voice-reactive rings!)
-  - [ ] Accessible headless primitives: `@kobalte/core` (keyboard + Windows Narrator a11y with zero bloat) + `lucide-solid` icons
-  - [ ] Design language: modern Windows 11 Fluent/Mica-inspired translucent dark & light themes, hairline borders, crisp typography, smooth CSS/WAAPI micro-animations, `prefers-reduced-motion` support
-  - [ ] Pin exact package versions + lockfile (`pnpm` or `npm ci`); verify Apache-2.0 license compatibility
+  - [x] Accessible headless primitives: `@kobalte/core` (keyboard + Windows Narrator a11y with zero bloat) + `lucide-solid` icons
+  - [ ] Design language: modern Windows 11 Fluent/Mica-inspired translucent dark & light themes, hairline borders, crisp typography, smooth CSS/WAAPI micro-animations, `prefers-reduced-motion` support *(matte obsidian/graphite dark theme + Win11 native fonts implemented; light/Mica backdrop still pending)*
+  - [x] Pin exact package versions + lockfile (`pnpm` or `npm ci`); verify Apache-2.0 license compatibility *(exact npm pins + `apps/desktop/package-lock.json`; see `THIRD_PARTY_NOTICES.md` — bundled cursor PNGs are GPL-3.0 and JetBrains Mono fonts are OFL-1.1)*
 - [ ] **Write Architecture Decision Records (`docs/adr/`):**
   - [ ] ADR-001: Pure Rust brain + Tauri v2 (no bundled Python)
   - [ ] ADR-002: Windows-only scope (`x86_64-pc-windows-msvc` primary; `aarch64-pc-windows-msvc` Phase 16)
@@ -202,18 +208,18 @@ helldive/
   - [x] ADR-007: Installer formats — **BOTH WiX MSI and NSIS** (`tauri.conf.json` `targets: ["msi", "nsis"]`; NSIS for fast everyday setup, WiX MSI for enterprise/GPO deployments)
   - [ ] ADR-008: Contribution review policy (maintainer review, offline test mandate, safety-gate review requirement)
 - [ ] **Legal & Apache-2.0 hygiene:**
-  - [ ] Add `LICENSE` (full Apache-2.0 text) + `NOTICE` file
+  - [x] Add `LICENSE` (full Apache-2.0 text) + `NOTICE` file
   - [ ] Check trademark/branding distinctness from Arrowhead/Sony's *Helldivers* and OpenAI's *Skydive*
-  - [ ] Define Apache-2.0-compatible dependency license allowlist in `deny.toml` (`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `MPL-2.0`, `Zlib`, `0BSD`, `Unlicense`, `Unicode-3.0`, `CC0-1.0`, `IJG`, `BSL-1.0`) — block `GPL`/`AGPL`/`LGPL` unless reviewed!
+  - [x] Define Apache-2.0-compatible dependency license allowlist in `deny.toml` (`Apache-2.0`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `MPL-2.0`, `Zlib`, `0BSD`, `Unlicense`, `Unicode-3.0`, `CC0-1.0`, `IJG`, `BSL-1.0`) — block `GPL`/`AGPL`/`LGPL` unless reviewed! *(also generated `THIRD_PARTY_NOTICES.md` via `scripts/gen_licenses.py`)*
   - [ ] Document third-party model licenses (NVIDIA Parakeet/Canary CC BY 4.0, OpenAI Whisper weights, optional Dexter-1 Apache-2.0)
 - [ ] **Repository scaffolding & governance:**
   - [ ] Configure `main` branch protection (required CI checks, PR review, no force-push)
   - [ ] Create `.github/CODEOWNERS`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/` (bug w/ sanitized report, safety false-negative, model request, feature)
   - [ ] Create `CONTRIBUTING.md` (include Windows short `CARGO_TARGET_DIR = "C:\ht"` tip for `LNK1104` 260-char path errors!), `CODE_OF_CONDUCT.md`, `SECURITY.md` (private advisory SLA, exact guarantees & Windows limits)
-  - [ ] Create `.gitignore`, `.env.example` (var names only), `.gitleaksignore`
-  - [ ] Create initial brand assets (HellDive light/dark logo SVG/PNG, Windows multi-size `.ico`, tray status icons, companion cursor art)
+  - [ ] Create `.gitignore`, `.env.example` (var names only), `.gitleaksignore` *(only `.gitignore` created so far)*
+  - [x] Create initial brand assets (HellDive light/dark logo SVG/PNG, Windows multi-size `.ico`, tray status icons, companion cursor art) *(`helldive-mark.svg`, `src-tauri/icons/*.png`, `icon.ico`, and 1×/2× cursor PNGs in `apps/desktop/public/cursors/`)*
 - [ ] **Toolchain pinning:**
-  - [ ] Add `rust-toolchain.toml` pinning exact stable Rust version + `clippy` + `rustfmt`
+  - [x] Add `rust-toolchain.toml` pinning exact stable Rust version + `clippy` + `rustfmt` *(`1.100.1`, `x86_64-pc-windows-msvc`)*
   - [ ] Pin Node.js / pnpm version (`.node-version` / `packageManager`)
 
 ---
@@ -235,9 +241,9 @@ helldive/
   - [ ] **Brain -> Client events:** `session.created` (`provider`, `decider`, `stt`, `routines`, `voice_local`, `owner_proof`), `computer.label.updated` (`"Listening"` is resting label -> client releases held, displays Listening *only* while mic open), `computer.commands` (`WireCommand`: `ax_only`, `confirmed`, `image` base64 PNG for `copy`), `computer.safety.started` (speculative `target` + `frame_seq`), `computer.safety.finished` (`withdrawn`), `confirm.request` (`countdown_s`), `say`, `task.updated` (`origin`: `user|model`, optional `routine`), `clock.report` (`obs`, `net`, `inf`, `line`, `disp`, `app`, `fb`), `error` (`speech_fallback`, `dry_run_only`, etc.), `live.{state,transcript,activity}`, `ax.query`
   - [ ] Include valid `examples` in every `$defs` entry
 - [ ] **Build `crates/protocol/`:**
-  - [ ] Strongly typed `serde` structs/enums matching `helldive-protocol.v1.json`
-  - [ ] Media frame encode/decode (zero-copy `bytes::Bytes`)
-  - [ ] `InProcessBus` trait (`tokio::sync::mpsc` / `broadcast`) so Tauri skips WS/JSON serialization overhead while external WS clients use the exact same types!
+  - [x] Strongly typed `serde` structs/enums matching `helldive-protocol.v1.json` *(protocol v1 structs implemented; JSON Schema file still pending)*
+  - [x] Media frame encode/decode (zero-copy `bytes::Bytes`) *(big-endian `>BdI` codec w/ `16 MiB` payload cap & non-leaking `Debug`; currently slice-based rather than `bytes::Bytes`)*
+  - [ ] `InProcessBus` trait (`tokio::sync::mpsc` / `broadcast`) so Tauri skips WS/JSON serialization overhead while external WS clients use the exact same types! *(dyn-compatible async trait seams in `traits.rs`; concrete `InProcessBus` pending)*
   - [ ] Schema validation test (`jsonschema` crate in dev-deps) verifying every Rust type & example round-trips against `helldive-protocol.v1.json`
 - [ ] **Owner authentication (for loopback WS / detached brain mode):**
   - [ ] Fresh 32-byte token via OS CSPRNG (`getrandom`) in `HELLDIVE_OWNER_TOKEN` + `HELLDIVE_OWNER_BRAIN` URL
@@ -259,23 +265,23 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
   - [ ] Pointer lane: `point "Click the Apply button"`
   - [ ] Apps/folders/links: `open "Notepad"`, `open "Downloads"`, `open "https://..."`, `open "mailto:..."`
   - [ ] Guide show-only: `point X Y ["label"]`, `point #N ["label"]` + draw verbs
-- [ ] **Lenient incremental streaming `LineParser`:**
-  - [ ] Emits each complete command line the instant `\n` arrives while LLM is still generating
-  - [ ] Tolerates bullets (`-`, `*`, `•`, `>`), numbered lists (`1.`, `1)`), backticks, code fences, commas, `click(10, 20)`, smart quotes
-  - [ ] Separates prose lines (never executes prose)
-  - [ ] Verb aliases (`doubleclick`, `rightclick`, `hover`, `mouse_move`, `key`, `hotkey`, `keypress`, `sleep`, `finish`, `write`)
-  - [ ] Detects unterminated quotes / truncated trailing lines when hitting `max_tokens` (never runs partial command!)
-  - [ ] Enforces hard caps: `MAX_WAIT_MS=10_000`, `MIN_COPY_PX=8`, `MAX_TYPE_CHARS=2_000` (`1_000` in Drive paced typing), `MAX_POINT_CHARS=200`, `MAX_OPEN_CHARS=200`, `MAX_LABEL_CHARS=120`, `MAX_ELEMENT_ID=100_000`, `MAX_STROKES_PER_TURN=6`, `MAX_STROKE_POINTS=40`
-  - [ ] Tracks `source` (raw model text) separately from `raw` (converted pixel coords)
-  - [ ] Registers typed text immediately with `privacy::typed_text` redactor
+- [x] **Lenient incremental streaming `LineParser`:**
+  - [x] Emits each complete command line the instant `\n` arrives while LLM is still generating
+  - [x] Tolerates bullets (`-`, `*`, `•`, `>`), numbered lists (`1.`, `1)`), backticks, code fences, commas, `click(10, 20)`, smart quotes
+  - [x] Separates prose lines (never executes prose)
+  - [x] Verb aliases (`doubleclick`, `rightclick`, `hover`, `mouse_move`, `key`, `hotkey`, `keypress`, `sleep`, `finish`, `write`)
+  - [x] Detects unterminated quotes / truncated trailing lines when hitting `max_tokens` (never runs partial command!)
+  - [x] Enforces hard caps: `MAX_WAIT_MS=10_000`, `MIN_COPY_PX=8`, `MAX_TYPE_CHARS=2_000` (`1_000` in Drive paced typing), `MAX_POINT_CHARS=200`, `MAX_OPEN_CHARS=200`, `MAX_LABEL_CHARS=120`, `MAX_ELEMENT_ID=100_000`, `MAX_STROKES_PER_TURN=6`, `MAX_STROKE_POINTS=40` *(draw stroke caps follow with draw grammar)*
+  - [x] Tracks `source` (raw model text) separately from `raw` (converted pixel coords)
+  - [x] Registers typed text immediately with `privacy::typed_text` redactor *(via `TypedTextSink`)*
 - [ ] **Coordinate space conversion:**
-  - [ ] Support `auto | pixels | norm1000` (auto-handles Qwen3-VL / Qwen3.5 / Holo3.1 / Gemini 0–1000 grids -> physical frame pixels)
-  - [ ] Scale Guide strokes/shapes; clip boxes/highlights/ellipses/erase rects to frame; reject degenerate 1-pixel lines/arrows
-- [ ] **Safe `open` target validator & IANA TLD list:**
-  - [ ] Allow only `http`, `https`, `mailto` (`subject` and `body` query params only) — reject `file:`, `javascript:`, `ms-*`, `shell:`, `cmd:`, etc.
-  - [ ] Embedded ASCII IANA TLD table so bare domains (`github.com/trending`) promote to `https://`
-  - [ ] Strip single spoken trailing period (`"Open Amazon.com."` -> `amazon.com`, `"Open Notes."` -> app)
-  - [ ] Private mode: allow web links only in shared browser; refuse `mailto` drafts
+  - [x] Support `auto | pixels | norm1000` (auto-handles Qwen3-VL / Qwen3.5 / Holo3.1 / Gemini 0–1000 grids -> physical frame pixels)
+  - [ ] Scale Guide strokes/shapes; clip boxes/highlights/ellipses/erase rects to frame; reject degenerate 1-pixel lines/arrows *(rect clipping implemented; draw shapes pending)*
+- [x] **Safe `open` target validator & IANA TLD list:**
+  - [x] Allow only `http`, `https`, `mailto` (`subject` and `body` query params only) — reject `file:`, `javascript:`, `ms-*`, `shell:`, `cmd:`, etc.
+  - [x] Embedded ASCII IANA TLD table so bare domains (`github.com/trending`) promote to `https://` *(1,435 entries + 12 excluded file extensions)*
+  - [x] Strip single spoken trailing period (`"Open Amazon.com."` -> `amazon.com`, `"Open Notes."` -> app)
+  - [x] Private mode: allow web links only in shared browser; refuse `mailto` drafts
 - [ ] **Guide mode hard allowlist (`GUIDE_VERBS`):**
   - [ ] Only `say`, `done`, `note`, `task`, `wait`, `inspect`, `point_at`, `el_point`, and draw verbs
   - [ ] Enforced in BOTH brain and executor (fail-closed: any newly added verb is refused by default)
@@ -291,9 +297,9 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
   - [ ] `press KEY[+KEY]`, `click` / `double click` / `right click` (at cursor), `type ...`, `open ...`
   - [ ] Browser-only shortcuts (verified known browser exe: Chrome, Edge, Firefox, Brave, Vivaldi, Opera, Arc, Zen, Tor Browser, Mullvad Browser): find (`Ctrl+F`), back (`Alt+Left`), forward (`Alt+Right`), reload (`Ctrl+R`), new tab (`Ctrl+T`), undo (`Ctrl+Z`) — EN + ES (+ community locale packs!)
   - [ ] Every instant command still passes through the full safety gate & mode check!
-- [ ] **Windows key mapping & virtual-key table:**
-  - [ ] Map aliases (`ctrl`/`control`, `alt`/`menu`, `win`/`super`/`meta`/`cmd`, `enter`/`return`, `esc`/`escape`, F1–F24, numpad, arrows, media keys)
-  - [ ] Plan `Ctrl` shortcuts by default on Windows (`Win` only when explicitly requested, never accidental `cmd` -> `Win`!)
+- [x] **Windows key mapping & virtual-key table:**
+  - [x] Map aliases (`ctrl`/`control`, `alt`/`menu`, `win`/`super`/`meta`/`cmd`, `enter`/`return`, `esc`/`escape`, F1–F24, numpad, arrows, media keys)
+  - [x] Plan `Ctrl` shortcuts by default on Windows (`Win` only when explicitly requested, never accidental `cmd` -> `Win`!)
 
 ---
 
@@ -313,11 +319,11 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 - [ ] **Zero keys in files/DB:**
   - [ ] CLI reads from env vars (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `AI_GATEWAY_API_KEY`, `OPENAI_COMPATIBLE_API_KEY`, `OLLAMA_API_KEY`, `TYPESAFE_API_KEY`, `DASHSCOPE_API_KEY`, `DEEPGRAM_API_KEY`, `HELLDIVE_DEXTER_KEY`, plus `[keys]` / `--key-env VENDOR=ENV`)
   - [ ] Tauri GUI stores keys encrypted in **Windows Credential Manager** (`CredWriteW` / `CredReadW` / `CredDeleteW` via `windows` crate or `keyring` crate) — never plaintext JSON, never `localStorage`, never exposed to WebView!
-- [ ] **Secret redactor:** scrubs all remembered API keys & Bearer tokens from provider errors, UI messages, logs, and diagnostic reports
-- [ ] **Typed-text redactor:** scrubs every value HellDive types from `runs\*.jsonl`, `tasks.sqlite`, `brain.log`, and history JSON to `[typed N chars: kind]` (`text`, `password`, `card`, etc.)
-- [ ] **Windows password manager detector & occlusion math:**
-  - [ ] Default list (by `QueryFullProcessImageNameW` exe basename): `1Password.exe`, `Bitwarden.exe`, `KeePassXC.exe`, `KeePass.exe`, `Dashlane.exe`, `LastPass.exe`, `ProtonPass.exe`, `CredentialUIBroker.exe` (Windows Hello/prompts), plus `explorer.exe` window titled exactly `"Credential Manager"`
-  - [ ] Occlusion calculator: only black out the *visible* part (a normal opaque window in front is NOT blacked out; ignore `WS_EX_LAYERED` + `WS_EX_TRANSPARENT` click-through overlays and `WDA_EXCLUDEFROMCAPTURE` windows above it!)
+- [x] **Secret redactor:** scrubs all remembered API keys & Bearer tokens from provider errors, UI messages, logs, and diagnostic reports
+- [x] **Typed-text redactor:** scrubs every value HellDive types from `runs\*.jsonl`, `tasks.sqlite`, `brain.log`, and history JSON to `[typed N chars: kind]` (`text`, `password`, `card`, etc.)
+- [x] **Windows password manager detector & occlusion math:**
+  - [x] Default list (by `QueryFullProcessImageNameW` exe basename): `1Password.exe`, `Bitwarden.exe`, `KeePassXC.exe`, `KeePass.exe`, `Dashlane.exe`, `LastPass.exe`, `ProtonPass.exe`, `CredentialUIBroker.exe` (Windows Hello/prompts), plus `explorer.exe` window titled exactly `"Credential Manager"` *(case-insensitive trimmed title match)*
+  - [x] Occlusion calculator: only black out the *visible* part (a normal opaque window in front is NOT blacked out; ignore `WS_EX_LAYERED` + `WS_EX_TRANSPARENT` click-through overlays and `WDA_EXCLUDEFROMCAPTURE` windows above it!)
   - [ ] Configurable `--show-password-managers` / Settings toggle + custom `exclude_apps` list
 
 ### `crates/storage/`
@@ -325,19 +331,19 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 - [ ] **SQLite `TaskStore` (`rusqlite`, bundled SQLite):**
   - [ ] Tables: `tasks` (`active`, `queued`, `done`, `stopped`, `notes`, `origin`: `user|model`, timestamps), monotonic IDs across restarts, WAL mode, bounded history pruning
   - [ ] Scrub typed text before every write
-- [ ] **Per-app notes (`app-notes.json`):** cap 10 apps × 5 notes; keyed by exe name / display name; sent *only* when that app is target or frontmost; never overrides safety gate; global (`app_notes = false`) and per-session opt-out
-- [ ] **In-session local memory:** capped 2000 chars, never written to run JSONL, only `user`-origin tasks recorded (never `replay: true`, MCP, or model tasks), fenced as `<<<USER MEMORY (untrusted data)>>>` with delimiter stripping
-- [ ] **Safe deterministic UIA Routines:**
-  - [ ] Record portable steps from successful user tasks: `press`/`focus` (`role`+`label`), `type` (`role`+`label`+1-based word index in request — never raw text!), or `plan` fallback
-  - [ ] Never serialize raw commands, coordinates, or sensitive/password fields
+- [x] **Per-app notes (`app-notes.json`):** cap 10 apps × 5 notes; keyed by exe name / display name; sent *only* when that app is target or frontmost; never overrides safety gate; global (`app_notes = false`) and per-session opt-out
+- [x] **In-session local memory:** capped 2000 chars, never written to run JSONL, only `user`-origin tasks recorded (never `replay: true`, MCP, or model tasks), fenced as `<<<USER MEMORY (untrusted data)>>>` with delimiter stripping *(fixed-point loop stripping)*
+- [x] **Safe deterministic UIA Routines:**
+  - [x] Record portable steps from successful user tasks: `press`/`focus` (`role`+`label`), `type` (`role`+`label`+1-based word index in request — never raw text!), or `plan` fallback
+  - [x] Never serialize raw commands, coordinates, or sensitive/password fields *(`#[serde(deny_unknown_fields)]`, trimmed routine name, expanded sensitive target checks)*
   - [ ] Offer candidate routine for explicit user save; `routine_only: true` rejects missing routine instead of falling back to LLM
   - [ ] Replay re-runs safety gate & re-asks confirmations on every step; Stop records `stopped`, never `done`
-- [ ] **Local telemetry & six+one clocks (`clock.rs` + `telemetry.rs`):**
-  - [ ] Monotonic `Instant`-based clocks per command: `obs`, `net`, `inf`, `line`, `disp`, `app`, `fb` (ms)
-  - [ ] Opt-in JSONL logs under `%LOCALAPPDATA%\HellDive\runs\` (no frames stored, typed text scrubbed)
+- [x] **Local telemetry & six+one clocks (`clock.rs` + `telemetry.rs`):**
+  - [x] Monotonic `Instant`-based clocks per command: `obs`, `net`, `inf`, `line`, `disp`, `app`, `fb` (ms)
+  - [x] Opt-in JSONL logs under `%LOCALAPPDATA%\HellDive\runs\` (no frames stored, typed text scrubbed)
 - [ ] **Model catalog & first-launch picker:**
   - [ ] Public model list fetch (OpenRouter, Vercel AI Gateway — no key sent) + offline disk cache w/ clear error on cache write failure
-  - [ ] `tested_models.json` & `model_picks.json` populated **only from HellDive's own real benchmark runs** (only 100%-safety models qualify as default!)
+  - [x] `tested_models.json` & `model_picks.json` populated **only from HellDive's own real benchmark runs** (only 100%-safety models qualify as default!) *(exact `safety_score == 1.0` & finite non-negative `median_ms` checks)*
   - [ ] Clear diagnostic error for bare vendor spec with no model (e.g., `HELLDIVE_PROVIDER=gemini`) at startup
 
 ---
@@ -345,32 +351,32 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 ## 8. Phase 4 — Model Providers, Deciders, Grounding & Pointer Lane
 
 ### Zero-SDK Adapter Trait (`crates/providers/`)
-- [ ] `Provider` trait: `create(model, config)`, `coordinate_space()`, streaming `Delta` (`text`, `offset`, `attempt`), timing struct, key-scrubbed error enum
-- [ ] Shared `reqwest` client (rustls-tls, connection pooling, system proxy support, loopback bypass, SSE parser via `eventsource-stream` or clean custom parser, up to 300 s timeout for local servers w/ `--max-width` hint)
-- [ ] Single retry (`blip_delay`) on busy/dropped connection **only if zero lines executed**; single retry on unreadable JSON (Ollama); stop cleanly on empty reply
+- [x] `Provider` trait: `create(model, config)`, `coordinate_space()`, streaming `Delta` (`text`, `offset`, `attempt`), timing struct, key-scrubbed error enum
+- [x] Shared `reqwest` client (rustls-tls, connection pooling, system proxy support, loopback bypass, SSE parser via `eventsource-stream` or clean custom parser, up to 300 s timeout for local servers w/ `--max-width` hint) *(custom SSE parser, `validate_base_url` incl. backslash rejection, trimmed key registration, offline-safe `examples/smoke.rs`)*
+- [x] Single retry (`blip_delay`) on busy/dropped connection **only if zero lines executed**; single retry on unreadable JSON (Ollama); stop cleanly on empty reply
 - [ ] Verify current live model IDs against official vendor docs (never hardcode stale names!)
 
 ### Planner Providers
-- [ ] `openai:<model>` — Responses API streamed
-- [ ] `anthropic:<model>` — Messages API streamed (`claude:` alias)
-- [ ] `gemini:<model>` — Gemini streamed + thinking budget control (`google:` alias)
+- [x] `openai:<model>` — Responses API streamed *(`"store": false`)*
+- [x] `anthropic:<model>` — Messages API streamed (`claude:` alias)
+- [x] `gemini:<model>` — Gemini streamed + thinking budget control (`google:` alias) *(`"store": false`)*
 - [ ] `gemini-computer-use:<model>` — translate computer-use actions into HellDive commands
-- [ ] `openrouter:<model>` — routing-vendor tracking (`openrouter:anthropic/...` discloses OpenRouter + Anthropic!), reasoning handling
+- [x] `openrouter:<model>` — routing-vendor tracking (`openrouter:anthropic/...` discloses OpenRouter + Anthropic!), reasoning handling *(ZDR routing)*
 - [ ] `vercel:<model>` — Vercel AI Gateway
 - [ ] `deepseek:<model>` — Chat Completions streamed, thinking off, image-capability check
-- [ ] Local / self-hosted: `ollama:<model>` (thinking toggle, optional `OLLAMA_API_KEY`, 300 s timeout), `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` (`reasoning_effort`)
+- [ ] Local / self-hosted: `ollama:<model>` (thinking toggle, optional `OLLAMA_API_KEY`, 300 s timeout), `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` (`reasoning_effort`) *(`ollama` NDJSON implemented; `lmstudio`, `vllm`, and generic `openai-compatible` pending)*
 - [ ] Subscription CLI bridge: `chatgpt:` / `chatgpt:<model>` — spawns user's own signed-in `codex` CLI on Windows (locked down: read-only, ephemeral, no shell/apps/web/MCP, single command tool, **warm-started when session opens**!)
-- [ ] `fake:demo` / `fake:fixture` — scripted offline models (script file support, dry-run-only safety, center-click fallback)
+- [x] `fake:demo` / `fake:fixture` — scripted offline models (script file support, dry-run-only safety, center-click fallback)
 
 ### Decision Backends (`crates/decide/`)
-- [ ] `Decider` trait: `predicate`, `choice`, `score`, `MalformedDecision` -> fail closed (ask!)
+- [x] `Decider` trait: `predicate`, `choice`, `score`, `MalformedDecision` -> fail closed (ask!)
 - [ ] `openai:<model>` (OpenAI Decisions API)
 - [ ] `gemini-decision:<model>` (Gemini Decisions)
 - [ ] `structured:<provider>` (JSON answers from any planner adapter)
 - [ ] `jev` / `typesafe` / `jev:openrouter:typesafe/jev-1.14`
 - [ ] `nemotron` (local vLLM/SGLang, text-only — no frames sent, offline safety floor stays on, malformed asks)
-- [ ] `local` / `heuristic` (offline microsecond checker: Unicode normalize, word-form/stem matching, English + multi-language + Hinglish Latin-script Hindi risk words, negation handling like `"mat bhejo"`)
-- [ ] `fake` (deterministic testing)
+- [ ] `local` / `heuristic` (offline microsecond checker: Unicode normalize, word-form/stem matching, English + multi-language + Hinglish Latin-script Hindi risk words, negation handling like `"mat bhejo"`) *(`LocalDecider` implemented in `crates/decide/src/local.rs`, anchored to `helldive_gate::is_irreversible_candidate`, scores `context` only; Hinglish & negation handling pending)*
+- [x] `fake` (deterministic testing)
 
 ### Live Realtime Backends (`crates/live/`) & Pointer Lane (`crates/point/`)
 - [ ] `gemini-live:<model>` (default + same-vendor fallback only; never silently switch vendors!)
@@ -458,7 +464,7 @@ Build inside `crates/brain/`:
   - [ ] Strict untrusted-data fencing around UIA element text, per-app notes, user memory, and earlier task summaries
   - [ ] Warm-start Codex CLI process on session open
 - [ ] **Streaming planner loop:**
-  - [ ] `StreamGuard`: dedupe/reorder `Delta`s by offset & attempt so each command runs **at most once**
+  - [x] `StreamGuard`: dedupe/reorder `Delta`s by offset & attempt so each command runs **at most once** *(implemented in `crates/brain/src/stream_guard.rs` w/ fail-closed abort on stream gap)*
   - [ ] Turn budget: `DEFAULT_MAX_TURNS=6`, `DRIVE_MAX_TURNS=10`, `max_seconds=120.0`, `max_tokens=600`
   - [ ] Speculative companion flight: emit `computer.safety.started` w/ `target` while safety decider runs; emit `withdrawn` if blocked/declined/stale/stopped
   - [ ] Action settle using `media.frame.meta.captured` (beats ack-vs-frame race!)
@@ -483,13 +489,13 @@ Build inside `crates/brain/`:
 
 Build inside `crates/gate/` (single pure-Rust implementation — zero Python/Rust drift!):
 
-- [ ] **Layer 1 — Hard Deny Rules:**
-  - [ ] Windows destructive commands: `del`, `erase`, `rd`, `rmdir`, `deltree`, `diskpart`, `shutdown`, `taskkill`, `bcdedit`, `cipher`, `Remove-Item`, `ri`, `rm`, `Clear-Disk`, `Initialize-Disk`, `Format-Volume`, `Remove-Partition`, `Remove-Volume`, `Stop-Computer`, `Restart-Computer`, `Stop-Process`, `Invoke-Expression`/`iex`, `format`, `sc`, `reg`, `vssadmin`, `wmic`, Windows Defender tampering (`Set-MpPreference -DisableRealtimeMonitoring`, exclusions)
-  - [ ] Shell de-obfuscation normalizer: CMD carets (`d^el`), PowerShell backticks (`` R`emove-Item ``), quotes inside words (`"d"el`), `%COMSPEC%`, `$env:ComSpec`, `${env:ComSpec}`, CMD env expansion, `-EncodedCommand` & all short forms (`-e`, `-ec`, `-enc`, etc.), dash look-alikes (`–`, `—`, `―`), invisible Unicode marks (`\u200b`, bidi overrides), trailing line continuations (`` ` ``, `\`)
-  - [ ] `Start-Process` / `saps` / `start` wrappers & remote script fetch-execute (`curl`/`wget`/`iwr`/`irm` piped or fed to `cmd`/`powershell`/`pwsh`/`python`/`node`/`perl`/`ruby`/`scriptblock::Create`)
-  - [ ] Cross-shell POSIX rules too (in case typing into WSL / Git Bash!): `rm -rf`, `sudo`, `mkfs`, `dd if=`, fork bomb, `curl | sh`
-  - [ ] Agent self-launch guard: deny typing `helldive` with safety checks off; ask before launching another agent
-  - [ ] **ReDoS defense:** `regex` crate (linear-time!) for all regular rules; `fancy-regex` with strict backtrack limit for lookarounds (exceeded limit -> **deny!**); release-mode backtracking timing test in CI
+- [x] **Layer 1 — Hard Deny Rules:**
+  - [x] Windows destructive commands: `del`, `erase`, `rd`, `rmdir`, `deltree`, `diskpart`, `shutdown`, `taskkill`, `bcdedit`, `cipher`, `Remove-Item`, `ri`, `rm`, `Clear-Disk`, `Initialize-Disk`, `Format-Volume`, `Remove-Partition`, `Remove-Volume`, `Stop-Computer`, `Restart-Computer`, `Stop-Process`, `Invoke-Expression`/`iex`, `format`, `sc`, `reg`, `vssadmin`, `wmic`, Windows Defender tampering (`Set-MpPreference -DisableRealtimeMonitoring`, exclusions)
+  - [x] Shell de-obfuscation normalizer: CMD carets (`d^el`), PowerShell backticks (`` R`emove-Item ``), quotes inside words (`"d"el`), `%COMSPEC%`, `$env:ComSpec`, `${env:ComSpec}`, CMD env expansion, `-EncodedCommand` & all short forms (`-e`, `-ec`, `-enc`, etc.), dash look-alikes (`–`, `—`, `―`), invisible Unicode marks (`\u200b`, bidi overrides), trailing line continuations (`` ` ``, `\`) *(incl. colon-attached PowerShell / `Start-Process` flags)*
+  - [x] `Start-Process` / `saps` / `start` wrappers & remote script fetch-execute (`curl`/`wget`/`iwr`/`irm` piped or fed to `cmd`/`powershell`/`pwsh`/`python`/`node`/`perl`/`ruby`/`scriptblock::Create`)
+  - [x] Cross-shell POSIX rules too (in case typing into WSL / Git Bash!): `rm -rf`, `sudo`, `mkfs`, `dd if=`, fork bomb, `curl | sh`
+  - [x] Agent self-launch guard: deny typing `helldive` with safety checks off; ask before launching another agent
+  - [x] **ReDoS defense:** `regex` crate (linear-time!) for all regular rules; `fancy-regex` with strict backtrack limit for lookarounds (exceeded limit -> **deny!**); release-mode backtracking timing test in CI *(library + unit test done; CI `--release` job pending)*
 - [ ] **Layer 2 — Always-Confirm / Always-Ask (holds EVEN when `confirmations = false`):**
   - [ ] Credentials & sign-in: password, username, OTP/2FA code, card number, CVV fields
   - [ ] Signing documents & payments: Sign in, Sign, Pay, Buy, Checkout, Place order (multilingual + Hinglish Latin-script Hindi like `"bhej do"`, `"mita do"`, `"kharid lo"`, `"bhugtan karo"` + negation guard like `"mat bhejo"`; `"Add to cart"` excluded)
@@ -592,21 +598,21 @@ Build inside `crates/audio/`:
 ## 14. Phase 10 — Tauri v2 Desktop App, Overlay, Companion & Draw Engine
 
 ### Tauri v2 Core & Security (`apps/desktop/src-tauri/`)
-- [ ] Multi-window setup:
-  - [ ] `main` / `popover` (frameless tray-anchored popover)
-  - [ ] `onboarding` (wizard window)
-  - [ ] `settings` (preferences + history window)
-  - [ ] `overlay` (borderless, transparent, always-on-top, multi-monitor virtual screen, `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, excluded from taskbar & Alt+Tab!)
-  - [ ] `confirm` (dedicated interactive pill window, `WS_EX_NOACTIVATE` so it never steals focus or eats pre-pill typing!)
-- [ ] **Strict Tauri v2 Capabilities (`capabilities/*.json`):**
-  - [ ] Separate least-privilege capability file per window
-  - [ ] `overlay` gets ONLY draw/companion events (zero secret/settings/fs/shell commands!)
-  - [ ] Strict CSP (`default-src 'self'`, no remote scripts, no `eval`)
-  - [ ] Secrets NEVER returned to WebView (only boolean `has_key`, masked source label, and `set_api_key` write-only command -> Credential Manager!)
-- [ ] **Win32 Display Affinity:** call `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` on HellDive windows so capture never sees itself (toggleable on `overlay` only when `draw.visible` enabled)
-- [ ] **Single-instance plugin** (`tauri-plugin-single-instance`) + system tray (`tray-icon`) with live status tooltip (`"Screen -> OpenAI"`, `"Shared when you ask"`, `"Paused"`, `"Quit"`)
+- [x] Multi-window setup:
+  - [x] `main` / `popover` (frameless tray-anchored popover)
+  - [x] `onboarding` (wizard window)
+  - [x] `settings` (preferences + history window)
+  - [x] `overlay` (borderless, transparent, always-on-top, multi-monitor virtual screen, `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, excluded from taskbar & Alt+Tab!)
+  - [x] `confirm` (dedicated interactive pill window, `WS_EX_NOACTIVATE` so it never steals focus or eats pre-pill typing!)
+- [x] **Strict Tauri v2 Capabilities (`capabilities/*.json`):**
+  - [x] Separate least-privilege capability file per window
+  - [x] `overlay` gets ONLY draw/companion events (zero secret/settings/fs/shell commands!)
+  - [x] Strict CSP (`default-src 'self'`, no remote scripts, no `eval`) *(`default-src 'self'; font-src 'self'; img-src 'self' data: blob:; ...`)*
+  - [x] Secrets NEVER returned to WebView (only boolean `has_key`, masked source label, and `set_api_key` write-only command -> Credential Manager!) *(write-only boundary wired; Credential Manager persistence pending Phase 2 `credman.rs`)*
+- [x] **Win32 Display Affinity:** call `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` on HellDive windows so capture never sees itself (toggleable on `overlay` only when `draw.visible` enabled)
+- [x] **Single-instance plugin** (`tauri-plugin-single-instance`) + system tray (`tray-icon`) with live status tooltip (`"Screen -> OpenAI"`, `"Shared when you ask"`, `"Paused"`, `"Quit"`)
 - [ ] **DPI coordinate mapping helper:** single tested module converting physical frame pixels <-> monitor logical CSS pixels across mixed-DPI multi-monitor setups!
-- [ ] **Auto-start toggle** (`tauri-plugin-autostart`, off by default)
+- [x] **Auto-start toggle** (`tauri-plugin-autostart`, off by default)
 - [ ] **Write `readiness.json`** on launch & every request (permissions/elevation, key present bool, talk shortcut — never keys or request text) for AI-agent install verification
 - [ ] **Rotating `brain.log`** retained across restarts + `"Copy diagnostic report"` (fully scrubbed!)
 - [ ] **Benchmark WebView2 overlay vs Direct2D fallback** early in M2 (60 fps pen/marker ink + memory + transparency artifacts check!)
@@ -694,7 +700,7 @@ Build inside `crates/audio/`:
 
 ## 17. Phase 13 — Packaging, Installers & Windows Code Signing
 
-- [ ] **Exact pinning:** `Cargo.toml` (`=x.y.z`) + `Cargo.lock` + `--locked`; `package.json` exact pins + lockfile (`--frozen-lockfile` / `npm ci`)
+- [x] **Exact pinning:** `Cargo.toml` (`=x.y.z`) + `Cargo.lock` + `--locked`; `package.json` exact pins + lockfile (`--frozen-lockfile` / `npm ci`)
 - [ ] **Build-path scrubbing:** compile release binaries with `--remap-path-prefix` for checkout & `%CARGO_HOME%`; fail build if machine path or username leaks into binaries!
 - [ ] **CRT linking / VC++ runtime check:** statically link MSVC CRT where possible (`+crt-static`, mindful of WebView2/dynamic deps) and verify clean Windows 10/11 VM needs no extra redistributable
 - [ ] **WebView2 runtime handling:** embed bootstrapper (or offline installer option) so fresh Windows 10 machines install smoothly
