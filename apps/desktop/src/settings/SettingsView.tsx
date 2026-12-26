@@ -32,6 +32,14 @@ import {
 
 type Pane = "general" | "voice" | "models" | "safety" | "shortcuts" | "privacy" | "about";
 
+const KEY_ACCOUNTS: Array<{ env: string; provider: string }> = [
+  { env: "OPENROUTER_API_KEY", provider: "openrouter" },
+  { env: "OPENAI_API_KEY", provider: "openai" },
+  { env: "ANTHROPIC_API_KEY", provider: "anthropic" },
+  { env: "GEMINI_API_KEY", provider: "gemini" },
+  { env: "DEEPSEEK_API_KEY", provider: "deepseek" },
+];
+
 const PANES: Array<{ id: Pane; label: string; icon: typeof Settings }> = [
   { id: "general", label: "General", icon: Settings },
   { id: "voice", label: "Voice", icon: Mic },
@@ -47,6 +55,7 @@ export function SettingsView(props: {
   onUpdate: (patch: Partial<AppSettings>) => void;
   onModeChange: (mode: AgentMode) => void;
   onSaveKey: (provider: string, key: string) => void;
+  onDeleteKey?: (provider: string) => void;
   onInstallSpeech: (id: LocalSpeechModel["id"]) => void;
   onRemoveSpeech: (id: LocalSpeechModel["id"]) => void;
   onCopyReport: () => void;
@@ -57,6 +66,11 @@ export function SettingsView(props: {
   const [keyDraft, setKeyDraft] = createSignal("");
   const [excludedInput, setExcludedInput] = createSignal("");
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
+
+  const selectedKeyProvider = () =>
+    KEY_ACCOUNTS.find((a) => a.env === keyAccount())?.provider ?? "openrouter";
+  const selectedKeyPresent = () =>
+    Boolean(props.snapshot.hasKeyForProvider[selectedKeyProvider()]);
 
   const s = () => props.snapshot.settings;
   const activePane = () => PANES.find((p) => p.id === pane()) ?? PANES[0];
@@ -349,25 +363,32 @@ export function SettingsView(props: {
 
             <Group label="API keys (Windows Credential Manager)">
               <div class="space-y-2.5 py-2.5">
-                <SelectField
-                  label="Key"
-                  value={keyAccount()}
-                  onChange={setKeyAccount}
-                  options={[
-                    { value: "OPENROUTER_API_KEY", label: "OPENROUTER_API_KEY" },
-                    { value: "OPENAI_API_KEY", label: "OPENAI_API_KEY" },
-                    { value: "ANTHROPIC_API_KEY", label: "ANTHROPIC_API_KEY" },
-                    { value: "GEMINI_API_KEY", label: "GEMINI_API_KEY" },
-                    { value: "DEEPSEEK_API_KEY", label: "DEEPSEEK_API_KEY" },
-                  ]}
-                />
+                <div class="flex items-end gap-2">
+                  <div class="flex-1">
+                    <SelectField
+                      label="Key"
+                      value={keyAccount()}
+                      onChange={setKeyAccount}
+                      options={KEY_ACCOUNTS.map((a) => ({ value: a.env, label: a.env }))}
+                    />
+                  </div>
+                  <div class="pb-[5px]">
+                    <Badge tone={selectedKeyPresent() ? "green" : "muted"}>
+                      {selectedKeyPresent() ? "Saved" : "Not configured"}
+                    </Badge>
+                  </div>
+                </div>
                 <div class="flex items-center gap-2">
                   <div class="flex-1">
                     <TextField
                       type="password"
                       value={keyDraft()}
                       onInput={setKeyDraft}
-                      placeholder="Paste key (write-only)"
+                      placeholder={
+                        selectedKeyPresent()
+                          ? "Paste new key to replace (write-only)"
+                          : "Paste key (write-only)"
+                      }
                     />
                   </div>
                   <Button
@@ -375,12 +396,19 @@ export function SettingsView(props: {
                     variant="primary"
                     disabled={!keyDraft().trim()}
                     onClick={() => {
-                      props.onSaveKey(s().provider, keyDraft().trim());
+                      const trimmed = keyDraft().trim();
+                      if (!trimmed) return;
+                      props.onSaveKey(selectedKeyProvider(), trimmed);
                       setKeyDraft("");
                     }}
                   >
                     Save
                   </Button>
+                  <Show when={selectedKeyPresent() && props.onDeleteKey}>
+                    <SecondaryButton onClick={() => props.onDeleteKey?.(selectedKeyProvider())}>
+                      <Trash2 class="h-3 w-3" /> Remove
+                    </SecondaryButton>
+                  </Show>
                 </div>
                 <p class="text-[10.5px] leading-relaxed text-hd-ink3">
                   Stored encrypted in Windows Credential Manager and never returned to the UI.

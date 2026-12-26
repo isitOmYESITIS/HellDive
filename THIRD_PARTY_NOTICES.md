@@ -12,7 +12,7 @@ python scripts/gen_licenses.py
 
 Sources:
 
-- Root Rust workspace (`Cargo.lock`): **183** third-party crate entries
+- Root Rust workspace (`Cargo.lock`): **188** third-party crate entries
 - Tauri desktop Rust workspace (`apps/desktop/src-tauri/Cargo.lock`): **425** third-party crate entries
 - Desktop npm dependencies (`apps/desktop/package-lock.json`): **199** package entries
 - Bundled third-party assets (`apps/desktop/public/cursors/`, `apps/desktop/public/fonts/`): **2** entries
@@ -33,13 +33,13 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 
 | License Expression | Entry Count |
 | --- | ---: |
-| MIT | 291 |
+| MIT | 293 |
 | MIT OR Apache-2.0 | 288 |
 | Apache-2.0 OR MIT | 73 |
 | Unicode-3.0 | 36 |
 | Zlib OR Apache-2.0 OR MIT | 18 |
 | MPL-2.0 | 17 |
-| MIT/Apache-2.0 | 11 |
+| MIT/Apache-2.0 | 14 |
 | ISC | 9 |
 | Apache-2.0 | 8 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 6 |
@@ -101,6 +101,8 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `dunce` | `1.0.5` | CC0-1.0 OR MIT-0 OR Apache-2.0 | https://gitlab.com/kornelski/dunce |
 | `encoding_rs` | `0.8.44` | (Apache-2.0 OR MIT) AND BSD-3-Clause | https://github.com/hsivonen/encoding_rs |
 | `equivalent` | `1.0.3` | Apache-2.0 OR MIT | https://github.com/indexmap-rs/equivalent |
+| `fallible-iterator` | `0.3.0` | MIT/Apache-2.0 | https://github.com/sfackler/rust-fallible-iterator |
+| `fallible-streaming-iterator` | `0.1.9` | MIT/Apache-2.0 | https://github.com/sfackler/fallible-streaming-iterator |
 | `fancy-regex` | `0.21.0` | MIT | https://github.com/fancy-regex/fancy-regex |
 | `find-msvc-tools` | `0.1.18` | MIT OR Apache-2.0 | https://github.com/rust-lang/cc-rs |
 | `fnv` | `1.0.7` | Apache-2.0 / MIT | https://github.com/servo/rust-fnv |
@@ -142,6 +144,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `jobserver` | `0.1.36` | MIT OR Apache-2.0 | https://github.com/rust-lang/jobserver-rs |
 | `js-sys` | `0.3.108` | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/js-sys |
 | `libc` | `0.2.192` | MIT OR Apache-2.0 | https://github.com/rust-lang/libc |
+| `libsqlite3-sys` | `0.41.0` | MIT | https://github.com/rusqlite/rusqlite |
 | `litemap` | `0.8.3` | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `log` | `0.4.35` | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
 | `lru-slab` | `0.1.3` | MIT OR Apache-2.0 OR Zlib | https://github.com/Ralith/lru-slab |
@@ -169,6 +172,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `regex-syntax` | `0.8.12` | MIT OR Apache-2.0 | https://github.com/rust-lang/regex |
 | `reqwest` | `0.13.5` | MIT OR Apache-2.0 | https://github.com/seanmonstar/reqwest |
 | `ring` | `0.17.14` | Apache-2.0 AND ISC | https://github.com/briansmith/ring |
+| `rusqlite` | `0.44.0` | MIT | https://github.com/rusqlite/rusqlite |
 | `rustc-hash` | `2.1.5` | Apache-2.0 OR MIT | https://github.com/rust-lang/rustc-hash |
 | `rustc_version` | `0.4.1` | MIT OR Apache-2.0 | https://github.com/djc/rustc-version-rs |
 | `rustls` | `0.23.49` | Apache-2.0 OR ISC OR MIT | https://github.com/rustls/rustls |
@@ -221,6 +225,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `url` | `2.5.9` | MIT OR Apache-2.0 | https://github.com/servo/rust-url |
 | `utf8_iter` | `1.1.0` | Apache-2.0 OR MIT | https://github.com/hsivonen/utf8_iter |
 | `utf_types` | `1.0.0` | Apache-2.0 OR MIT | https://github.com/hsivonen/utf_types |
+| `vcpkg` | `0.2.15` | MIT/Apache-2.0 | https://github.com/mcgoo/vcpkg-rs |
 | `want` | `0.3.2` | MIT | https://github.com/seanmonstar/want |
 | `wasi` | `0.11.1+wasi-snapshot-preview1` | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | https://github.com/bytecodealliance/wasi |
 | `wasm-bindgen` | `0.2.131` | MIT OR Apache-2.0 | https://github.com/wasm-bindgen/wasm-bindgen |

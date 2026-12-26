@@ -1,6 +1,8 @@
 //! HellDive Tauri v2 desktop shell entry point.
 
 mod commands;
+pub mod dpi;
+mod readiness;
 mod win32_windows;
 
 use commands::DesktopState;
@@ -25,6 +27,8 @@ pub fn run() {
             None,
         ))
         .setup(|app| {
+            app.state::<DesktopState>().persist_readiness();
+
             // Apply WDA_EXCLUDEFROMCAPTURE to every HellDive window so screen
             // capture never sees our own UI or confirmation pill.
             for label in ["popover", "onboarding", "settings", "overlay", "confirm"] {
@@ -111,6 +115,7 @@ pub fn run() {
             commands::set_live_mode,
             commands::update_settings,
             commands::save_api_key,
+            commands::delete_api_key,
             commands::reply_confirm,
             commands::open_window,
             commands::set_overlay_interactive,
