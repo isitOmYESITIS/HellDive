@@ -105,6 +105,12 @@ fn parse_args() -> Result<Option<Args>, String> {
                         .to_owned(),
                 );
             }
+            other if other.starts_with("--api-key=") || other.starts_with("--key=") => {
+                return Err(
+                    "do not pass API keys on the command line; set the provider env var instead"
+                        .to_owned(),
+                );
+            }
             "--base-url" => {
                 args.base_url = Some(next_value(&mut iter, "--base-url")?);
             }

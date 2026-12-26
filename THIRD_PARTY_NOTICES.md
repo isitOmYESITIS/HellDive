@@ -15,17 +15,18 @@ Sources:
 - Root Rust workspace (`Cargo.lock`): **183** third-party crate entries
 - Tauri desktop Rust workspace (`apps/desktop/src-tauri/Cargo.lock`): **425** third-party crate entries
 - Desktop npm dependencies (`apps/desktop/package-lock.json`): **199** package entries
-- Bundled third-party assets (`apps/desktop/public/cursors/`): **1** entry
+- Bundled third-party assets (`apps/desktop/public/cursors/`, `apps/desktop/public/fonts/`): **2** entries
 
 Internal workspace packages (`helldive-*`) are omitted from the third-party tables.
 
 ## Callouts
 
 - **Copyleft (GPL/AGPL) items present:**
+  - Google Cursor rasterized PNG assets (18 files in apps/desktop/public/cursors/) (`ful1e5/Google_Cursor`) — **GPL-3.0** (https://github.com/ful1e5/Google_Cursor)
+- **Items listing LGPL (check whether MIT/Apache-2.0 option applies):**
   - r-efi (`7.2.0`) — **MIT OR Apache-2.0 OR LGPL-2.1-or-later** (https://github.com/r-efi/r-efi)
   - r-efi (`5.3.0`) — **MIT OR Apache-2.0 OR LGPL-2.1-or-later** (https://github.com/r-efi/r-efi)
   - r-efi (`7.2.0`) — **MIT OR Apache-2.0 OR LGPL-2.1-or-later** (https://github.com/r-efi/r-efi)
-  - Google Cursor rasterized PNG assets (18 files in apps/desktop/public/cursors/) (`ful1e5/Google_Cursor`) — **GPL-3.0** (https://github.com/ful1e5/Google_Cursor)
 - **Unknown / custom-file licenses:** none detected.
 
 ## License Summary
@@ -70,6 +71,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | GPL-3.0 | 1 |
 | ISC AND (Apache-2.0 OR ISC) | 1 |
 | ISC AND (Apache-2.0 OR ISC) AND Apache-2.0 AND MIT AND BSD-3-Clause AND (Apache-2.0 OR ISC OR MIT) AND (Apache-2.0 OR ISC OR MIT-0) | 1 |
+| OFL-1.1 | 1 |
 
 ## 1. Root Rust Workspace (`Cargo.lock`)
 
@@ -898,5 +900,6 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | Asset | Source / Version | License | Notice / License File |
 | --- | --- | --- | --- |
 | Google Cursor rasterized PNG assets (18 files in apps/desktop/public/cursors/) | [ful1e5/Google_Cursor](https://github.com/ful1e5/Google_Cursor) | **GPL-3.0** | `apps/desktop/public/cursors/ATTRIBUTION.txt`, `apps/desktop/public/cursors/LICENSE-GPL3.txt` |
+| JetBrains Mono font files (4 `.woff2` files in apps/desktop/public/fonts/) | [2.304](https://github.com/JetBrains/JetBrainsMono) | **OFL-1.1** | `apps/desktop/public/fonts/OFL.txt` |
 
-The rasterized cursor PNGs remain under **GPL-3.0**, separate from HellDive's Apache-2.0 source code.
+The rasterized cursor PNGs remain under **GPL-3.0** and the JetBrains Mono font files remain under **SIL OFL 1.1**, separate from HellDive's Apache-2.0 source code.

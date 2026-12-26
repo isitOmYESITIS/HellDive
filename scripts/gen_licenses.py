@@ -10,6 +10,7 @@ Reads (all locked, no network access required when caches are populated):
   - apps/desktop/package-lock.json (SolidJS/Vite npm dependencies; falls back
     to apps/desktop/<pkg_path>/package.json when a lockfile entry omits license)
   - apps/desktop/public/cursors/{ATTRIBUTION.txt,LICENSE-GPL3.txt} (GPL-3.0 cursors)
+  - apps/desktop/public/fonts/OFL.txt (SIL Open Font License 1.1, JetBrains Mono)
 
 Requires only the Python standard library and `cargo`.
 """
@@ -17,6 +18,7 @@ Requires only the Python standard library and `cargo`.
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 from collections import Counter
@@ -29,6 +31,7 @@ ROOT_CARGO_TOML = REPO_ROOT / "Cargo.toml"
 TAURI_CARGO_TOML = REPO_ROOT / "apps" / "desktop" / "src-tauri" / "Cargo.toml"
 NPM_LOCKFILE = REPO_ROOT / "apps" / "desktop" / "package-lock.json"
 CURSORS_DIR = REPO_ROOT / "apps" / "desktop" / "public" / "cursors"
+FONTS_DIR = REPO_ROOT / "apps" / "desktop" / "public" / "fonts"
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,7 @@ class DepEntry:
     license: str
     scope: str
     repository: str
+    notice_files: str = ""
 
 
 def run_cargo_metadata(manifest_path: Path) -> list[DepEntry]:
@@ -175,6 +179,24 @@ def load_cursor_assets() -> list[DepEntry]:
             license="GPL-3.0",
             scope="asset",
             repository="https://github.com/ful1e5/Google_Cursor",
+            notice_files="`apps/desktop/public/cursors/ATTRIBUTION.txt`, `apps/desktop/public/cursors/LICENSE-GPL3.txt`",
+        )
+    ]
+
+
+def load_font_assets() -> list[DepEntry]:
+    ofl_file = FONTS_DIR / "OFL.txt"
+    if not ofl_file.is_file():
+        raise RuntimeError("Missing OFL.txt in apps/desktop/public/fonts")
+    woff2_count = len(list(FONTS_DIR.glob("*.woff2")))
+    return [
+        DepEntry(
+            name=f"JetBrains Mono font files ({woff2_count} `.woff2` files in apps/desktop/public/fonts/)",
+            version="2.304",
+            license="OFL-1.1",
+            scope="asset",
+            repository="https://github.com/JetBrains/JetBrainsMono",
+            notice_files="`apps/desktop/public/fonts/OFL.txt`",
         )
     ]
 
@@ -216,7 +238,15 @@ def render_markdown(
     all_entries = root_crates + tauri_crates + npm_packages + assets
     summary = Counter(e.license for e in all_entries)
     unknowns = [e for e in all_entries if e.license == "UNKNOWN" or e.license.startswith("CUSTOM")]
-    copyleft = [e for e in all_entries if "GPL" in e.license.upper() or "AGPL" in e.license.upper()]
+    copyleft = [
+        e for e in all_entries if re.search(r"\b(?:A?GPL)\b", e.license, re.IGNORECASE)
+    ]
+    lgpl_optional = [
+        e
+        for e in all_entries
+        if "LGPL" in e.license.upper() and e not in copyleft
+    ]
+    asset_word = "entry" if len(assets) == 1 else "entries"
 
     out: list[str] = [
         "# Third-Party Notices (License Inventory)",
@@ -236,7 +266,7 @@ def render_markdown(
         f"- Root Rust workspace (`Cargo.lock`): **{len(root_crates)}** third-party crate entries",
         f"- Tauri desktop Rust workspace (`apps/desktop/src-tauri/Cargo.lock`): **{len(tauri_crates)}** third-party crate entries",
         f"- Desktop npm dependencies (`apps/desktop/package-lock.json`): **{len(npm_packages)}** package entries",
-        f"- Bundled third-party assets (`apps/desktop/public/cursors/`): **{len(assets)}** entry",
+        f"- Bundled third-party assets (`apps/desktop/public/cursors/`, `apps/desktop/public/fonts/`): **{len(assets)}** {asset_word}",
         "",
         "Internal workspace packages (`helldive-*`) are omitted from the third-party tables.",
         "",
@@ -253,6 +283,14 @@ def render_markdown(
             )
     else:
         out.append("- **Copyleft (GPL/AGPL) items:** none detected.")
+
+    if lgpl_optional:
+        out.append("- **Items listing LGPL (check whether MIT/Apache-2.0 option applies):**")
+        for item in lgpl_optional:
+            out.append(
+                f"  - {item.name} (`{item.version}`) — **{item.license}**"
+                + (f" ({item.repository})" if item.repository else "")
+            )
 
     if unknowns:
         out.append("- **Unknown / custom-file licenses needing manual review:**")
@@ -297,12 +335,12 @@ def render_markdown(
     for a in assets:
         out.append(
             f"| {md_escape(a.name)} | [{md_escape(a.version)}]({a.repository}) | **{md_escape(a.license)}** | "
-            "`apps/desktop/public/cursors/ATTRIBUTION.txt`, `apps/desktop/public/cursors/LICENSE-GPL3.txt` |"
+            f"{a.notice_files} |"
         )
     out.extend(
         [
             "",
-            "The rasterized cursor PNGs remain under **GPL-3.0**, separate from HellDive's Apache-2.0 source code.",
+            "The rasterized cursor PNGs remain under **GPL-3.0** and the JetBrains Mono font files remain under **SIL OFL 1.1**, separate from HellDive's Apache-2.0 source code.",
             "",
         ]
     )
@@ -314,7 +352,7 @@ def main() -> int:
         root_crates = run_cargo_metadata(ROOT_CARGO_TOML)
         tauri_crates = run_cargo_metadata(TAURI_CARGO_TOML)
         npm_packages = read_npm_lockfile(NPM_LOCKFILE)
-        assets = load_cursor_assets()
+        assets = load_cursor_assets() + load_font_assets()
     except RuntimeError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
