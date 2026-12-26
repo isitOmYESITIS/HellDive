@@ -29,7 +29,7 @@ pub enum RoutineError {
 
 /// One portable, coordinate-free routine step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
+#[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub enum RoutineStep {
     Press {
         role: String,
@@ -84,11 +84,39 @@ fn validate_target(role: &str, label: &str) -> Result<(), RoutineError> {
     if r.is_empty() || l.is_empty() {
         return Err(RoutineError::EmptyField);
     }
-    if r.contains("password")
-        || l.contains("password")
-        || l.contains("passcode")
-        || l.contains("cvv")
+
+    const SENSITIVE_SUBSTRINGS: &[&str] = &[
+        "password",
+        "passwd",
+        "passcode",
+        "secret",
+        "api key",
+        "api_key",
+        "apikey",
+        "credit card",
+        "debit card",
+        "card number",
+        "verification code",
+        "one-time",
+        "signature",
+    ];
+    if SENSITIVE_SUBSTRINGS
+        .iter()
+        .any(|term| r.contains(term) || l.contains(term))
     {
+        return Err(RoutineError::SensitiveRole);
+    }
+
+    // Match short sensitive abbreviations strictly as whole words so labels
+    // like `"shipping"` or roles like `"spinbox"` remain allowed.
+    const SENSITIVE_TOKENS: &[&str] = &[
+        "pin", "otp", "cvv", "cvc", "csc", "ssn", "2fa", "mfa", "iban",
+    ];
+    let has_sensitive_token = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| SENSITIVE_TOKENS.contains(&tok))
+    };
+    if has_sensitive_token(&r) || has_sensitive_token(&l) {
         return Err(RoutineError::SensitiveRole);
     }
     Ok(())
@@ -154,9 +182,10 @@ impl RoutineStore {
         Ok(())
     }
 
-    /// Adds a validated routine (replacing any existing routine with the same name).
-    pub fn upsert(&mut self, routine: Routine) -> Result<(), RoutineError> {
-        if routine.name.trim().is_empty() {
+    /// Adds a validated routine (replacing any existing routine with the same trimmed name).
+    pub fn upsert(&mut self, mut routine: Routine) -> Result<(), RoutineError> {
+        routine.name = routine.name.trim().to_owned();
+        if routine.name.is_empty() {
             return Err(RoutineError::EmptyName);
         }
         if routine.steps.len() > MAX_ROUTINE_STEPS {
@@ -168,7 +197,7 @@ impl RoutineStore {
         if let Some(pos) = self
             .routines
             .iter()
-            .position(|r| r.name.eq_ignore_ascii_case(&routine.name))
+            .position(|r| r.name.trim().eq_ignore_ascii_case(&routine.name))
         {
             self.routines[pos] = routine;
             return Ok(());
@@ -180,12 +209,13 @@ impl RoutineStore {
         Ok(())
     }
 
-    /// Looks up a routine by name (case-insensitive).
+    /// Looks up a routine by name (trimmed, case-insensitive).
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Routine> {
+        let needle = name.trim();
         self.routines
             .iter()
-            .find(|r| r.name.eq_ignore_ascii_case(name))
+            .find(|r| r.name.trim().eq_ignore_ascii_case(needle))
     }
 
     /// Returns all saved routines.
@@ -221,6 +251,38 @@ mod tests {
             }],
         };
         assert_eq!(store.upsert(bad_idx), Err(RoutineError::InvalidWordIndex));
+
+        for label in ["OTP", "Card Number", "PIN", "CVC", "API Key"] {
+            let r = Routine {
+                name: "bad".to_string(),
+                steps: vec![RoutineStep::Type {
+                    role: "textbox".to_string(),
+                    label: label.to_string(),
+                    word_index: 1,
+                }],
+            };
+            assert_eq!(
+                store.upsert(r),
+                Err(RoutineError::SensitiveRole),
+                "should reject sensitive label `{label}`"
+            );
+        }
+
+        // Harmless words containing short abbreviations as substrings stay allowed.
+        let harmless = Routine {
+            name: " Shipping ".to_string(),
+            steps: vec![RoutineStep::Focus {
+                role: "spinbox".to_string(),
+                label: "Shipping count".to_string(),
+            }],
+        };
+        assert!(store.upsert(harmless).is_ok());
+        assert!(store.get("shipping").is_some());
+        assert_eq!(store.all().len(), 1);
+
+        // Unknown fields (e.g., smuggled raw text/coords) are rejected on deserialize.
+        let bad_json = r#"{"routines":[{"name":"x","steps":[{"op":"press","role":"button","label":"OK","text":"secret"}]}]}"#;
+        assert!(serde_json::from_str::<RoutineStore>(bad_json).is_err());
     }
 
     #[test]

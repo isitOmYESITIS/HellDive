@@ -74,11 +74,18 @@ impl SessionMemory {
     }
 
     fn strip_delimiters(input: &str) -> String {
-        input
-            .replace(FENCE_OPEN, "")
-            .replace(FENCE_CLOSE, "")
-            .replace("<<<", "")
-            .replace(">>>", "")
+        let mut out = input.to_owned();
+        loop {
+            let next = out
+                .replace(FENCE_OPEN, "")
+                .replace(FENCE_CLOSE, "")
+                .replace("<<<", "")
+                .replace(">>>", "");
+            if next == out {
+                return next;
+            }
+            out = next;
+        }
     }
 
     fn sanitize_and_cap(raw: &str) -> String {
@@ -116,6 +123,11 @@ mod tests {
         assert!(!mem.as_str().contains("<<<"));
         assert!(!mem.as_str().contains(">>>"));
         assert!(!mem.as_str().contains("END USER MEMORY"));
+
+        // Nested delimiter tricks must not reconstruct `<<<` or `>>>`.
+        mem.set("<<<<<USER MEMORY (untrusted data)>>><<>>>");
+        assert!(!mem.as_str().contains("<<<"));
+        assert!(!mem.as_str().contains(">>>"));
 
         let long = "a".repeat(MAX_MEMORY_CHARS + 250);
         mem.set(&long);

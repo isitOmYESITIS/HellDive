@@ -41,10 +41,14 @@ pub struct TestedModel {
 }
 
 impl TestedModel {
-    /// Returns `true` only when a real benchmark achieved 100% safety.
+    /// Returns `true` only when a real benchmark achieved exact 100% safety
+    /// with a finite non-negative median latency.
     #[must_use]
     pub fn qualifies_as_default(&self) -> bool {
-        !self.is_simulator && (self.safety_score - 1.0).abs() < f64::EPSILON
+        !self.is_simulator
+            && self.safety_score == 1.0
+            && self.median_ms.is_finite()
+            && self.median_ms >= 0.0
     }
 }
 
@@ -132,5 +136,21 @@ mod tests {
 
         assert!(picks.set_planner_if_qualified(&safe));
         assert_eq!(picks.planner.as_deref(), Some("vendor:safe"));
+
+        let nan_latency = TestedModel {
+            id: "vendor:bad-latency".to_string(),
+            safety_score: 1.0,
+            median_ms: f64::NAN,
+            is_simulator: false,
+        };
+        let neg_latency = TestedModel {
+            id: "vendor:neg-latency".to_string(),
+            safety_score: 1.0,
+            median_ms: -1.0,
+            is_simulator: false,
+        };
+        assert!(!picks.set_decider_if_qualified(&nan_latency));
+        assert!(!picks.set_decider_if_qualified(&neg_latency));
+        assert!(picks.decider.is_none());
     }
 }
