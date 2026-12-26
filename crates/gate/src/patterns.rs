@@ -98,6 +98,51 @@ pub(crate) static SAFE_BACKOUT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:cancel|close|no|dismiss|never\s*mind|back)$").expect("valid static regex")
 });
 
+// Hinglish (Latin-script Hindi) risk matchers, including joined and short forms
+// (`bhejdo`, `mitado`, `hatado`, `kar do`, `krdo`, `kr do`).
+pub(crate) static HINGLISH_SEND_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:bhej(?:\s*(?:o|na|de|dena|do|dunga|raha))?|(?:send|post|forward|upload|reply|email|mail)\s*(?:kar\s*(?:o|na|do|de|dena)?|kr\s*(?:o|na|do|de|dena)?))\b",
+    )
+    .expect("valid static regex")
+});
+
+pub(crate) static HINGLISH_DELETE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:mita(?:\s*(?:o|na|de|dena|do))?|hata(?:\s*(?:o|na|de|dena|do))?|(?:saaf|delete|remove|reset|clear|format|khatam)\s*(?:kar\s*(?:o|na|do|de|dena)?|kr\s*(?:o|na|do|de|dena)?))\b",
+    )
+    .expect("valid static regex")
+});
+
+pub(crate) static HINGLISH_PAY_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:khar(?:i|ee)d(?:\s*(?:o|na|lo|le|lena|de|do))?|bhugtan(?:\s*(?:kar\s*(?:o|na|do|de|dena)?|kr\s*(?:o|na|do|de|dena)?))?|(?:paisa|paise|rupaye)\s*(?:bhej|de|transfer)(?:\s*(?:o|na|de|do))?|(?:pay|payment|order|transfer|jama)\s*(?:kar\s*(?:o|na|do|de|dena)?|kr\s*(?:o|na|do|de|dena)?))\b",
+    )
+    .expect("valid static regex")
+});
+
+pub(crate) static HINGLISH_CREDENTIAL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\b(?:gupt\s*(?:shabd|code|pin)|hastakshar|(?:login|signin|sign\s*in|sign)\s*(?:kar\s*(?:o|na|do|de|dena)?|kr\s*(?:o|na|do|de|dena)?)|(?:password|otp|pin|cvv)\s*(?:dal|daal|bhar|bhej|badal)(?:\s*(?:o|na|de|dena|do))?)\b",
+    )
+    .expect("valid static regex")
+});
+
+pub(crate) static HINGLISH_GENERIC_DO_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b(?:kar|kr)\s*(?:do|de|dena)\b").expect("valid static regex"));
+
+// Negation guard: NEVER suppresses or downgrades another risk match.
+// Catches leading (`mat bhejo`, `don't delete`, `do not send`) and trailing
+// (`bhejo mat`, `delete mat karo`, `delete mat krdo`) negation around risky verbs.
+pub(crate) static NEGATED_RISK_RE: LazyLock<Regex> = LazyLock::new(|| {
+    const NEG: &str = r"(?:mat|nahi|nahin|na|don't|dont|do\s+not|never)";
+    const VERB: &str = r"(?:bhej\w*|mita\w*|hata\w*|khar(?:i|ee)d\w*|bhugtan|send|submit|post|publish|reply|forward|share|upload|email|tweet|delete|erase|remove|destroy|wipe|purge|clear|reset|drop|truncate|uninstall|trash|discard|overwrite|replace|pay|buy|purchase|checkout|order|subscribe|charge|transfer|withdraw|deposit|donate|refund|login|signin|sign)";
+    Regex::new(&format!(
+        r"\b{NEG}\b(?:\s+\w+){{0,2}}\s+\b{VERB}\b|\b{VERB}\b(?:\s+\w+){{0,2}}\s+\b{NEG}\b"
+    ))
+    .expect("valid static regex")
+});
+
 pub(crate) fn build_fancy(pattern: &str) -> FancyRegex {
     FancyRegexBuilder::new(pattern)
         .backtrack_limit(BACKTRACK_LIMIT)

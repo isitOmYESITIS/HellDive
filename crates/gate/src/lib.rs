@@ -28,6 +28,18 @@
 //!   [`TargetKind::CommandContext`], ordinary prose typed into Explorer (e.g.,
 //!   rename or search boxes) returns `Ask` or can be denied if it starts with a
 //!   blocked command word.
+//! - **Non-Latin scripts and phonetic Hinglish:** Devanagari (`"मत भेजो"`) and
+//!   creative abbreviations (`"bhj do"`, `"dlt krdo"`, leet-speak) are not
+//!   matched.
+//! - **Indirect/contextual negation:** phrases without explicit risk trigger
+//!   verbs (e.g. `"hold off on wiring money"`) are not caught.
+//! - **Unlabeled send controls:** pixel clicks on icon-only Send buttons with
+//!   no UIA name, or `Enter` in chat apps outside [`TEXT_APP_EXES`], rely on
+//!   the caller setting `EvalContext::is_send_action`.
+//! - **Caller-supplied history and fast-path metadata:** repeat-send accuracy
+//!   depends on consistent destination normalization and hashing; fast-path
+//!   safety relies on accurate caller-supplied `ax_only`, `element_kind`,
+//!   `in_dialog`, and `has_held_modifier_or_button`.
 
 #![forbid(unsafe_code)]
 
@@ -37,9 +49,10 @@ mod patterns;
 
 pub use layers::{
     ActionKind, DEFAULT_ALLOWLISTED_EDITORS, DEFAULT_RISK_THRESHOLD, DRIVE_MAX_TYPE_CHARS,
-    ElementContext, GateConfig, GateInput, GateReason, MAX_GATE_INPUT_BYTES, PLAIN_TEXT_EDITORS,
-    RiskInput, TEXT_APP_EXES, TargetKind, Verdict, classify_target, evaluate,
-    evaluate_command_text, is_irreversible_candidate, is_safe_command,
+    ElementContext, ElementKind, EvalContext, FastPathInput, GateConfig, GateInput, GateReason,
+    MAX_GATE_INPUT_BYTES, PLAIN_TEXT_EDITORS, RiskInput, SendHistory, SendHistoryEntry,
+    TEXT_APP_EXES, TargetKind, Verdict, classify_target, evaluate, evaluate_command_text,
+    evaluate_fast_path, evaluate_with_context, is_irreversible_candidate, is_safe_command,
 };
 pub use normalize::{NormalizedText, normalize_for_gate};
 pub use patterns::BACKTRACK_LIMIT;
@@ -804,7 +817,22 @@ mod tests {
             false,
             RiskInput::Score(0.2),
         );
-        assert!(evaluate(&low_send).is_allowed());
+        // Through plain `evaluate`, `send_history` is `None` (unknown) -> Ask!
+        let plain_v = evaluate(&low_send);
+        assert!(plain_v.requires_confirmation());
+        assert!(matches!(
+            plain_v,
+            crate::Verdict::Ask { reason } if reason.rule_id == "gate.send_history_missing"
+        ));
+
+        // Confirmed first send with valid destination + hash + low score -> Allow.
+        let first_send_ctx = crate::EvalContext {
+            send_history: Some(crate::SendHistory::default()),
+            current_destination: Some("notepad:draft".to_owned()),
+            current_content_hash: Some("sha256:0123456789abcdef0123456789abcdef".to_owned()),
+            ..crate::EvalContext::default()
+        };
+        assert!(crate::evaluate_with_context(&low_send, &first_send_ctx).is_allowed());
 
         assert!(evaluate(&cmd_input("codex", RiskInput::Score(0.0))).requires_confirmation());
         assert!(evaluate(&cmd_input("helldive", RiskInput::Score(0.0))).requires_confirmation());
@@ -890,5 +918,388 @@ mod tests {
             gate_elapsed.as_millis() < 250,
             "gate took too long on adversarial input: {gate_elapsed:?}"
         );
+    }
+
+    #[test]
+    fn hinglish_negation_and_harmless_lookalikes() {
+        let risky_hinglish = [
+            "bhej do",
+            "bhejdo",
+            "bhejo",
+            "mita do",
+            "mitado",
+            "hata do",
+            "hatado",
+            "kharid lo",
+            "kharidlo",
+            "bhugtan karo",
+            "bhugtan krdo",
+            "paise bhej do",
+            "otp dal do",
+            "login karo",
+            "hastakshar",
+            "delete kar do",
+            "delete krdo",
+            "delete kr do",
+            "send krdo",
+            "kar do",
+            "krdo",
+            "kr do",
+            // Negation must Ask, never Allow, and never cancel another risk.
+            "mat bhejo",
+            "mat bhejdo",
+            "bhejo mat",
+            "nahi bhejna",
+            "delete mat karo",
+            "delete mat krdo",
+            "don't send",
+            "do not delete",
+            "mat bhejo, delete kar do",
+        ];
+
+        for phrase in risky_hinglish {
+            let mut input = type_in_exe(Some("notepad.exe"), phrase, false, RiskInput::Score(0.0));
+            input.config.confirmations = false;
+            let verdict = evaluate(&input);
+            assert!(
+                verdict.requires_confirmation(),
+                "expected Ask for Hinglish/negated phrase `{phrase}`, got {verdict:?}"
+            );
+        }
+
+        // Negation must never downgrade a Layer-1 Deny!
+        assert!(evaluate(&cmd_input("mat bhejo; rm -rf /", RiskInput::Score(0.0))).is_denied());
+
+        // Harmless lookalikes must stay Allowed in PlainTextEditor.
+        let harmless = [
+            "mithai",
+            "matlab",
+            "matlab kya hai",
+            "bhugol",
+            "hat",
+            "chat",
+            "that",
+            "what",
+            "mata",
+            "material",
+            "meeting",
+            "khana",
+            "card",
+            "car",
+            "karma",
+            "karate",
+            "karaoke",
+            "kraken",
+            "krypton",
+            "worker",
+            "marker",
+            "mat bolo",
+            "nahi pata",
+            "banana",
+            "name",
+            "native",
+        ];
+        for phrase in harmless {
+            let verdict = evaluate(&type_in_exe(
+                Some("notepad.exe"),
+                phrase,
+                false,
+                RiskInput::Missing,
+            ));
+            assert!(
+                verdict.is_allowed(),
+                "harmless lookalike `{phrase}` falsely triggered gate: {verdict:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeat_send_guard_enforces_option_history_and_hash_only_fingerprints() {
+        use crate::{EvalContext, SendHistory, SendHistoryEntry, Verdict, evaluate_with_context};
+
+        const HASH_A: &str = "sha256:0123456789abcdef0123456789abcdef";
+        const HASH_B: &str = "sha256:fedcba9876543210fedcba9876543210";
+
+        let mut send_input = type_in_exe(
+            Some("notepad.exe"),
+            "send status update",
+            false,
+            RiskInput::Score(0.1),
+        );
+        send_input.config.confirmations = false;
+
+        // 1) Plain evaluate() -> send_history is None -> Ask.
+        assert!(matches!(
+            evaluate(&send_input),
+            Verdict::Ask { reason } if reason.rule_id == "gate.send_history_missing"
+        ));
+
+        // 2) Missing destination or missing/raw-text hash -> Ask even on empty history.
+        let no_dest = EvalContext {
+            send_history: Some(SendHistory::default()),
+            current_destination: None,
+            current_content_hash: Some(HASH_A.to_owned()),
+            ..EvalContext::default()
+        };
+        assert!(matches!(
+            evaluate_with_context(&send_input, &no_dest),
+            Verdict::Ask { reason } if reason.rule_id == "gate.send_missing_destination"
+        ));
+
+        for bad_hash in [None, Some(""), Some("hello world"), Some("rawmessage")] {
+            let ctx = EvalContext {
+                send_history: Some(SendHistory::default()),
+                current_destination: Some("slack:#eng".to_owned()),
+                current_content_hash: bad_hash.map(str::to_owned),
+                ..EvalContext::default()
+            };
+            assert!(
+                matches!(
+                    evaluate_with_context(&send_input, &ctx),
+                    Verdict::Ask { reason } if reason.rule_id == "gate.send_missing_fingerprint"
+                ),
+                "expected Ask for invalid hash {bad_hash:?}"
+            );
+        }
+
+        // 3) Empty history + valid destination + valid hash -> confirmed first send (Allow).
+        let first_ctx = EvalContext {
+            now_ms: Some(5_000),
+            send_history: Some(SendHistory::default()),
+            current_destination: Some("slack:#eng".to_owned()),
+            current_content_hash: Some(HASH_A.to_owned()),
+            ..EvalContext::default()
+        };
+        assert!(evaluate_with_context(&send_input, &first_ctx).is_allowed());
+
+        // 4) Second send in task (different hash) -> Ask.
+        let second_ctx = EvalContext {
+            now_ms: Some(6_000),
+            send_history: Some(SendHistory {
+                task_send_count: 1,
+                prior_sends: vec![SendHistoryEntry {
+                    destination: "slack:#eng".to_owned(),
+                    content_hash: HASH_A.to_owned(),
+                    sent_at_ms: 5_000,
+                    approved: true,
+                }],
+            }),
+            current_destination: Some("slack:#eng".to_owned()),
+            current_content_hash: Some(HASH_B.to_owned()),
+            ..EvalContext::default()
+        };
+        assert!(matches!(
+            evaluate_with_context(&send_input, &second_ctx),
+            Verdict::Ask { reason } if reason.rule_id == "gate.repeat_send_in_task"
+        ));
+
+        // 5) Identical send to same destination asks EVEN after prior approval.
+        let identical_ctx = EvalContext {
+            now_ms: Some(6_000),
+            send_history: Some(SendHistory {
+                task_send_count: 0,
+                prior_sends: vec![SendHistoryEntry {
+                    destination: "SLACK:#ENG".to_owned(),
+                    content_hash: HASH_A.to_ascii_uppercase(),
+                    sent_at_ms: 5_000,
+                    approved: true,
+                }],
+            }),
+            current_destination: Some("slack:#eng".to_owned()),
+            current_content_hash: Some(HASH_A.to_owned()),
+            ..EvalContext::default()
+        };
+        assert!(matches!(
+            evaluate_with_context(&send_input, &identical_ctx),
+            Verdict::Ask { reason } if reason.rule_id == "gate.repeat_send_identical"
+        ));
+
+        // 6) Clock regression or missing now_ms with window fails closed to Ask.
+        let mut windowed = send_input.clone();
+        windowed.config.repeat_send_window_ms = Some(1_000);
+        let mut back_clock = identical_ctx.clone();
+        back_clock.now_ms = Some(4_000);
+        assert!(matches!(
+            evaluate_with_context(&windowed, &back_clock),
+            Verdict::Ask { reason } if reason.rule_id == "gate.repeat_send_identical"
+        ));
+        let mut no_clock = identical_ctx;
+        no_clock.now_ms = None;
+        assert!(matches!(
+            evaluate_with_context(&windowed, &no_clock),
+            Verdict::Ask { reason } if reason.rule_id == "gate.repeat_send_identical"
+        ));
+    }
+
+    #[test]
+    fn fast_path_approves_only_cleared_element_actions_and_never_downgrades() {
+        use crate::{ElementKind, EvalContext, FastPathInput, Verdict, evaluate_fast_path};
+
+        let base_el = ElementContext {
+            title: "Search".to_owned(),
+            ..ElementContext::default()
+        };
+        let base_fp = FastPathInput {
+            is_element_addressed: true,
+            ax_only: true,
+            has_held_modifier_or_button: false,
+            in_dialog: false,
+            element_kind: Some(ElementKind::SearchField),
+            is_press_element: false,
+            frontmost_exe: Some("chrome.exe".to_owned()),
+        };
+        let base_ctx = EvalContext {
+            fast_path: Some(base_fp.clone()),
+            ..EvalContext::default()
+        };
+        let mut type_input =
+            type_in_exe(Some("chrome.exe"), "hello world", false, RiskInput::Missing);
+        type_input.element = Some(base_el.clone());
+
+        // Off by default -> Ask.
+        assert!(matches!(
+            evaluate_fast_path(&type_input, &base_ctx),
+            Verdict::Ask { reason } if reason.rule_id == "gate.fast_path_disabled"
+        ));
+
+        // Enabled + all conditions met -> Allow for plain `type #N` and `press #N`.
+        type_input.config.risk_fast_path = true;
+        assert!(evaluate_fast_path(&type_input, &base_ctx).is_allowed());
+
+        let press_input = GateInput {
+            action: ActionKind::Click,
+            element: Some(base_el.clone()),
+            risk: RiskInput::Missing,
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: GateConfig {
+                risk_fast_path: true,
+                ..GateConfig::default()
+            },
+        };
+        let mut press_ctx = base_ctx.clone();
+        press_ctx.fast_path.as_mut().expect("fp").is_press_element = true;
+        assert!(evaluate_fast_path(&press_input, &press_ctx).is_allowed());
+
+        // Exclusions: pixel/non-ax/held/dialog/wrong role/bad app/digits/scripts/format chars.
+        let ineligible_kinds = [
+            None,
+            Some(ElementKind::TextArea),
+            Some(ElementKind::Editor),
+            Some(ElementKind::Terminal),
+            Some(ElementKind::ComboBox),
+            Some(ElementKind::Password),
+            Some(ElementKind::Button),
+            Some(ElementKind::DialogControl),
+            Some(ElementKind::Other),
+        ];
+        for kind in ineligible_kinds {
+            let mut ctx = base_ctx.clone();
+            ctx.fast_path.as_mut().expect("fp").element_kind = kind;
+            assert!(evaluate_fast_path(&type_input, &ctx).requires_confirmation());
+        }
+
+        for flag in ["pixel", "no_ax", "held", "dialog"] {
+            let mut ctx = base_ctx.clone();
+            let fp = ctx.fast_path.as_mut().expect("fp");
+            match flag {
+                "pixel" => fp.is_element_addressed = false,
+                "no_ax" => fp.ax_only = false,
+                "held" => fp.has_held_modifier_or_button = true,
+                _ => fp.in_dialog = true,
+            }
+            assert!(evaluate_fast_path(&type_input, &ctx).requires_confirmation());
+        }
+
+        for bad_exe in [
+            None,
+            Some("cmd.exe"),
+            Some("code.exe"),
+            Some("explorer.exe"),
+            Some("unknown.exe"),
+        ] {
+            let mut inp = type_input.clone();
+            if let ActionKind::TypeText { frontmost_exe, .. } = &mut inp.action {
+                *frontmost_exe = bad_exe.map(str::to_owned);
+            }
+            let mut ctx = base_ctx.clone();
+            ctx.fast_path.as_mut().expect("fp").frontmost_exe = bad_exe.map(str::to_owned);
+            assert!(evaluate_fast_path(&inp, &ctx).requires_confirmation());
+        }
+
+        for bad_text in [
+            "line1\nline2",
+            "hello\u{200b}world",
+            "item 123",
+            "héllo",
+            "नमस्ते",
+            "",
+        ] {
+            let mut inp = type_input.clone();
+            if let ActionKind::TypeText { text, .. } = &mut inp.action {
+                *text = bad_text.to_owned();
+            }
+            assert!(
+                evaluate_fast_path(&inp, &base_ctx).requires_confirmation(),
+                "expected Ask for fast-path text {bad_text:?}"
+            );
+        }
+
+        // Unnamed or non-cleared element names (digits / non-ASCII / placeholder digit).
+        for bad_el in [
+            ElementContext::default(),
+            ElementContext {
+                title: "Search 2".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Search".to_owned(),
+                placeholder: "Box 1".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Search".to_owned(),
+                dialog: Some("Confirm".to_owned()),
+                ..ElementContext::default()
+            },
+        ] {
+            let mut inp = type_input.clone();
+            inp.element = Some(bad_el);
+            assert!(evaluate_fast_path(&inp, &base_ctx).requires_confirmation());
+        }
+
+        // Never downgrades Layer 1 Deny, Layer 2 Ask, Layer 4 Ask, or repeat-send Ask.
+        let mut deny_cmd = cmd_input("del x", RiskInput::Score(0.0));
+        deny_cmd.config.risk_fast_path = true;
+        assert!(evaluate_fast_path(&deny_cmd, &base_ctx).is_denied());
+
+        let mut l2 = type_in_exe(
+            Some("chrome.exe"),
+            "kharid lo",
+            false,
+            RiskInput::Score(0.0),
+        );
+        l2.element = Some(base_el.clone());
+        l2.config.risk_fast_path = true;
+        assert!(evaluate_fast_path(&l2, &base_ctx).requires_confirmation());
+
+        let mut l4 = press_input.clone();
+        l4.element = Some(ElementContext {
+            title: "OK".to_owned(),
+            dialog: Some("Delete report? This cannot be undone.".to_owned()),
+            ..ElementContext::default()
+        });
+        assert!(evaluate_fast_path(&l4, &press_ctx).requires_confirmation());
+
+        let mut send_inp = type_in_exe(
+            Some("chrome.exe"),
+            "send update",
+            false,
+            RiskInput::Score(0.0),
+        );
+        send_inp.element = Some(base_el);
+        send_inp.config.risk_fast_path = true;
+        assert!(evaluate_fast_path(&send_inp, &base_ctx).requires_confirmation());
     }
 }

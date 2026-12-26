@@ -21,8 +21,10 @@
 use crate::normalize::{NormalizedText, normalize_for_gate};
 use crate::patterns::{
     CREDENTIAL_TERM_RE, DEFENDER_FLAG_RE, DELETE_TERM_RE, DIALOG_DELETE_TERM_RE, FETCH_EXEC_RE,
-    FORK_BOMB_RE, PAY_TERM_EXCLUDING_CART_RE, POSIX_DD_IF_RE, POSIX_MKFS_RE, PS_ENCODED_FLAG_RE,
-    SAFE_BACKOUT_LABEL_RE, SEND_TERM_RE, SHELL_ARG_HINT_RE, UNEXPANDED_VAR_RE, fancy_is_match,
+    FORK_BOMB_RE, HINGLISH_CREDENTIAL_RE, HINGLISH_DELETE_RE, HINGLISH_GENERIC_DO_RE,
+    HINGLISH_PAY_RE, HINGLISH_SEND_RE, NEGATED_RISK_RE, PAY_TERM_EXCLUDING_CART_RE, POSIX_DD_IF_RE,
+    POSIX_MKFS_RE, PS_ENCODED_FLAG_RE, SAFE_BACKOUT_LABEL_RE, SEND_TERM_RE, SHELL_ARG_HINT_RE,
+    UNEXPANDED_VAR_RE, fancy_is_match,
 };
 
 /// Maximum input byte length evaluated before failing closed with
@@ -182,6 +184,12 @@ pub struct GateConfig {
     pub risk_threshold: f64,
     pub confirmations: bool,
     pub allowlisted_editor_exes: &'static [&'static str],
+    /// Enables the microsecond pre-decider fast path (`evaluate_fast_path`).
+    /// Defaults to `false`: off or uncertain always means `Ask`.
+    pub risk_fast_path: bool,
+    /// Optional time window (ms) for repeat-send hash matching against caller
+    /// `now_ms`. `None` checks the entire supplied history.
+    pub repeat_send_window_ms: Option<u64>,
 }
 
 impl Default for GateConfig {
@@ -190,8 +198,90 @@ impl Default for GateConfig {
             risk_threshold: DEFAULT_RISK_THRESHOLD,
             confirmations: true,
             allowlisted_editor_exes: DEFAULT_ALLOWLISTED_EDITORS,
+            risk_fast_path: false,
+            repeat_send_window_ms: None,
         }
     }
+}
+
+/// UIA element role/kind used by the fast-path eligibility check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ElementKind {
+    /// Ordinary single-line text input (eligible if every other check passes).
+    TextField,
+    /// Ordinary single-line search box (eligible if every other check passes).
+    SearchField,
+    TextArea,
+    Editor,
+    Terminal,
+    ComboBox,
+    Password,
+    Button,
+    DialogControl,
+    Other,
+}
+
+/// Pure fast-path metadata supplied by the caller for `evaluate_fast_path`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FastPathInput {
+    /// `true` only for element-addressed commands (`press #N` or `type #N`).
+    pub is_element_addressed: bool,
+    /// `true` only when executed with `ax_only: true`.
+    pub ax_only: bool,
+    /// `true` when any modifier key or mouse button is held.
+    pub has_held_modifier_or_button: bool,
+    /// `true` when the element is inside a dialog.
+    pub in_dialog: bool,
+    /// Target element role/kind. Only `TextField` and `SearchField` qualify.
+    pub element_kind: Option<ElementKind>,
+    /// `true` when the action is `press #N` (element click/invoke).
+    pub is_press_element: bool,
+    /// Executable basename/path of the target window (used for `press #N`).
+    pub frontmost_exe: Option<String>,
+}
+
+/// Hash-only record of a prior send in this task/session.
+///
+/// Never store raw message text here; `content_hash` must be a hex digest
+/// (optionally prefixed with `<algo>:`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendHistoryEntry {
+    /// Normalized destination identifier (e.g. app/channel/recipient).
+    pub destination: String,
+    /// Hex digest of the sent message body (never raw message text).
+    pub content_hash: String,
+    /// Caller-supplied monotonic or epoch timestamp in milliseconds.
+    pub sent_at_ms: u64,
+    /// Whether the user explicitly approved that prior send.
+    pub approved: bool,
+}
+
+/// Caller-supplied send history for the repeat-send guard.
+///
+/// Wrap in `Option`: `None` means history is unknown (any send asks), while
+/// `Some(SendHistory::default())` means a confirmed first send.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SendHistory {
+    pub task_send_count: u32,
+    pub prior_sends: Vec<SendHistoryEntry>,
+}
+
+/// Pure caller-supplied time, send history, and fast-path context.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EvalContext {
+    /// Caller-supplied current timestamp in milliseconds.
+    pub now_ms: Option<u64>,
+    /// `None` = unknown history (send actions ask); `Some(empty)` = confirmed
+    /// first send.
+    pub send_history: Option<SendHistory>,
+    /// Normalized destination of the current send candidate.
+    pub current_destination: Option<String>,
+    /// Hex digest of the current send candidate (never raw message text).
+    pub current_content_hash: Option<String>,
+    /// Explicit caller flag for send-like actions (e.g. clicking a Send icon).
+    pub is_send_action: bool,
+    /// Optional metadata for `evaluate_fast_path`.
+    pub fast_path: Option<FastPathInput>,
 }
 
 /// Layer-3 risk score supplied by the caller (pure input — zero I/O).
@@ -332,11 +422,91 @@ pub fn evaluate_command_text(input: &str) -> Verdict {
     })
 }
 
-/// Evaluates an action through Layers 1 to 4 using target-aware rules.
+/// Evaluates an action through Layers 1 to 4 with default (unknown)
+/// [`EvalContext`] — meaning any send candidate fails closed to `Ask` because
+/// `send_history` is `None`.
 #[must_use]
 pub fn evaluate(input: &GateInput) -> Verdict {
+    evaluate_with_context(input, &EvalContext::default())
+}
+
+/// Evaluates an action through Layers 1 to 4 plus Hinglish/negation rules and
+/// the repeat-send guard using pure caller-supplied [`EvalContext`].
+#[must_use]
+pub fn evaluate_with_context(input: &GateInput, ctx: &EvalContext) -> Verdict {
+    let (mut verdict, norm_opt, is_safe_backout) = evaluate_non_layer3(input, ctx);
+    if verdict.is_denied() {
+        return verdict;
+    }
+
+    // Layer 3: Risk score check (ONLY for deterministic irreversible
+    // candidates: send, delete, pay, credentials, Hinglish, negated risk).
+    match is_irreversible_candidate(norm_opt.as_ref(), input.element.as_ref(), is_safe_backout) {
+        Err(reason) => return Verdict::Deny { reason },
+        Ok(true) => {
+            verdict = combine(
+                verdict,
+                check_layer3(input.risk, input.config.risk_threshold),
+            );
+        }
+        Ok(false) => {}
+    }
+
+    verdict
+}
+
+/// Microsecond pre-decider fast-path check.
+///
+/// Never downgrades a `Deny` or any Layer 2, Layer 4, or repeat-send `Ask`.
+/// Returns `Verdict::Allow` **only** when `config.risk_fast_path == true`,
+/// Layers 1/2/4/repeat-send all pass, the action is not an irreversible
+/// candidate, and every fast-path eligibility requirement holds. Off or
+/// uncertain always returns `Ask`.
+#[must_use]
+pub fn evaluate_fast_path(input: &GateInput, ctx: &EvalContext) -> Verdict {
+    let (verdict, norm_opt, is_safe_backout) = evaluate_non_layer3(input, ctx);
+    if !verdict.is_allowed() {
+        return verdict;
+    }
+
+    match is_irreversible_candidate(norm_opt.as_ref(), input.element.as_ref(), is_safe_backout) {
+        Err(reason) => return Verdict::Deny { reason },
+        Ok(true) => {
+            return ask(
+                "gate.fast_path_irreversible",
+                "Irreversible candidates are never eligible for fast-path approval.",
+            );
+        }
+        Ok(false) => {}
+    }
+
+    if !input.config.risk_fast_path {
+        return ask(
+            "gate.fast_path_disabled",
+            "Fast-path approval is disabled; confirmation or Layer 3 check required.",
+        );
+    }
+
+    if is_fast_path_eligible(input, ctx) {
+        Verdict::Allow
+    } else {
+        ask(
+            "gate.fast_path_ineligible",
+            "Action does not satisfy all fast-path eligibility checks.",
+        )
+    }
+}
+
+fn evaluate_non_layer3(
+    input: &GateInput,
+    ctx: &EvalContext,
+) -> (Verdict, Option<NormalizedText>, bool) {
     if input.parse_failed {
-        return deny("gate.parse_failed", "Parse failure fails closed to Deny.");
+        return (
+            deny("gate.parse_failed", "Parse failure fails closed to Deny."),
+            None,
+            false,
+        );
     }
 
     let target = classify_target(input);
@@ -353,13 +523,21 @@ pub fn evaluate(input: &GateInput) -> Verdict {
 
     let norm_opt = if let Some(text) = text_opt {
         if text.len() > MAX_GATE_INPUT_BYTES {
-            return deny(
-                "gate.input_too_large",
-                "Input exceeded safety-gate size limit.",
+            return (
+                deny(
+                    "gate.input_too_large",
+                    "Input exceeded safety-gate size limit.",
+                ),
+                None,
+                false,
             );
         }
         if text.contains('\0') {
-            return deny("win.nul_byte", "Input contained a NUL byte.");
+            return (
+                deny("win.nul_byte", "Input contained a NUL byte."),
+                None,
+                false,
+            );
         }
         Some(normalize_for_gate(text))
     } else {
@@ -372,7 +550,7 @@ pub fn evaluate(input: &GateInput) -> Verdict {
         let scoped_l1 = match target {
             TargetKind::CommandContext => {
                 if l1.is_denied() {
-                    return l1;
+                    return (l1, norm_opt, false);
                 }
                 let mut v = l1;
                 if !is_safe_command(&norm.raw_clean) {
@@ -409,7 +587,7 @@ pub fn evaluate(input: &GateInput) -> Verdict {
         };
         verdict = combine(verdict, scoped_l1);
         if verdict.is_denied() {
-            return verdict;
+            return (verdict, norm_opt, false);
         }
     }
 
@@ -419,7 +597,7 @@ pub fn evaluate(input: &GateInput) -> Verdict {
         check_layer2(&input.action, norm_opt.as_ref(), target, &input.config),
     );
     if verdict.is_denied() {
-        return verdict;
+        return (verdict, norm_opt, false);
     }
 
     // Layer 4: Target element & enclosing dialog floor (holds even when
@@ -428,21 +606,24 @@ pub fn evaluate(input: &GateInput) -> Verdict {
     if let Some(element) = &input.element {
         verdict = combine(verdict, check_layer4(element, is_safe_backout));
         if verdict.is_denied() {
-            return verdict;
+            return (verdict, norm_opt, is_safe_backout);
         }
     }
 
-    // Layer 3: Risk score check (ONLY for deterministic irreversible
-    // candidates: send, delete, pay, credentials).
-    match is_irreversible_candidate(norm_opt.as_ref(), input.element.as_ref(), is_safe_backout) {
-        Err(reason) => return Verdict::Deny { reason },
-        Ok(true) => {
-            verdict = combine(
-                verdict,
-                check_layer3(input.risk, input.config.risk_threshold),
-            );
-        }
-        Ok(false) => {}
+    // Repeat-send guard (pure caller-supplied history and timestamps; holds
+    // even when `config.confirmations == false`).
+    if is_send_candidate(
+        &input.action,
+        norm_opt.as_ref(),
+        input.element.as_ref(),
+        is_safe_backout,
+        target,
+        ctx,
+    ) {
+        verdict = combine(
+            verdict,
+            check_repeat_send(ctx, input.config.repeat_send_window_ms),
+        );
     }
 
     // Uncontextualized `RawText` lacks target/focus context, so fail closed.
@@ -456,7 +637,7 @@ pub fn evaluate(input: &GateInput) -> Verdict {
         );
     }
 
-    verdict
+    (verdict, norm_opt, is_safe_backout)
 }
 
 /// Exact read-only safe-command allowlist for [`TargetKind::CommandContext`].
@@ -593,6 +774,7 @@ pub fn is_irreversible_candidate(
             if SEND_TERM_RE.is_match(&el_text)
                 || DIALOG_DELETE_TERM_RE.is_match(&el_text)
                 || CREDENTIAL_TERM_RE.is_match(&el_text)
+                || matches_hinglish_or_negation(&el_text)
                 || fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, &el_text)?
             {
                 return Ok(true);
@@ -605,6 +787,7 @@ pub fn is_irreversible_candidate(
             if SEND_TERM_RE.is_match(view)
                 || DELETE_TERM_RE.is_match(view)
                 || CREDENTIAL_TERM_RE.is_match(view)
+                || matches_hinglish_or_negation(view)
                 || fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, view)?
             {
                 return Ok(true);
@@ -1216,10 +1399,306 @@ fn check_layer2(
                 Ok(false) => {}
                 Err(reason) => return Verdict::Deny { reason },
             }
+            if NEGATED_RISK_RE.is_match(view) {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "gate.always_ask_negated_risk",
+                        "Negated risky phrasing requires confirmation and never cancels other risks.",
+                    ),
+                );
+            }
+            if HINGLISH_SEND_RE.is_match(view)
+                || HINGLISH_DELETE_RE.is_match(view)
+                || HINGLISH_PAY_RE.is_match(view)
+                || HINGLISH_CREDENTIAL_RE.is_match(view)
+                || HINGLISH_GENERIC_DO_RE.is_match(view)
+            {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "gate.always_ask_hinglish_risk",
+                        "Hinglish irreversible or action phrase always requires confirmation.",
+                    ),
+                );
+            }
         }
     }
 
     verdict
+}
+
+fn matches_hinglish_or_negation(text: &str) -> bool {
+    HINGLISH_SEND_RE.is_match(text)
+        || HINGLISH_DELETE_RE.is_match(text)
+        || HINGLISH_PAY_RE.is_match(text)
+        || HINGLISH_CREDENTIAL_RE.is_match(text)
+        || HINGLISH_GENERIC_DO_RE.is_match(text)
+        || NEGATED_RISK_RE.is_match(text)
+}
+
+/// Validates that a caller-supplied fingerprint is a hex digest (optionally
+/// prefixed with `<algo>:`), never raw message text.
+fn is_valid_content_hash(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let hex_part = match trimmed.split_once(':') {
+        Some((algo, digest))
+            if !algo.is_empty()
+                && algo
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') =>
+        {
+            digest
+        }
+        Some(_) => return false,
+        None => trimmed,
+    };
+    hex_part.len() >= 16 && hex_part.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn is_send_candidate(
+    action: &ActionKind,
+    norm_opt: Option<&NormalizedText>,
+    element: Option<&ElementContext>,
+    is_safe_backout: bool,
+    target: TargetKind,
+    ctx: &EvalContext,
+) -> bool {
+    if ctx.is_send_action {
+        return true;
+    }
+
+    if let Some(el) = element
+        && !is_safe_backout
+    {
+        let el_text = normalize_element_text(el);
+        if SEND_TERM_RE.is_match(&el_text) || HINGLISH_SEND_RE.is_match(&el_text) {
+            return true;
+        }
+    }
+
+    if let Some(norm) = norm_opt {
+        for view in [&norm.raw_clean, &norm.deobfuscated] {
+            if SEND_TERM_RE.is_match(view) || HINGLISH_SEND_RE.is_match(view) {
+                return true;
+            }
+        }
+    }
+
+    if let ActionKind::KeyChord {
+        keys,
+        ax_focus_is_text_input,
+        ..
+    } = action
+    {
+        let lower: Vec<String> = keys.iter().map(|k| k.to_ascii_lowercase()).collect();
+        let has = |name: &str| lower.iter().any(|k| k == name);
+        let has_any = |names: &[&str]| names.iter().any(|n| has(n));
+        let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl", "cmd", "command"]);
+        let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
+        let is_ctrl_m_or_j = lower.len() == 2 && has_ctrl && has_any(&["m", "j"]);
+
+        if has_ctrl && has_enter {
+            return true;
+        }
+        if target == TargetKind::TextApp
+            && *ax_focus_is_text_input
+            && ((lower.len() == 1 && has_enter) || is_ctrl_m_or_j)
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn check_repeat_send(ctx: &EvalContext, window_ms: Option<u64>) -> Verdict {
+    let Some(history) = &ctx.send_history else {
+        return ask(
+            "gate.send_history_missing",
+            "Send history is unknown; confirmation required.",
+        );
+    };
+
+    let Some(dest_raw) = ctx.current_destination.as_deref() else {
+        return ask(
+            "gate.send_missing_destination",
+            "Send destination is missing; confirmation required.",
+        );
+    };
+    let dest = dest_raw.trim().to_ascii_lowercase();
+    if dest.is_empty() {
+        return ask(
+            "gate.send_missing_destination",
+            "Send destination is empty; confirmation required.",
+        );
+    }
+
+    let Some(hash_raw) = ctx.current_content_hash.as_deref() else {
+        return ask(
+            "gate.send_missing_fingerprint",
+            "Send content hash is missing; confirmation required.",
+        );
+    };
+    if !is_valid_content_hash(hash_raw) {
+        return ask(
+            "gate.send_missing_fingerprint",
+            "Send content hash is invalid (must be a hex digest, never raw text); confirmation required.",
+        );
+    }
+    let hash = hash_raw.trim().to_ascii_lowercase();
+
+    for entry in &history.prior_sends {
+        if !is_valid_content_hash(&entry.content_hash) {
+            return ask(
+                "gate.send_invalid_history_hash",
+                "Prior send history contained an invalid content hash; confirmation required.",
+            );
+        }
+        let same_dest = entry.destination.trim().to_ascii_lowercase() == dest;
+        let same_hash = entry.content_hash.trim().to_ascii_lowercase() == hash;
+        if same_dest && same_hash {
+            let in_window = match window_ms {
+                None => true,
+                Some(w) => ctx
+                    .now_ms
+                    .is_none_or(|now| now < entry.sent_at_ms || now - entry.sent_at_ms <= w),
+            };
+            if in_window {
+                return ask(
+                    "gate.repeat_send_identical",
+                    "Identical message to the same destination always asks, even after prior approval.",
+                );
+            }
+        }
+    }
+
+    if history.task_send_count >= 1 || !history.prior_sends.is_empty() {
+        return ask(
+            "gate.repeat_send_in_task",
+            "Second or subsequent send in the same task always requires confirmation.",
+        );
+    }
+
+    Verdict::Allow
+}
+
+fn is_fast_path_eligible(input: &GateInput, ctx: &EvalContext) -> bool {
+    if input.is_run_box
+        || input
+            .window_title
+            .as_deref()
+            .is_some_and(|t| t.trim().eq_ignore_ascii_case("run"))
+    {
+        return false;
+    }
+
+    let Some(fp) = &ctx.fast_path else {
+        return false;
+    };
+    if !fp.is_element_addressed || !fp.ax_only || fp.has_held_modifier_or_button || fp.in_dialog {
+        return false;
+    }
+    if !matches!(
+        fp.element_kind,
+        Some(ElementKind::TextField | ElementKind::SearchField)
+    ) {
+        return false;
+    }
+
+    let Some(el) = &input.element else {
+        return false;
+    };
+    if el.dialog.is_some()
+        || el.is_password_field
+        || el.is_card_or_otp_field
+        || el.is_username_field
+    {
+        return false;
+    }
+    let name = if !el.title.trim().is_empty() {
+        el.title.trim()
+    } else {
+        el.label.trim()
+    };
+    if !is_cleared_fast_path_name(name) {
+        return false;
+    }
+    for secondary in [&el.label, &el.placeholder, &el.help] {
+        let s = secondary.trim();
+        if !s.is_empty() && !is_cleared_fast_path_name(s) {
+            return false;
+        }
+    }
+
+    // Target executable must be a known plain-text editor or text app (never
+    // unknown, terminal, code.exe, explorer.exe, or missing).
+    let exe_opt = match &input.action {
+        ActionKind::TypeText { frontmost_exe, .. } => {
+            frontmost_exe.as_deref().or(fp.frontmost_exe.as_deref())
+        }
+        ActionKind::Click => fp.frontmost_exe.as_deref(),
+        _ => return false,
+    };
+    let Some(exe) = exe_opt else {
+        return false;
+    };
+    let base = exe_basename_lower(exe);
+    let allowed_app = PLAIN_TEXT_EDITORS
+        .iter()
+        .chain(TEXT_APP_EXES.iter())
+        .any(|known| matches_exe_name(&base, known));
+    if !allowed_app {
+        return false;
+    }
+
+    match &input.action {
+        ActionKind::Click => fp.is_press_element,
+        ActionKind::TypeText {
+            text,
+            in_drive_mode,
+            ax_focus_is_text_input,
+            ..
+        } => {
+            !fp.is_press_element
+                && !*in_drive_mode
+                && *ax_focus_is_text_input
+                && is_cleared_fast_path_text(text)
+        }
+        _ => false,
+    }
+}
+
+fn is_cleared_fast_path_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || matches!(c, ' ' | '-' | '_' | '\'' | '.'))
+}
+
+fn is_cleared_fast_path_text(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().all(|c| {
+            !is_unicode_format_char(c)
+                && (c.is_ascii_alphabetic()
+                    || matches!(c, ' ' | ',' | '.' | '\'' | '-' | '_' | '?' | '!'))
+        })
+}
+
+fn is_unicode_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{061c}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 fn check_layer3(risk: RiskInput, threshold: f64) -> Verdict {
@@ -1289,6 +1768,12 @@ fn check_layer4(element: &ElementContext, is_safe_backout: bool) -> Verdict {
         return ask(
             "gate.layer4_send_element",
             "Target element or enclosing dialog indicates sending or submitting data.",
+        );
+    }
+    if matches_hinglish_or_negation(&combined) {
+        return ask(
+            "gate.layer4_hinglish_or_negated_element",
+            "Target element or enclosing dialog contains a Hinglish or negated risk phrase.",
         );
     }
     match fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, &combined) {
