@@ -40,6 +40,7 @@ export function ShowcaseView(props: {
   onSubmit: (text: string, mode: AgentMode) => void;
   onStop: () => void;
   onSaveKey: (provider: string, key: string) => void;
+  onDeleteKey: (provider: string) => void;
   onInstallSpeech: (id: UiSnapshot["speechModels"][number]["id"]) => void;
   onRemoveSpeech: (id: UiSnapshot["speechModels"][number]["id"]) => void;
   onCopyReport: () => void;
@@ -166,6 +167,10 @@ export function ShowcaseView(props: {
               onSaveKey={(p, k) => {
                 props.onSaveKey(p, k);
                 flash(`Saved ${p} key`);
+              }}
+              onDeleteKey={(p) => {
+                props.onDeleteKey(p);
+                flash(`Removed ${p} key`);
               }}
               onInstallSpeech={(id) => {
                 props.onInstallSpeech(id);

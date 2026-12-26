@@ -459,6 +459,11 @@ export async function saveApiKey(provider: string, key: string): Promise<void> {
   await invoke("save_api_key", { provider, key });
 }
 
+export async function deleteApiKey(provider: string): Promise<boolean> {
+  if (!isTauriRuntime()) return true;
+  return invoke<boolean>("delete_api_key", { provider });
+}
+
 export async function replyConfirm(confirmId: string, approved: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("reply_confirm", { confirmId, approved });

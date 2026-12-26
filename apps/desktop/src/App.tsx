@@ -4,6 +4,7 @@ import {
   INITIAL_MOCK_SNAPSHOT,
   clearDrawings,
   copyDiagnosticReport,
+  deleteApiKey,
   getSnapshot,
   installSpeechModel,
   isTauriRuntime,
@@ -61,44 +62,84 @@ export default function App() {
     }
   });
 
-  const patchSettings = (patch: Partial<AppSettings>) => {
+  const reportError = (err: unknown) => {
+    const message = err instanceof Error ? err.message : String(err);
     setSnap((prev) => ({
       ...prev,
-      settings: { ...prev.settings, ...patch },
-      liveDisabledReason:
-        patch.sttMode === "on-device" || patch.sttMode === "whisper-local"
-          ? "Live mode is disabled while voice stays on this PC."
-          : patch.sttMode === "cloud" || patch.sttMode === "off"
-            ? null
-            : prev.liveDisabledReason,
+      statusLabel: "Error",
+      statusTone: "error",
+      answer: message,
+      answerIsProblem: true,
     }));
-    void updateSettings(patch);
+  };
+
+  const refreshFromBackend = async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      setSnap(await getSnapshot());
+    } catch (err) {
+      reportError(err);
+    }
+  };
+
+  const patchSettings = (patch: Partial<AppSettings>) => {
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        settings: { ...prev.settings, ...patch },
+        liveDisabledReason:
+          patch.sttMode === "on-device" || patch.sttMode === "whisper-local"
+            ? "Live mode is disabled while voice stays on this PC."
+            : patch.sttMode === "cloud" || patch.sttMode === "off"
+              ? null
+              : prev.liveDisabledReason,
+      }));
+      return;
+    }
+    void updateSettings(patch)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleMode = (mode: AgentMode) => {
-    setSnap((prev) => ({ ...prev, mode }));
-    void setMode(mode);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({ ...prev, mode }));
+      return;
+    }
+    void setMode(mode)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleTarget = (exe: string | null) => {
-    setSnap((prev) => ({
-      ...prev,
-      targetApp: exe,
-      destinationLabel: exe
-        ? `Private (${exe}) → ${prev.settings.provider}`
-        : `Screen → ${prev.settings.provider}`,
-    }));
-    void setTargetApp(exe);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        targetApp: exe,
+        destinationLabel: exe
+          ? `Private (${exe}) → ${prev.settings.provider}`
+          : `Screen → ${prev.settings.provider}`,
+      }));
+      return;
+    }
+    void setTargetApp(exe)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleLive = (on: boolean) => {
-    setSnap((prev) => ({
-      ...prev,
-      liveOn: on,
-      statusLabel: on ? "Live active" : "Ready",
-      statusTone: on ? "active" : "ready",
-    }));
-    void setLiveMode(on);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        liveOn: on,
+        statusLabel: on ? "Live active" : "Ready",
+        statusTone: on ? "active" : "ready",
+      }));
+      return;
+    }
+    void setLiveMode(on)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleMic = () => {
@@ -111,72 +152,116 @@ export default function App() {
   };
 
   const handleSubmit = (text: string, mode: AgentMode) => {
-    setSnap((prev) => ({
-      ...prev,
-      statusLabel: "Working",
-      statusTone: "active",
-      activeTask: {
-        id: `t_${Date.now()}`,
-        title: text,
-        elapsedLabel: "0:01",
-        origin: "user",
-        steps: [
-          { id: "s1", label: `Heard "${text}"`, status: "done", elapsedLabel: "0.0 s" },
-          { id: "s2", label: mode === "dry-run" ? "Planning dry run" : "Checking safety gate", status: "active" },
-        ],
-      },
-    }));
-    void submitTask(text, mode);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        statusLabel: "Working",
+        statusTone: "active",
+        activeTask: {
+          id: `t_${Date.now()}`,
+          title: text,
+          elapsedLabel: "0:01",
+          origin: "user",
+          steps: [
+            { id: "s1", label: `Heard "${text}"`, status: "done", elapsedLabel: "0.0 s" },
+            { id: "s2", label: mode === "dry-run" ? "Planning dry run" : "Checking safety gate", status: "active" },
+          ],
+        },
+      }));
+      return;
+    }
+    void submitTask(text, mode)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleStop = () => {
-    setSnap((prev) => ({
-      ...prev,
-      activeTask: null,
-      statusLabel: "Stopped",
-      statusTone: "paused",
-      micActive: false,
-    }));
-    void stopActiveTask();
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        activeTask: null,
+        statusLabel: "Stopped",
+        statusTone: "paused",
+        micActive: false,
+      }));
+      return;
+    }
+    void stopActiveTask()
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleSaveKey = (provider: string, key: string) => {
-    setSnap((prev) => ({
-      ...prev,
-      hasKeyForProvider: { ...prev.hasKeyForProvider, [provider]: true },
-    }));
-    void saveApiKey(provider, key);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        hasKeyForProvider: { ...prev.hasKeyForProvider, [provider]: true },
+      }));
+      return;
+    }
+    void saveApiKey(provider, key)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
+  };
+
+  const handleDeleteKey = (provider: string) => {
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        hasKeyForProvider: { ...prev.hasKeyForProvider, [provider]: false },
+      }));
+      return;
+    }
+    void deleteApiKey(provider)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleInstallSpeech = (id: LocalSpeechModel["id"]) => {
-    setSnap((prev) => ({
-      ...prev,
-      speechModels: prev.speechModels.map((m) => (m.id === id ? { ...m, status: "installed" } : m)),
-    }));
-    void installSpeechModel(id);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        speechModels: prev.speechModels.map((m) => (m.id === id ? { ...m, status: "installed" } : m)),
+      }));
+      return;
+    }
+    void installSpeechModel(id).catch(reportError);
   };
 
   const handleRemoveSpeech = (id: LocalSpeechModel["id"]) => {
-    setSnap((prev) => ({
-      ...prev,
-      speechModels: prev.speechModels.map((m) => (m.id === id ? { ...m, status: "missing" } : m)),
-    }));
-    void removeSpeechModel(id);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        speechModels: prev.speechModels.map((m) => (m.id === id ? { ...m, status: "missing" } : m)),
+      }));
+      return;
+    }
+    void removeSpeechModel(id).catch(reportError);
   };
 
   const handleConfirm = (confirmId: string, approved: boolean) => {
-    setSnap((prev) => ({
-      ...prev,
-      confirm: null,
-      statusLabel: approved ? "Running" : "Cancelled",
-      statusTone: approved ? "active" : "ready",
-    }));
-    void replyConfirm(confirmId, approved);
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({
+        ...prev,
+        confirm: null,
+        statusLabel: approved ? "Running" : "Cancelled",
+        statusTone: approved ? "active" : "ready",
+      }));
+      return;
+    }
+    void replyConfirm(confirmId, approved)
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleClearDrawings = () => {
-    setSnap((prev) => ({ ...prev, drawings: [] }));
-    void clearDrawings();
+    if (!isTauriRuntime()) {
+      setSnap((prev) => ({ ...prev, drawings: [] }));
+      return;
+    }
+    void clearDrawings()
+      .then(() => refreshFromBackend())
+      .catch(reportError);
   };
 
   const handleRestoreDrawings = () => {
@@ -213,7 +298,24 @@ export default function App() {
       </Show>
 
       <Show when={kind() === "onboarding"}>
-        <div class="flex min-h-screen items-center justify-center bg-hd-void p-4">
+        <div class="flex min-h-screen flex-col items-center justify-center gap-2 bg-hd-void p-4">
+          <Show when={snap().answerIsProblem && snap().answer}>
+            {(msg) => (
+              <div
+                role="alert"
+                class="flex w-full max-w-[700px] items-center justify-between gap-3 rounded-[8px] border border-hd-cutaway/40 bg-hd-cutaway/12 px-3 py-2 text-[11px] text-hd-ink"
+              >
+                <span class="min-w-0 truncate">{msg()}</span>
+                <button
+                  type="button"
+                  onClick={handleDismissAnswer}
+                  class="shrink-0 text-[10.5px] font-medium text-hd-ink2 hover:text-hd-ink cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </Show>
           <OnboardingView
             snapshot={snap()}
             onSaveKey={handleSaveKey}
@@ -229,7 +331,24 @@ export default function App() {
       </Show>
 
       <Show when={kind() === "settings"}>
-        <div class="flex min-h-screen items-center justify-center bg-hd-void p-4">
+        <div class="flex min-h-screen flex-col items-center justify-center gap-2 bg-hd-void p-4">
+          <Show when={snap().answerIsProblem && snap().answer}>
+            {(msg) => (
+              <div
+                role="alert"
+                class="flex w-full max-w-[740px] items-center justify-between gap-3 rounded-[8px] border border-hd-cutaway/40 bg-hd-cutaway/12 px-3 py-2 text-[11px] text-hd-ink"
+              >
+                <span class="min-w-0 truncate">{msg()}</span>
+                <button
+                  type="button"
+                  onClick={handleDismissAnswer}
+                  class="shrink-0 text-[10.5px] font-medium text-hd-ink2 hover:text-hd-ink cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+          </Show>
           <Show
             when={!showHistoryInSettings()}
             fallback={
@@ -244,6 +363,7 @@ export default function App() {
               onUpdate={patchSettings}
               onModeChange={handleMode}
               onSaveKey={handleSaveKey}
+              onDeleteKey={handleDeleteKey}
               onInstallSpeech={handleInstallSpeech}
               onRemoveSpeech={handleRemoveSpeech}
               onCopyReport={() => void copyDiagnosticReport()}
@@ -282,6 +402,7 @@ export default function App() {
           onSubmit={handleSubmit}
           onStop={handleStop}
           onSaveKey={handleSaveKey}
+          onDeleteKey={handleDeleteKey}
           onInstallSpeech={handleInstallSpeech}
           onRemoveSpeech={handleRemoveSpeech}
           onCopyReport={() => void copyDiagnosticReport()}

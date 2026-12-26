@@ -1362,12 +1362,26 @@ checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 name = "helldive-desktop"
 version = "0.1.0"
 dependencies = [
+ "helldive-privacy",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",
  "tauri-plugin-single-instance",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "helldive-lines"
+version = "0.1.0"
+
+[[package]]
+name = "helldive-privacy"
+version = "0.1.0"
+dependencies = [
+ "helldive-lines",
+ "regex",
  "windows-sys 0.101.0",
 ]
 
