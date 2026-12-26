@@ -15,7 +15,7 @@
 
 HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Project status:** Active early development (M0–M1). Core wire protocol, command parser, Layer 1–4 safety gate, and the Tauri v2 + SolidJS desktop UI are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, and live provider transport are being built next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
+> **Project status:** Active early development (M1). All seven core Rust crates (`protocol`, `lines`, `gate`, `privacy`, `decide`, `providers`, `storage` — **104 passing unit tests**) and the Tauri v2 + SolidJS desktop UI are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, SQLite `TaskStore`, and the brain orchestrator loop are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
 ## Key Principles
 
@@ -51,9 +51,10 @@ HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclus
 | `crates/protocol` | Wire envelopes (`SessionCreate`, `ClientEvent`, `BrainEvent`), command structs, binary media codec (`>BdI`, `16 MiB` cap), dyn-compatible async trait seams | Implemented | 21 |
 | `crates/lines` | Line-stream command parser, coordinate transforms (`Pixels` / `Norm1000`), key normalization, safe URL/`mailto:` validator, instant commands | Implemented | 21 |
 | `crates/gate` | Pure zero-I/O Layers 1–4 safety gate, shell de-obfuscation, backtrack-capped `fancy-regex` rules, target-aware policy | Implemented | 13 |
-| `crates/decide` | Fast safety/routing decider crate seam | Scaffolded | — |
-| `crates/privacy` | Frame masking and privacy policy crate seam | Scaffolded | — |
-| `crates/providers` | Model adapter crate seam | Scaffolded | — |
+| `crates/decide` | Offline `LocalDecider` (anchored to gate irreversible categories, scores `context` only) and `FakeDecider` | Implemented | 3 |
+| `crates/privacy` | Secret scrubber, typed-text redactor, vault occlusion math, Private-mode PID-reuse checks, isolated Win32 inspector | Implemented | 13 |
+| `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Ollama` NDJSON, `FakeProvider`), shared `http`/`sse` helpers | Implemented | 21 |
+| `crates/storage` | 6+1 latency clocks, per-app notes, fenced in-session memory, safe UIA routines, opt-in JSONL telemetry, model catalog/picks, `TaskStore` trait, atomic writes | Implemented | 12 |
 | `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell (popover, onboarding, settings, history, overlay, confirmation pill, browser preview studio) | Implemented (mock IPC) | Build + Clippy |
 
 ## Repository Structure
@@ -83,7 +84,8 @@ HellDive/
 │   ├── lines/
 │   ├── privacy/
 │   ├── protocol/
-│   └── providers/
+│   ├── providers/
+│   └── storage/
 ├── Cargo.toml                     # Root Rust workspace (edition 2024, locked deps)
 ├── deny.toml                      # Dependency license/advisory policy
 ├── HELLDIVE_PLAN.md               # Master engineering, safety, CI/CD, and launch plan
