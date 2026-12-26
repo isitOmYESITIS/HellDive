@@ -1,14 +1,19 @@
 use std::fmt;
 
+use crate::iana_tlds::IANA_TLDS;
+
 /// Hard cap on `open` target length in Unicode scalar values (per specification).
 pub const MAX_OPEN_CHARS: usize = 200;
 
-/// Compact set of common verified ASCII TLDs used to promote bare domains.
+/// Sorted lowercase file extensions that also exist as IANA TLDs.
 ///
-/// TODO: generate full list from IANA's file (https://data.iana.org/TLD/tlds-alpha-by-domain.txt).
-const COMPACT_IANA_TLDS: &[&str] = &[
-    "ai", "app", "au", "ca", "co", "com", "de", "dev", "edu", "eu", "fr", "gov", "in", "info",
-    "io", "jp", "me", "net", "nl", "org", "sh", "so", "tv", "uk", "us", "xyz",
+/// Bare targets ending in these extensions (e.g. `"notes.md"`, `"backup.zip"`)
+/// stay [`OpenTarget::AppOrFolder`] instead of being promoted to `https://`.
+/// Explicit `http://` / `https://` URLs using these TLDs are still allowed.
+/// Popular domain TLDs (`com`, `net`, `org`, `io`, `ai`, `app`, `in`, etc.)
+/// are intentionally never excluded.
+pub const EXCLUDED_FILE_EXT_TLDS: &[&str] = &[
+    "cab", "java", "map", "md", "mobi", "mov", "pid", "py", "rs", "sh", "tf", "zip",
 ];
 
 /// Validated target for an `open` command.
@@ -66,7 +71,8 @@ impl std::error::Error for OpenError {}
 /// - Strips a single spoken trailing period (`"Amazon.com."` -> `amazon.com`,
 ///   `"Notes."` -> `Notes`).
 /// - Promotes bare domains to `https://` **only** when their last label is in
-///   [`COMPACT_IANA_TLDS`]. Unknown TLDs are never promoted to a URL.
+///   the embedded IANA TLD list ([`crate::iana_tlds::IANA_TLDS`]) and not in
+///   [`EXCLUDED_FILE_EXT_TLDS`]. Unknown TLDs are never promoted to a URL.
 /// - Refuses `mailto:` when `private_mode` is `true`.
 pub fn validate_open_target(raw: &str, private_mode: bool) -> Result<OpenTarget, OpenError> {
     if raw.chars().any(char::is_control) {
@@ -230,7 +236,13 @@ fn try_promote_bare_domain(candidate: &str) -> Option<String> {
     }
 
     let tld_lower = tld.to_ascii_lowercase();
-    if !COMPACT_IANA_TLDS.contains(&tld_lower.as_str()) {
+    if EXCLUDED_FILE_EXT_TLDS
+        .binary_search(&tld_lower.as_str())
+        .is_ok()
+    {
+        return None;
+    }
+    if IANA_TLDS.binary_search(&tld_lower.as_str()).is_err() {
         return None;
     }
 
@@ -385,5 +397,97 @@ mod tests {
             validate_open_target("Notepad\nrm", false),
             Err(OpenError::ControlChar)
         );
+    }
+
+    #[test]
+    fn iana_tld_table_and_exclusions_are_sorted_and_ascii() {
+        assert!(super::IANA_TLDS.len() > 1000);
+        for pair in super::IANA_TLDS.windows(2) {
+            assert!(pair[0] < pair[1], "IANA_TLDS not strictly sorted: {pair:?}");
+        }
+        assert!(
+            super::IANA_TLDS
+                .iter()
+                .all(|t| !t.is_empty() && t.is_ascii() && *t == t.to_ascii_lowercase())
+        );
+
+        for pair in super::EXCLUDED_FILE_EXT_TLDS.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "EXCLUDED_FILE_EXT_TLDS not strictly sorted: {pair:?}"
+            );
+        }
+        for ext in super::EXCLUDED_FILE_EXT_TLDS {
+            assert!(
+                super::IANA_TLDS.binary_search(ext).is_ok(),
+                "excluded extension `{ext}` is not in IANA_TLDS"
+            );
+        }
+        for protected in ["com", "net", "org", "io", "ai", "app", "in"] {
+            assert!(
+                super::EXCLUDED_FILE_EXT_TLDS
+                    .binary_search(&protected)
+                    .is_err(),
+                "popular TLD `{protected}` must never be excluded"
+            );
+            assert!(super::IANA_TLDS.binary_search(&protected).is_ok());
+        }
+    }
+
+    #[test]
+    fn keeps_excluded_file_extensions_as_files_but_allows_explicit_urls_and_full_tlds() {
+        let files = [
+            "notes.md",
+            "notes.md.",
+            "backup.zip",
+            "script.py",
+            "run.sh",
+            "main.rs",
+            "clip.mov",
+            "update.cab",
+            "Main.java",
+            "bundle.js.map",
+            "book.mobi",
+            "server.pid",
+            "main.tf",
+        ];
+        for file in files {
+            let expected = file.strip_suffix('.').unwrap_or(file);
+            assert_eq!(
+                validate_open_target(file, false),
+                Ok(OpenTarget::AppOrFolder(expected.to_owned())),
+                "file `{file}` must not be promoted to a URL"
+            );
+        }
+
+        // Explicit schemes remain allowed even on excluded TLDs.
+        assert_eq!(
+            validate_open_target("https://example.sh/docs", false),
+            Ok(OpenTarget::Url("https://example.sh/docs".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("https://example.zip", false),
+            Ok(OpenTarget::Url("https://example.zip".to_owned()))
+        );
+        assert_eq!(
+            validate_open_target("https://example.rs/book", false),
+            Ok(OpenTarget::Url("https://example.rs/book".to_owned()))
+        );
+
+        // Full IANA TLDs outside the old compact list now promote properly.
+        for domain in [
+            "example.museum",
+            "example.aero",
+            "example.tech",
+            "example.in",
+            "claude.ai",
+            "pages.dev",
+        ] {
+            assert_eq!(
+                validate_open_target(domain, false),
+                Ok(OpenTarget::Url(format!("https://{domain}"))),
+                "expected `{domain}` to promote"
+            );
+        }
     }
 }
