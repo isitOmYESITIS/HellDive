@@ -12,7 +12,7 @@ python scripts/gen_licenses.py
 
 Sources:
 
-- Root Rust workspace (`Cargo.lock`): **188** third-party crate entries
+- Root Rust workspace (`Cargo.lock`): **194** third-party crate entries
 - Tauri desktop Rust workspace (`apps/desktop/src-tauri/Cargo.lock`): **425** third-party crate entries
 - Desktop npm dependencies (`apps/desktop/package-lock.json`): **199** package entries
 - Bundled third-party assets (`apps/desktop/public/cursors/`, `apps/desktop/public/fonts/`): **2** entries
@@ -33,8 +33,8 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 
 | License Expression | Entry Count |
 | --- | ---: |
-| MIT | 293 |
-| MIT OR Apache-2.0 | 288 |
+| MIT | 294 |
+| MIT OR Apache-2.0 | 293 |
 | Apache-2.0 OR MIT | 73 |
 | Unicode-3.0 | 36 |
 | Zlib OR Apache-2.0 OR MIT | 18 |
@@ -191,6 +191,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `serde_core` | `1.0.230` | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `serde_derive` | `1.0.230` | MIT OR Apache-2.0 | https://github.com/serde-rs/serde |
 | `serde_json` | `1.0.157` | MIT OR Apache-2.0 | https://github.com/serde-rs/json |
+| `serde_spanned` | `1.1.3` | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `shlex` | `2.0.1` | MIT OR Apache-2.0 | https://github.com/comex/rust-shlex |
 | `simd_cesu8` | `1.2.1` | Apache-2.0 OR MIT | https://github.com/seancroach/simd_cesu8 |
 | `simdutf8` | `0.1.5` | MIT OR Apache-2.0 | https://github.com/rusticstuff/simdutf8 |
@@ -213,6 +214,10 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `tokio-macros` | `2.7.2` | MIT | https://github.com/tokio-rs/tokio |
 | `tokio-rustls` | `0.26.6` | MIT OR Apache-2.0 | https://github.com/rustls/tokio-rustls |
 | `tokio-util` | `0.7.20` | MIT | https://github.com/tokio-rs/tokio |
+| `toml` | `1.2.3+spec-1.1.0` | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
+| `toml_datetime` | `1.1.3+spec-1.1.0` | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
+| `toml_parser` | `1.1.7+spec-1.1.0` | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
+| `toml_writer` | `1.2.0+spec-1.1.0` | MIT OR Apache-2.0 | https://github.com/toml-rs/toml |
 | `tower` | `0.5.3` | MIT | https://github.com/tower-rs/tower |
 | `tower-http` | `0.6.11` | MIT | https://github.com/tower-rs/tower-http |
 | `tower-layer` | `0.3.3` | MIT | https://github.com/tower-rs/tower |
@@ -255,6 +260,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `windows_x86_64_gnu` | `0.52.6` | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows_x86_64_gnullvm` | `0.52.6` | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
 | `windows_x86_64_msvc` | `0.52.6` | MIT OR Apache-2.0 | https://github.com/microsoft/windows-rs |
+| `winnow` | `1.0.5` | MIT | https://github.com/winnow-rs/winnow |
 | `writeable` | `0.6.4` | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `yoke` | `0.8.4` | Unicode-3.0 | https://github.com/unicode-org/icu4x |
 | `yoke-derive` | `0.8.4` | Unicode-3.0 | https://github.com/unicode-org/icu4x |

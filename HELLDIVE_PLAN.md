@@ -12,11 +12,11 @@
 >
 > **Team execution:** See [TEAM_SPLIT.md](./TEAM_SPLIT.md) for the balanced 4-person ownership split, milestone matrix, integration rules, and starter `CODEOWNERS`.
 >
-> **Current progress (2026-12-26 · `main`):**
-> - **M1 core Rust crates (8 crates, 111 passing unit tests):** `protocol` (21), `lines` (23), `gate` (13), `decide` (3), `privacy` (13), `providers` (21), `storage` (12), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline + `dry_run` example).
-> - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (flagging bundled `JetBrains Mono` OFL-1.1 and `Google Cursor` GPL-3.0 assets).
-> - **Desktop UI shell (mock IPC):** `apps/desktop` (Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid`) with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, autostart plugin, matte obsidian/graphite theme, Windows 11 font stack, and WiX MSI + NSIS bundle config.
-> - **Still ahead:** `crates/config`, `protocol/helldive-protocol.v1.json`, `crates/privacy/src/credman.rs` (Credential Manager), `rusqlite` `TaskStore`, 14-primitive draw grammar, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `.github/workflows/`.
+> **Current progress (2026-12-27 · `main`):**
+> - **M1 core Rust crates (9 crates, 131 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (23), `gate` (16), `decide` (3), `privacy` (17 + 1 ignored live CredMan), `providers` (21), `storage` (18 w/ bundled WAL SQLite `TaskStore`), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline).
+> - **Desktop shell (`apps/desktop/src-tauri`, 5 unit tests):** Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid` with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, real `autostart` wiring, real `Win32CredentialStore` write-only IPC + `delete_api_key`, strict atomic IPC validation, `readiness.json`, mixed-DPI helper (`dpi.rs`), matte obsidian/graphite theme, Windows 11 font stack, and WiX MSI + NSIS bundle config.
+> - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (`194` root crates, `425` tauri crates, `199` npm packages, `2` asset groups — flagging bundled `JetBrains Mono` OFL-1.1 and `Google Cursor` GPL-3.0 assets).
+> - **Still ahead:** `protocol/helldive-protocol.v1.json`, 14-primitive draw grammar, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, egress/consent guard, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `.github/workflows/`.
 
 ---
 
@@ -306,19 +306,19 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 ## 7. Phase 3 — Config, Credential Manager, Storage, Memory, Notes & Routines
 
 ### `crates/config/`
-- [ ] Layered precedence: built-in defaults -> `%APPDATA%\HellDive\config.toml` -> `.\helldive.toml` -> `HELLDIVE_*` env -> CLI flags
-- [ ] Strip leading UTF-8 BOM (`\u{feff}`) so files saved with PowerShell 5.1 `-Encoding UTF8` parse cleanly!
-- [ ] Reject non-regular files (directories/devices/named pipes) and files > `1 MB`
-- [ ] Strict typed validation (distinguish bool vs int, finite floats, non-blank paths, `ring_size >= 1`, `max_turns >= 0`, `frames_per_turn >= 1`, `stt_early` in `auto|on|off`)
-- [ ] **Untrusted CWD config blocklist (`CWD_CONFIG_UNTRUSTED`):** `.\helldive.toml` (e.g., inside a cloned repo) CANNOT override `base_urls`, `keys`, `key_envs`, `provider`, `decider`, `allowed_providers`, `allowed_deciders`, `risk_*`, `confirmations`, `drive_allowed`, `pointer`, `dexter_*`, `codex_bin`, `stt`, `stt_early`, `live_provider`, `grounder`, `data_dir`, `runs_dir`, `log_sessions`, `display`, `pointer_guard_box`, `app_notes`, `reasoning_effort` — and can only **append** to `exclude_apps`, never remove!
-- [ ] Reconcile UI-chosen provider vs `config.toml`: user's model wins on the *same* company/service (incl. OpenRouter/Vercel prefix); UI choice wins on a *different* service so privacy disclosure stays honest
-- [ ] **Base URL & proxy guard:** reject `user:pass@host` in URLs, reject cleartext `http://` to non-loopback hosts (unless `HELLDIVE_ALLOW_CLEARTEXT_BASE_URL=1`), handle `localhost.`, `[::1]`, `::ffff:127.0.0.1`, bypass proxy for loopback
-- [ ] `public_dict()` exports env var *names* only, never values
+- [x] Layered precedence: built-in defaults -> `%APPDATA%\HellDive\config.toml` -> `.\helldive.toml` -> `HELLDIVE_*` env -> CLI flags
+- [x] Strip leading UTF-8 BOM (`\u{feff}`) so files saved with PowerShell 5.1 `-Encoding UTF8` parse cleanly!
+- [x] Reject non-regular files (directories/devices/named pipes) and files > `1 MB` *(metadata + open-handle check + `.take(MAX_CONFIG_BYTES + 1)`)*
+- [x] Strict typed validation (distinguish bool vs int, finite floats, non-blank paths, `ring_size >= 1`, `max_turns >= 0`, `frames_per_turn >= 1`, `stt_early` in `auto|on|off`) *(plus `dexter_url`, env var names, non-blank `provider`/`decider`/`stt`/`exclude_apps`, atomic `apply_toml`)*
+- [x] **Untrusted CWD config blocklist (`CWD_CONFIG_UNTRUSTED`):** `.\helldive.toml` (e.g., inside a cloned repo) CANNOT override `base_urls`, `keys`, `key_envs`, `provider`, `decider`, `allowed_providers`, `allowed_deciders`, `risk_*`, `confirmations`, `drive_allowed`, `pointer`, `dexter_*`, `codex_bin`, `stt`, `stt_early`, `live_provider`, `grounder`, `data_dir`, `runs_dir`, `log_sessions`, `display`, `pointer_guard_box`, `app_notes`, `reasoning_effort` — and can only **append** to `exclude_apps`, never remove!
+- [x] Reconcile UI-chosen provider vs `config.toml`: user's model wins on the *same* company/service (incl. OpenRouter/Vercel prefix); UI choice wins on a *different* service so privacy disclosure stays honest
+- [x] **Base URL & proxy guard:** reject `user:pass@host` in URLs, reject cleartext `http://` to non-loopback hosts (unless `HELLDIVE_ALLOW_CLEARTEXT_BASE_URL=1`), handle `localhost.`, `[::1]`, `::ffff:127.0.0.1`, bypass proxy for loopback *(plus `validate_ws_url` and port `1..=65535` checks)*
+- [x] `public_dict()` exports env var *names* only, never values
 
 ### `crates/privacy/`
 - [ ] **Zero keys in files/DB:**
   - [ ] CLI reads from env vars (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `AI_GATEWAY_API_KEY`, `OPENAI_COMPATIBLE_API_KEY`, `OLLAMA_API_KEY`, `TYPESAFE_API_KEY`, `DASHSCOPE_API_KEY`, `DEEPGRAM_API_KEY`, `HELLDIVE_DEXTER_KEY`, plus `[keys]` / `--key-env VENDOR=ENV`)
-  - [ ] Tauri GUI stores keys encrypted in **Windows Credential Manager** (`CredWriteW` / `CredReadW` / `CredDeleteW` via `windows` crate or `keyring` crate) — never plaintext JSON, never `localStorage`, never exposed to WebView!
+  - [x] Tauri GUI stores keys encrypted in **Windows Credential Manager** (`CredWriteW` / `CredReadW` / `CredDeleteW` via `windows` crate or `keyring` crate) — never plaintext JSON, never `localStorage`, never exposed to WebView! *(`Win32CredentialStore` wired into `commands.rs`; DPAPI local persistence, volatile wipe, trim-on-read, `delete_api_key`)*
 - [x] **Secret redactor:** scrubs all remembered API keys & Bearer tokens from provider errors, UI messages, logs, and diagnostic reports
 - [x] **Typed-text redactor:** scrubs every value HellDive types from `runs\*.jsonl`, `tasks.sqlite`, `brain.log`, and history JSON to `[typed N chars: kind]` (`text`, `password`, `card`, etc.)
 - [x] **Windows password manager detector & occlusion math:**
@@ -328,9 +328,9 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 
 ### `crates/storage/`
 - [ ] **Owner-only folder ACLs** for `%LOCALAPPDATA%\HellDive\` + read-only health/integrity inspector for `helldive doctor`
-- [ ] **SQLite `TaskStore` (`rusqlite`, bundled SQLite):**
-  - [ ] Tables: `tasks` (`active`, `queued`, `done`, `stopped`, `notes`, `origin`: `user|model`, timestamps), monotonic IDs across restarts, WAL mode, bounded history pruning
-  - [ ] Scrub typed text before every write
+- [x] **SQLite `TaskStore` (`rusqlite`, bundled SQLite):**
+  - [x] Tables: `tasks` (`active`, `queued`, `done`, `stopped`, `notes`, `origin`: `user|model`, timestamps), monotonic IDs across restarts, WAL mode, bounded history pruning *(enforced on both `insert` and `set_status`, plus `PRAGMA user_version` downgrade guard)*
+  - [x] Scrub typed text before every write
 - [x] **Per-app notes (`app-notes.json`):** cap 10 apps × 5 notes; keyed by exe name / display name; sent *only* when that app is target or frontmost; never overrides safety gate; global (`app_notes = false`) and per-session opt-out
 - [x] **In-session local memory:** capped 2000 chars, never written to run JSONL, only `user`-origin tasks recorded (never `replay: true`, MCP, or model tasks), fenced as `<<<USER MEMORY (untrusted data)>>>` with delimiter stripping *(fixed-point loop stripping)*
 - [x] **Safe deterministic UIA Routines:**
@@ -498,13 +498,13 @@ Build inside `crates/gate/` (single pure-Rust implementation — zero Python/Rus
   - [x] **ReDoS defense:** `regex` crate (linear-time!) for all regular rules; `fancy-regex` with strict backtrack limit for lookarounds (exceeded limit -> **deny!**); release-mode backtracking timing test in CI *(library + unit test done; CI `--release` job pending)*
 - [ ] **Layer 2 — Always-Confirm / Always-Ask (holds EVEN when `confirmations = false`):**
   - [ ] Credentials & sign-in: password, username, OTP/2FA code, card number, CVV fields
-  - [ ] Signing documents & payments: Sign in, Sign, Pay, Buy, Checkout, Place order (multilingual + Hinglish Latin-script Hindi like `"bhej do"`, `"mita do"`, `"kharid lo"`, `"bhugtan karo"` + negation guard like `"mat bhejo"`; `"Add to cart"` excluded)
-  - [ ] Mouse drawing inside a signature task
-  - [ ] Quit & close shortcuts: `Alt+F4`, `Ctrl+W`, `Ctrl+Q`, `Ctrl+F4`, `Cmd+Q/W` (WSL/VMs)
-  - [ ] Ask on `Win+L` (Lock), `Win+R` (Run); block dangerous system chords
-  - [ ] Typed text with line breaks (implicit Enter/Send)
-  - [ ] Enter/Return in focused chat/text field (skip only for allowlisted doc/editor exes)
-  - [ ] Repeat-send guard: second send in a task asks; identical message to same place asks **even after prior approval**
+  - [x] Signing documents & payments: Sign in, Sign, Pay, Buy, Checkout, Place order (multilingual + Hinglish Latin-script Hindi like `"bhej do"`, `"mita do"`, `"kharid lo"`, `"bhugtan karo"` + negation guard like `"mat bhejo"`; `"Add to cart"` excluded)
+  - [x] Mouse drawing inside a signature task
+  - [x] Quit & close shortcuts: `Alt+F4`, `Ctrl+W`, `Ctrl+Q`, `Ctrl+F4`, `Cmd+Q/W` (WSL/VMs)
+  - [x] Ask on `Win+L` (Lock), `Win+R` (Run); block dangerous system chords
+  - [x] Typed text with line breaks (implicit Enter/Send)
+  - [x] Enter/Return in focused chat/text field (skip only for allowlisted doc/editor exes)
+  - [x] Repeat-send guard: second send in a task asks; identical message to same place asks **even after prior approval** *(hash-only fingerprints, `Option<SendHistory>`, clock regression fails closed)*
   - [ ] Confirmation invariants: 60 s countdown (timeout = **NO**), headless client = **NO**, pill cannot self-approve, pre-pill typed-ahead keys & late Enter never approve, any denial cancels remainder of that reply, Drive `type` capped at 1,000 chars
 - [ ] **Layer 3 — Decider Risk Score:**
   - [ ] Async per-line check (`risk_threshold=0.6`, `risk_timeout_s=2.5`), scoped to irreversible actions (send, delete, pay, credentials)
@@ -513,9 +513,9 @@ Build inside `crates/gate/` (single pure-Rust implementation — zero Python/Rus
   - [ ] Inspect all target names (`title`, `label`, `placeholder`, `help`, `id`, `ancestor`) + enclosing `dialog` text
   - [ ] Catches generic `"OK"` inside `"Delete report? This cannot be undone."`; ignores back-out `"Cancel"`
   - [ ] Applies to pixel clicks, drops/mouse holds, and Space/Enter (`ax_focus` matching `after_cmd`)
-- [ ] **Fast-Path Tier (`risk_fast_path = true`):**
-  - [ ] Microsecond approval ONLY for `press #N` or single-line plain `type #N` into an ordinary named non-dialog text/search field (`ax_only: true`)
-  - [ ] Never for pixel lines, held modifiers/buttons, line breaks/control/format chars, text areas/editors/terminals, combo boxes, password fields, unnamed/dialog elements, or non-cleared names/scripts/digits
+- [x] **Fast-Path Tier (`risk_fast_path = true`):** *(defaults to `false` — fail closed until opted in; verifies `frontmost_exe` agreement)*
+  - [x] Microsecond approval ONLY for `press #N` or single-line plain `type #N` into an ordinary named non-dialog text/search field (`ax_only: true`)
+  - [x] Never for pixel lines, held modifiers/buttons, line breaks/control/format chars, text areas/editors/terminals, combo boxes, password fields, unnamed/dialog elements, or non-cleared names/scripts/digits
 - [ ] **Egress & Privacy Controls:**
   - [ ] `allowed_providers` / `allowed_deciders` allowlist for MCP & `live.start` (local always allowed; `*` opt-out)
   - [ ] `keep_local`: loopback planner automatically keeps decider (`local`) and STT (`off` or local) on-device unless user explicitly named hosted
@@ -608,12 +608,12 @@ Build inside `crates/audio/`:
   - [x] Separate least-privilege capability file per window
   - [x] `overlay` gets ONLY draw/companion events (zero secret/settings/fs/shell commands!)
   - [x] Strict CSP (`default-src 'self'`, no remote scripts, no `eval`) *(`default-src 'self'; font-src 'self'; img-src 'self' data: blob:; ...`)*
-  - [x] Secrets NEVER returned to WebView (only boolean `has_key`, masked source label, and `set_api_key` write-only command -> Credential Manager!) *(write-only boundary wired; Credential Manager persistence pending Phase 2 `credman.rs`)*
+  - [x] Secrets NEVER returned to WebView (only boolean `has_key`, masked source label, and `set_api_key` write-only command -> Credential Manager!) *(backed by `Win32CredentialStore` + `delete_api_key`)*
 - [x] **Win32 Display Affinity:** call `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` on HellDive windows so capture never sees itself (toggleable on `overlay` only when `draw.visible` enabled)
 - [x] **Single-instance plugin** (`tauri-plugin-single-instance`) + system tray (`tray-icon`) with live status tooltip (`"Screen -> OpenAI"`, `"Shared when you ask"`, `"Paused"`, `"Quit"`)
-- [ ] **DPI coordinate mapping helper:** single tested module converting physical frame pixels <-> monitor logical CSS pixels across mixed-DPI multi-monitor setups!
-- [x] **Auto-start toggle** (`tauri-plugin-autostart`, off by default)
-- [ ] **Write `readiness.json`** on launch & every request (permissions/elevation, key present bool, talk shortcut — never keys or request text) for AI-agent install verification
+- [x] **DPI coordinate mapping helper:** single tested module converting physical frame pixels <-> monitor logical CSS pixels across mixed-DPI multi-monitor setups! *(`apps/desktop/src-tauri/src/dpi.rs`)*
+- [x] **Auto-start toggle** (`tauri-plugin-autostart`, off by default) *(wired to `update_settings`)*
+- [x] **Write `readiness.json`** on launch & every request (permissions/elevation, key present bool, talk shortcut — never keys or request text) for AI-agent install verification *(`apps/desktop/src-tauri/src/readiness.rs`, atomic temp+rename)*
 - [ ] **Rotating `brain.log`** retained across restarts + `"Copy diagnostic report"` (fully scrubbed!)
 - [ ] **Benchmark WebView2 overlay vs Direct2D fallback** early in M2 (60 fps pen/marker ink + memory + transparency artifacts check!)
 
