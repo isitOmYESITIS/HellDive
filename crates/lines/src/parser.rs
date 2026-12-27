@@ -246,6 +246,9 @@ pub enum ParseError {
         max: usize,
     },
     InvalidStepNumber,
+    ControlCharInDrawText {
+        verb: &'static str,
+    },
 }
 
 impl fmt::Display for ParseError {
@@ -298,6 +301,9 @@ impl fmt::Display for ParseError {
                 )
             }
             Self::InvalidStepNumber => write!(f, "step number must be in 1..=99"),
+            Self::ControlCharInDrawText { verb } => {
+                write!(f, "draw command `{verb}` text contains control characters")
+            }
         }
     }
 }

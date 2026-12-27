@@ -597,13 +597,16 @@ fn parse_step(rest: &str) -> Result<(DrawPrimitive, DrawOptions), ParseError> {
     let y = parse_non_negative_coord(it.next_bare(), "step")?;
 
     let (opt_label, options) = parse_optional_text_and_options(it.remaining(), "step")?;
-    if let Some(ref lbl) = opt_label
-        && lbl.chars().count() > MAX_TEXT_CHARS
-    {
-        return Err(ParseError::TextTooLong {
-            verb: "step",
-            max_chars: MAX_TEXT_CHARS,
-        });
+    if let Some(ref lbl) = opt_label {
+        if lbl.chars().any(char::is_control) {
+            return Err(ParseError::ControlCharInDrawText { verb: "step" });
+        }
+        if lbl.chars().count() > MAX_TEXT_CHARS {
+            return Err(ParseError::TextTooLong {
+                verb: "step",
+                max_chars: MAX_TEXT_CHARS,
+            });
+        }
     }
     Ok((
         DrawPrimitive::Step {
@@ -633,10 +636,19 @@ where
     if text.is_empty() {
         return Err(ParseError::EmptyText { verb });
     }
+    let allow_multiline = verb == "card";
+    if has_disallowed_draw_control(&text, allow_multiline) {
+        return Err(ParseError::ControlCharInDrawText { verb });
+    }
     if text.chars().count() > max_chars {
         return Err(ParseError::TextTooLong { verb, max_chars });
     }
     Ok((build(x, y, text), options))
+}
+
+fn has_disallowed_draw_control(text: &str, allow_multiline: bool) -> bool {
+    text.chars()
+        .any(|c| c.is_control() && (!allow_multiline || !matches!(c, '\n' | '\r' | '\t')))
 }
 
 fn parse_erase(rest: &str) -> Result<(DrawPrimitive, DrawOptions), ParseError> {
@@ -647,12 +659,14 @@ fn parse_erase(rest: &str) -> Result<(DrawPrimitive, DrawOptions), ParseError> {
     if let Some(id_raw) = first.strip_prefix('@') {
         it.next_bare();
         let id = validate_draw_id(id_raw)?;
-        let options = parse_draw_options(it.remaining(), "erase")?;
+        if !it.remaining().is_empty() {
+            return Err(ParseError::UnexpectedTrailingToken { verb: "erase" });
+        }
         return Ok((
             DrawPrimitive::Erase {
                 target: EraseTarget::Id(id),
             },
-            options,
+            DrawOptions::default(),
         ));
     }
 
@@ -674,6 +688,9 @@ fn parse_answer(rest: &str) -> Result<(DrawPrimitive, DrawOptions), ParseError> 
     let markdown = opt_md.ok_or(ParseError::MissingArgument { verb: "answer" })?;
     if markdown.is_empty() {
         return Err(ParseError::EmptyText { verb: "answer" });
+    }
+    if has_disallowed_draw_control(&markdown, true) {
+        return Err(ParseError::ControlCharInDrawText { verb: "answer" });
     }
     if markdown.chars().count() > MAX_ANSWER_CHARS {
         return Err(ParseError::TextTooLong {
@@ -1167,6 +1184,31 @@ mod tests {
             )
             .is_err()
         );
+
+        // Reject trailing tokens / duplicate ids on `erase @id` and control chars in draw text.
+        assert_eq!(
+            parse_line("erase @a @b", &mut sink),
+            Err(ParseError::UnexpectedTrailingToken { verb: "erase" })
+        );
+        assert_eq!(
+            parse_line("erase @a keep", &mut sink),
+            Err(ParseError::UnexpectedTrailingToken { verb: "erase" })
+        );
+        for bad_ctrl in [
+            "label 1 2 \"line1\\nline2\"",
+            "text 1 2 \"bad\x1b[31m\"",
+            "step 1 2 3 \"bad\0nul\"",
+            "card 1 2 \"bad\x07bell\"",
+            "answer \"bad\x1b[31m\"",
+        ] {
+            assert!(
+                matches!(
+                    parse_line(bad_ctrl, &mut sink),
+                    Err(ParseError::ControlCharInDrawText { .. })
+                ),
+                "expected ControlCharInDrawText for `{bad_ctrl}`"
+            );
+        }
     }
 
     #[test]
@@ -1213,6 +1255,12 @@ mod tests {
                 },
                 options: Default::default(),
             }))
+        );
+
+        let bad_pen_delta = parse_cmd("pen 500 500 1001 0");
+        assert_eq!(
+            convert_command_coords(&bad_pen_delta, CoordinateSpace::Norm1000, None, frame),
+            Err(CoordError::InvalidCoordinate)
         );
     }
 

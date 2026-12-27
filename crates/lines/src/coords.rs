@@ -404,10 +404,18 @@ fn convert_draw_coords(
                 }
                 let (pdx, pdy) = match space {
                     CoordinateSpace::Norm1000 => {
+                        if !(-1000.0..=1000.0).contains(&d.dx)
+                            || !(-1000.0..=1000.0).contains(&d.dy)
+                        {
+                            return Err(CoordError::InvalidCoordinate);
+                        }
                         (d.dx / 1000.0 * frame.width, d.dy / 1000.0 * frame.height)
                     }
                     CoordinateSpace::Pixels | CoordinateSpace::Auto => (d.dx, d.dy),
                 };
+                if !pdx.is_finite() || !pdy.is_finite() {
+                    return Err(CoordError::InvalidCoordinate);
+                }
                 converted.push(DrawDelta { dx: pdx, dy: pdy });
             }
             DrawPrimitive::Pen {
