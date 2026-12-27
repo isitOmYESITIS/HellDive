@@ -18,43 +18,60 @@ pub const ALLOW_CLEARTEXT_ENV: &str = "HELLDIVE_ALLOW_CLEARTEXT_BASE_URL";
 
 /// Validates a configured base URL and returns it with trailing slashes trimmed.
 pub fn validate_base_url(raw: &str, allow_cleartext_remote: bool) -> Result<String, String> {
+    validate_url_with_schemes(raw, "https", "http", allow_cleartext_remote)
+}
+
+/// Validates a WebSocket URL (`wss://`, or `ws://` on loopback unless
+/// `allow_cleartext_remote` is explicitly enabled).
+pub fn validate_ws_url(raw: &str, allow_cleartext_remote: bool) -> Result<String, String> {
+    validate_url_with_schemes(raw, "wss", "ws", allow_cleartext_remote)
+}
+
+fn validate_url_with_schemes(
+    raw: &str,
+    secure_scheme: &str,
+    cleartext_scheme: &str,
+    allow_cleartext_remote: bool,
+) -> Result<String, String> {
     let trimmed = raw.trim().trim_end_matches('/');
     if trimmed.is_empty()
         || trimmed
             .chars()
             .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
     {
-        return Err("base URL is empty or contains invalid characters".to_owned());
+        return Err("URL is empty or contains invalid characters".to_owned());
     }
 
     let Some((scheme, rest)) = trimmed.split_once("://") else {
-        return Err("base URL must include http:// or https:// scheme".to_owned());
+        return Err(format!(
+            "URL must include {cleartext_scheme}:// or {secure_scheme}:// scheme"
+        ));
     };
     let scheme_lower = scheme.to_ascii_lowercase();
-    if scheme_lower != "https" && scheme_lower != "http" {
-        return Err("base URL scheme must be https or http".to_owned());
+    if scheme_lower != secure_scheme && scheme_lower != cleartext_scheme {
+        return Err(format!(
+            "URL scheme must be {secure_scheme} or {cleartext_scheme}"
+        ));
     }
 
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     if authority.is_empty() {
-        return Err("base URL is missing a host".to_owned());
+        return Err("URL is missing a host".to_owned());
     }
     if authority.contains('@') {
-        return Err("base URL must not embed user:pass@ credentials".to_owned());
+        return Err("URL must not embed user:pass@ credentials".to_owned());
     }
 
-    let host =
-        extract_host(authority).ok_or_else(|| "malformed authority in base URL".to_owned())?;
+    let host = extract_host(authority).ok_or_else(|| "malformed authority in URL".to_owned())?;
     if host.is_empty() {
-        return Err("base URL is missing a host".to_owned());
+        return Err("URL is missing a host".to_owned());
     }
 
-    if scheme_lower == "http" && !is_loopback_host(host) && !allow_cleartext_remote {
-        return Err(
-            "cleartext http:// is allowed only for loopback hosts (set HELLDIVE_ALLOW_CLEARTEXT_BASE_URL=1 to override)"
-                .to_owned(),
-        );
+    if scheme_lower == cleartext_scheme && !is_loopback_host(host) && !allow_cleartext_remote {
+        return Err(format!(
+            "cleartext {cleartext_scheme}:// is allowed only for loopback hosts (set HELLDIVE_ALLOW_CLEARTEXT_BASE_URL=1 to override)"
+        ));
     }
 
     Ok(trimmed.to_owned())
@@ -107,7 +124,7 @@ fn extract_host(authority: &str) -> Option<&str> {
             return None;
         }
         if let Some(port) = after.strip_prefix(':')
-            && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()))
+            && !is_valid_port(port)
         {
             return None;
         }
@@ -120,13 +137,19 @@ fn extract_host(authority: &str) -> Option<&str> {
     }
 
     if let Some((host, port)) = authority.split_once(':') {
-        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+        if !is_valid_port(port) {
             return None;
         }
         return Some(host);
     }
 
     Some(authority)
+}
+
+fn is_valid_port(port: &str) -> bool {
+    !port.is_empty()
+        && port.bytes().all(|b| b.is_ascii_digit())
+        && port.parse::<u16>().is_ok_and(|p| p > 0)
 }
 
 #[cfg(test)]
@@ -177,5 +200,17 @@ mod tests {
         assert!(validate_base_url("https://api.openai.com\\evil", false).is_err());
         assert!(validate_base_url("ftp://example.com", false).is_err());
         assert!(validate_base_url("http://127.0.0.1:notaport", false).is_err());
+        assert!(validate_base_url("http://127.0.0.1:0", false).is_err());
+        assert!(validate_base_url("http://127.0.0.1:70000", false).is_err());
+        assert!(validate_base_url("http://[::1]:65536", false).is_err());
+
+        assert_eq!(
+            validate_ws_url("ws://127.0.0.1:9000/", false).unwrap(),
+            "ws://127.0.0.1:9000"
+        );
+        assert!(validate_ws_url("wss://dexter.example.com/ws", false).is_ok());
+        assert!(validate_ws_url("ws://dexter.example.com/ws", false).is_err());
+        assert!(validate_ws_url("https://dexter.example.com/ws", false).is_err());
+        assert!(validate_ws_url("wss://user:pass@dexter.example.com/ws", false).is_err());
     }
 }

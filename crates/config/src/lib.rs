@@ -25,6 +25,7 @@ pub mod url_guard;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use helldive_storage::strip_bom;
@@ -32,7 +33,7 @@ use serde::{Deserialize, Serialize};
 use toml::Value;
 
 pub use url_guard::{
-    ALLOW_CLEARTEXT_ENV, is_loopback_host, should_bypass_proxy, validate_base_url,
+    ALLOW_CLEARTEXT_ENV, is_loopback_host, should_bypass_proxy, validate_base_url, validate_ws_url,
 };
 
 /// Maximum accepted config file size (1 MiB).
@@ -180,7 +181,7 @@ impl Default for Config {
             app_notes: true,
             risk_threshold: 0.6,
             risk_timeout_s: 2.5,
-            risk_fast_path: true,
+            risk_fast_path: false,
             pointer: false,
             dexter_url: None,
             dexter_key_env: None,
@@ -239,8 +240,17 @@ impl Config {
         map
     }
 
-    /// Validates cross-field invariants and all base URLs.
+    /// Validates cross-field invariants and all base/WebSocket URLs.
     pub fn validate(&mut self) -> Result<(), ConfigError> {
+        for (field, val) in [
+            ("provider", self.provider.as_str()),
+            ("decider", self.decider.as_str()),
+            ("stt", self.stt.as_str()),
+        ] {
+            if val.trim().is_empty() {
+                return Err(invalid(field, "must not be blank"));
+            }
+        }
         if self.ring_size < 1 {
             return Err(invalid("ring_size", "must be >= 1"));
         }
@@ -259,6 +269,11 @@ impl Config {
         if !(320..=7680).contains(&self.max_width) {
             return Err(invalid("max_width", "must be between 320 and 7680"));
         }
+        if let Some(coords) = self.pointer_guard_box
+            && !coords.iter().all(|c| c.is_finite())
+        {
+            return Err(invalid("pointer_guard_box", "coordinates must be finite"));
+        }
         for (field, val) in [("data_dir", &self.data_dir), ("runs_dir", &self.runs_dir)] {
             if let Some(p) = val
                 && p.trim().is_empty()
@@ -266,13 +281,32 @@ impl Config {
                 return Err(invalid(field, "path must not be blank"));
             }
         }
+        for exe in &self.exclude_apps {
+            if exe.trim().is_empty() {
+                return Err(invalid("exclude_apps", "entries must not be blank"));
+            }
+        }
         for (vendor, env_name) in &self.key_envs {
-            if vendor.trim().is_empty() || env_name.trim().is_empty() {
+            if vendor.trim().is_empty() || !is_valid_env_name(env_name) {
                 return Err(invalid(
                     "key_envs",
-                    "vendor and env var name must be non-blank",
+                    "vendor and env var name must be non-blank (no whitespace, control chars, or `=`)",
                 ));
             }
+        }
+        if let Some(dexter_env) = &self.dexter_key_env
+            && !is_valid_env_name(dexter_env)
+        {
+            return Err(invalid(
+                "dexter_key_env",
+                "env var name must be non-blank (no whitespace, control chars, or `=`)",
+            ));
+        }
+
+        if let Some(ref dexter_url) = self.dexter_url {
+            let clean = validate_ws_url(dexter_url, self.allow_cleartext_base_url)
+                .map_err(|msg| invalid("dexter_url", &msg))?;
+            self.dexter_url = Some(clean);
         }
 
         let mut cleaned_urls = BTreeMap::new();
@@ -361,7 +395,20 @@ pub fn load_layered(
 /// Reads a regular TOML config file (<= 1 MB) and strips any leading UTF-8 BOM.
 pub fn read_config_file(path: &Path) -> Result<String, ConfigError> {
     let display = path.display().to_string();
-    let meta = fs::metadata(path).map_err(|e| ConfigError::Io {
+    // Check path metadata first so directories yield `NotRegularFile` on Windows
+    // (where `File::open` on a directory fails with access denied).
+    let path_meta = fs::metadata(path).map_err(|e| ConfigError::Io {
+        path: display.clone(),
+        message: e.to_string(),
+    })?;
+    if !path_meta.is_file() {
+        return Err(ConfigError::NotRegularFile(display));
+    }
+    let file = fs::File::open(path).map_err(|e| ConfigError::Io {
+        path: display.clone(),
+        message: e.to_string(),
+    })?;
+    let meta = file.metadata().map_err(|e| ConfigError::Io {
         path: display.clone(),
         message: e.to_string(),
     })?;
@@ -374,7 +421,20 @@ pub fn read_config_file(path: &Path) -> Result<String, ConfigError> {
             bytes: meta.len(),
         });
     }
-    let raw = fs::read_to_string(path).map_err(|e| ConfigError::Io {
+    let mut buf = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| ConfigError::Io {
+            path: display.clone(),
+            message: e.to_string(),
+        })?;
+    if buf.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(ConfigError::FileTooLarge {
+            path: display,
+            bytes: buf.len() as u64,
+        });
+    }
+    let raw = String::from_utf8(buf).map_err(|e| ConfigError::Io {
         path: display,
         message: e.to_string(),
     })?;
@@ -429,14 +489,23 @@ pub fn apply_toml(
         message: e.to_string(),
     })?;
 
+    let mut next = cfg.clone();
     for (key, val) in table {
         if untrusted_cwd && is_untrusted_cwd_key(&key) {
             return Err(ConfigError::UntrustedCwdKey { key });
         }
-        apply_key(cfg, &key, val, untrusted_cwd)?;
+        apply_key(&mut next, &key, val, untrusted_cwd)?;
     }
+    *cfg = next;
 
     Ok(())
+}
+
+fn is_valid_env_name(name: &str) -> bool {
+    !name.trim().is_empty()
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '=')
 }
 
 fn is_untrusted_cwd_key(key: &str) -> bool {
@@ -800,5 +869,60 @@ mod tests {
             reconcile_provider(Some("ollama:qwen"), "openai:gpt-5"),
             "ollama:qwen"
         );
+    }
+
+    #[test]
+    fn validates_dexter_env_names_defaults_and_atomic_apply() {
+        assert!(!Config::default().risk_fast_path);
+
+        let mut cfg = Config::default();
+        let err = apply_toml(
+            &mut cfg,
+            "helldive.toml",
+            "exclude_apps = [\"Tmp.exe\"]\nconfirmations = false\n",
+            true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            ConfigError::UntrustedCwdKey {
+                key: "confirmations".to_owned()
+            }
+        );
+        assert!(
+            cfg.exclude_apps.is_empty(),
+            "rejected TOML must not partially mutate cfg"
+        );
+
+        let mut bad_dexter = Config {
+            dexter_url: Some("ws://evil.example.com/ws".to_owned()),
+            ..Config::default()
+        };
+        assert!(bad_dexter.validate().is_err());
+
+        let mut ok_dexter = Config {
+            dexter_url: Some("ws://127.0.0.1:9000/".to_owned()),
+            ..Config::default()
+        };
+        ok_dexter.validate().expect("loopback ws ok");
+        assert_eq!(ok_dexter.dexter_url.as_deref(), Some("ws://127.0.0.1:9000"));
+
+        let mut bad_env = Config::default();
+        bad_env
+            .key_envs
+            .insert("openai".to_owned(), "OPENAI_API_KEY=sk-oops".to_owned());
+        assert!(bad_env.validate().is_err());
+
+        let mut blank_provider = Config {
+            provider: "   ".to_owned(),
+            ..Config::default()
+        };
+        assert!(blank_provider.validate().is_err());
+
+        let mut blank_excl = Config {
+            exclude_apps: vec!["   ".to_owned()],
+            ..Config::default()
+        };
+        assert!(blank_excl.validate().is_err());
     }
 }
