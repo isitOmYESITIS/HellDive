@@ -15,7 +15,7 @@
 
 HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Project status:** Active early development (M1). All nine core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain` — **131 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**5 unit tests**, real Windows Credential Manager IPC, `readiness.json`, DPI helper) are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, live brain orchestration, CLI/MCP, and CI/installers are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
+> **Project status:** Active early development (M1). All nine core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain` — **136 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**5 unit tests**, real Windows Credential Manager IPC, `readiness.json`, DPI helper) are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, live brain orchestration, CLI/MCP, and CI/installers are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
 ## Key Principles
 
@@ -50,7 +50,7 @@ HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclus
 | :--- | :--- | :--- | :---: |
 | `crates/protocol` | Wire envelopes (`SessionCreate`, `ClientEvent`, `BrainEvent`), command structs, binary media codec (`>BdI`, `16 MiB` cap), dyn-compatible async trait seams | Implemented | 21 |
 | `crates/config` | Layered TOML/env/CLI config (BOM-safe, TOCTOU-safe bounded read, atomic `apply_toml`), untrusted CWD blocklist, HTTP/WS URL & proxy-bypass guard, `config_demo` example | Implemented | 7 |
-| `crates/lines` | Line-stream command parser, coordinate transforms (`Pixels` / `Norm1000`), key normalization, safe URL/`mailto:` validator with embedded IANA TLD list (1,435 entries, file-extension exclusions), instant commands | Implemented | 23 |
+| `crates/lines` | Line-stream command parser, coordinate transforms (`Pixels` / `Norm1000`), 14-primitive draw grammar + `DrawLimiter` + fail-closed `GUIDE_VERBS` allowlist, key normalization, safe URL/`mailto:` validator with embedded IANA TLD list (1,435 entries), instant commands | Implemented | 28 |
 | `crates/gate` | Pure zero-I/O Layers 1–4 safety gate, shell de-obfuscation, Hinglish/negation rules, hash-only repeat-send guard, fail-closed fast-path tier, backtrack-capped `fancy-regex` rules | Implemented | 16 |
 | `crates/decide` | Offline `LocalDecider` (anchored to gate irreversible categories, scores `context` only) and `FakeDecider` | Implemented | 3 |
 | `crates/privacy` | Secret scrubber, typed-text redactor, Windows Credential Manager wrapper (write-only UI API, DPAPI local persistence, volatile wipe), vault occlusion math, Private-mode PID-reuse checks | Implemented | 17 (+1 ignored) |

@@ -13,10 +13,10 @@
 > **Team execution:** See [TEAM_SPLIT.md](./TEAM_SPLIT.md) for the balanced 4-person ownership split, milestone matrix, integration rules, and starter `CODEOWNERS`.
 >
 > **Current progress (2026-12-27 · `main`):**
-> - **M1 core Rust crates (9 crates, 131 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (23), `gate` (16), `decide` (3), `privacy` (17 + 1 ignored live CredMan), `providers` (21), `storage` (18 w/ bundled WAL SQLite `TaskStore`), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline).
+> - **M1 core Rust crates (9 crates, 136 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (28 w/ 14-primitive draw grammar, `DrawLimiter`, and fail-closed `GUIDE_VERBS` allowlist), `gate` (16 w/ expanded Hinglish rules), `decide` (3), `privacy` (17 + 1 ignored live CredMan), `providers` (21), `storage` (18 w/ bundled WAL SQLite `TaskStore`), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline).
 > - **Desktop shell (`apps/desktop/src-tauri`, 5 unit tests):** Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid` with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, real `autostart` wiring, real `Win32CredentialStore` write-only IPC + `delete_api_key`, strict atomic IPC validation, `readiness.json`, mixed-DPI helper (`dpi.rs`), matte obsidian/graphite theme, Windows 11 font stack, and WiX MSI + NSIS bundle config.
 > - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (`194` root crates, `425` tauri crates, `199` npm packages, `2` asset groups — flagging bundled `JetBrains Mono` OFL-1.1 and `Google Cursor` GPL-3.0 assets).
-> - **Still ahead:** `protocol/helldive-protocol.v1.json`, 14-primitive draw grammar, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, egress/consent guard, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `.github/workflows/`.
+> - **Still ahead:** `protocol/helldive-protocol.v1.json`, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, egress/consent guard, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `.github/workflows/`.
 
 ---
 
@@ -271,25 +271,25 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
   - [x] Separates prose lines (never executes prose)
   - [x] Verb aliases (`doubleclick`, `rightclick`, `hover`, `mouse_move`, `key`, `hotkey`, `keypress`, `sleep`, `finish`, `write`)
   - [x] Detects unterminated quotes / truncated trailing lines when hitting `max_tokens` (never runs partial command!)
-  - [x] Enforces hard caps: `MAX_WAIT_MS=10_000`, `MIN_COPY_PX=8`, `MAX_TYPE_CHARS=2_000` (`1_000` in Drive paced typing), `MAX_POINT_CHARS=200`, `MAX_OPEN_CHARS=200`, `MAX_LABEL_CHARS=120`, `MAX_ELEMENT_ID=100_000`, `MAX_STROKES_PER_TURN=6`, `MAX_STROKE_POINTS=40` *(draw stroke caps follow with draw grammar)*
+  - [x] Enforces hard caps: `MAX_WAIT_MS=10_000`, `MIN_COPY_PX=8`, `MAX_TYPE_CHARS=2_000` (`1_000` in Drive paced typing), `MAX_POINT_CHARS=200`, `MAX_OPEN_CHARS=200`, `MAX_LABEL_CHARS=120`, `MAX_ELEMENT_ID=100_000`, `MAX_STROKES_PER_TURN=6`, `MAX_STROKE_POINTS=40`
   - [x] Tracks `source` (raw model text) separately from `raw` (converted pixel coords)
   - [x] Registers typed text immediately with `privacy::typed_text` redactor *(via `TypedTextSink`)*
-- [ ] **Coordinate space conversion:**
+- [x] **Coordinate space conversion:**
   - [x] Support `auto | pixels | norm1000` (auto-handles Qwen3-VL / Qwen3.5 / Holo3.1 / Gemini 0–1000 grids -> physical frame pixels)
-  - [ ] Scale Guide strokes/shapes; clip boxes/highlights/ellipses/erase rects to frame; reject degenerate 1-pixel lines/arrows *(rect clipping implemented; draw shapes pending)*
+  - [x] Scale Guide strokes/shapes; clip boxes/highlights/ellipses/erase rects to frame; reject degenerate 1-pixel lines/arrows *(pen deltas bounded to `-1000..=1000` in `Norm1000`)*
 - [x] **Safe `open` target validator & IANA TLD list:**
   - [x] Allow only `http`, `https`, `mailto` (`subject` and `body` query params only) — reject `file:`, `javascript:`, `ms-*`, `shell:`, `cmd:`, etc.
   - [x] Embedded ASCII IANA TLD table so bare domains (`github.com/trending`) promote to `https://` *(1,435 entries + 12 excluded file extensions)*
   - [x] Strip single spoken trailing period (`"Open Amazon.com."` -> `amazon.com`, `"Open Notes."` -> app)
   - [x] Private mode: allow web links only in shared browser; refuse `mailto` drafts
 - [ ] **Guide mode hard allowlist (`GUIDE_VERBS`):**
-  - [ ] Only `say`, `done`, `note`, `task`, `wait`, `inspect`, `point_at`, `el_point`, and draw verbs
-  - [ ] Enforced in BOTH brain and executor (fail-closed: any newly added verb is refused by default)
+  - [x] Only `say`, `done`, `note`, `task`, `wait`, `inspect`, `point_at`, `el_point`, and draw verbs
+  - [ ] Enforced in BOTH brain and executor (fail-closed: any newly added verb is refused by default) *(`check_guide_command` exhaustive match implemented in `crates/lines/src/guide.rs`; wiring into live brain/executor pending)*
 - [ ] **Full 14-primitive Drawing & Annotation grammar:**
-  - [ ] `box`/`highlight`, `circle`, `ellipse`, `line`, `arrow`, `stroke` (2–48 pts), `step` (1–99), `label` (1–120 chars), `card` (<= 600 chars, `\n`), `text`, `pen`/`marker` (1–64 relative deltas), `erase` (`@id` or rect), `clear`, `answer` (markdown card <= 4000 chars); optional `ink ` prefix
-  - [ ] Options: `@id` (`[A-Za-z0-9_-]{1,24}`), `color` (15 named + `#RRGGBB[AA]`), `keep`, `icon` (Lucide icon name instead of SF Symbols!), `width` (1–24 pt), `speed` (`slow|normal|fast` or 50–4000 pt/s), `straight`
-  - [ ] Brain limits: max 12/turn, 24 per 10 s, 8 kept, 2 answer cards/turn
-  - [ ] Overlay limits: max 24 on screen (evict oldest non-kept), 8 kept (`draw_limit`), block over secure fields (`draw_secure_field`), respect user pause (`draw_paused`)
+  - [x] `box`/`highlight`, `circle`, `ellipse`, `line`, `arrow`, `stroke` (2–48 pts), `step` (1–99), `label` (1–120 chars), `card` (<= 600 chars, `\n`), `text`, `pen`/`marker` (1–64 relative deltas), `erase` (`@id` or rect), `clear`, `answer` (markdown card <= 4000 chars); optional `ink ` prefix *(enforces stricter `MAX_STROKE_POINTS=40`; rejects control chars & `erase @id` trailing tokens)*
+  - [x] Options: `@id` (`[A-Za-z0-9_-]{1,24}`), `color` (15 named + `#RRGGBB[AA]`), `keep`, `icon` (Lucide icon name instead of SF Symbols!), `width` (1–24 pt), `speed` (`slow|normal|fast` or 50–4000 pt/s), `straight`
+  - [x] Brain limits: max 12/turn, 24 per 10 s, 8 kept, 2 answer cards/turn *(`DrawLimiter`)*
+  - [ ] Overlay limits: max 24 on screen (evict oldest non-kept), 8 kept (`draw_limit`), block over secure fields (`draw_secure_field`), respect user pause (`draw_paused`) *(constants exported; overlay enforcement pending)*
 - [ ] **Instant zero-model command grammar (~1 ms):**
   - [ ] `scroll up/down [N|a bit|half a page|a page|N pages]`, `again` / `a little more` (15 s window)
   - [ ] `next tab` / `previous tab` (`Ctrl+Tab` / `Ctrl+Shift+Tab`)
