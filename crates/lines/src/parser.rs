@@ -1,6 +1,7 @@
 use std::fmt;
 
 use crate::coords::MIN_COPY_PX;
+use crate::draw::{DrawCommand, is_draw_verb, parse_draw_command};
 use crate::keys::{KeyError, MappedKey, parse_key_chord, parse_single_key};
 use crate::open::{OpenError, OpenTarget, validate_open_target};
 use crate::typed_text::{RedactedSource, TypedText, TypedTextSink};
@@ -166,6 +167,9 @@ pub enum Command {
     Open {
         target: OpenTarget,
     },
+
+    // Guide-mode 14-primitive drawing & annotation commands.
+    Draw(DrawCommand),
 }
 
 /// Outcome of parsing one line.
@@ -231,6 +235,17 @@ pub enum ParseError {
     LineTooLong {
         max_bytes: usize,
     },
+    InvalidDrawVerb,
+    InvalidDrawId,
+    InvalidDrawOption {
+        verb: &'static str,
+    },
+    InvalidDrawPointCount {
+        verb: &'static str,
+        min: usize,
+        max: usize,
+    },
+    InvalidStepNumber,
 }
 
 impl fmt::Display for ParseError {
@@ -269,6 +284,20 @@ impl fmt::Display for ParseError {
             Self::LineTooLong { max_bytes } => {
                 write!(f, "command line exceeds buffer limit of {max_bytes} bytes")
             }
+            Self::InvalidDrawVerb => write!(f, "invalid draw verb"),
+            Self::InvalidDrawId => {
+                write!(f, "draw @id must match [A-Za-z0-9_-]{{1,24}}")
+            }
+            Self::InvalidDrawOption { verb } => {
+                write!(f, "invalid option for draw command `{verb}`")
+            }
+            Self::InvalidDrawPointCount { verb, min, max } => {
+                write!(
+                    f,
+                    "draw command `{verb}` requires {min}..={max} points/deltas"
+                )
+            }
+            Self::InvalidStepNumber => write!(f, "step number must be in 1..=99"),
         }
     }
 }
@@ -470,6 +499,17 @@ pub fn parse_line<S: TypedTextSink + ?Sized>(
         "note" => parse_quoted_only(rest, "note", true)
             .map(|text| (Command::Note { text }, RedactedSource::raw(raw_trimmed))),
         "open" => parse_open(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "ink" => {
+            let (sub_raw, sub_rest) = split_verb(rest.trim_start()).unwrap_or(("", ""));
+            let sub_lower = sub_raw.to_ascii_lowercase();
+            if !is_draw_verb(&sub_lower) {
+                return Err(ParseError::InvalidDrawVerb);
+            }
+            parse_draw_command(&sub_lower, sub_rest)
+                .map(|draw_cmd| (Command::Draw(draw_cmd), RedactedSource::raw(raw_trimmed)))
+        }
+        v if is_draw_verb(v) => parse_draw_command(v, rest)
+            .map(|draw_cmd| (Command::Draw(draw_cmd), RedactedSource::raw(raw_trimmed))),
         _ => return Ok(LineOutcome::Prose),
     };
 
@@ -584,14 +624,17 @@ fn strip_opening_quote(input: &str) -> Option<&str> {
     }
 }
 
-fn split_verb(input: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_verb(input: &str) -> Option<(&str, &str)> {
     let mut parts = input.splitn(2, |c: char| c.is_ascii_whitespace());
     let verb = parts.next()?;
     let rest = parts.next().unwrap_or("");
     Some((verb, rest))
 }
 
-fn parse_non_negative_coord(token: Option<&str>, verb: &'static str) -> Result<f64, ParseError> {
+pub(crate) fn parse_non_negative_coord(
+    token: Option<&str>,
+    verb: &'static str,
+) -> Result<f64, ParseError> {
     let raw = token.ok_or(ParseError::MissingArgument { verb })?;
     let val = raw
         .parse::<f64>()
@@ -602,7 +645,10 @@ fn parse_non_negative_coord(token: Option<&str>, verb: &'static str) -> Result<f
     Ok(val)
 }
 
-fn parse_positive_dim(token: Option<&str>, verb: &'static str) -> Result<f64, ParseError> {
+pub(crate) fn parse_positive_dim(
+    token: Option<&str>,
+    verb: &'static str,
+) -> Result<f64, ParseError> {
     let raw = token.ok_or(ParseError::MissingArgument { verb })?;
     let val = raw
         .parse::<f64>()
@@ -613,7 +659,10 @@ fn parse_positive_dim(token: Option<&str>, verb: &'static str) -> Result<f64, Pa
     Ok(val)
 }
 
-fn parse_finite_delta(token: Option<&str>, verb: &'static str) -> Result<f64, ParseError> {
+pub(crate) fn parse_finite_delta(
+    token: Option<&str>,
+    verb: &'static str,
+) -> Result<f64, ParseError> {
     let raw = token.ok_or(ParseError::MissingArgument { verb })?;
     let val = raw
         .parse::<f64>()
@@ -1036,7 +1085,7 @@ fn parse_quoted_only(
     Ok(decoded)
 }
 
-fn parse_quoted_string<'a>(
+pub(crate) fn parse_quoted_string<'a>(
     rest: &'a str,
     verb: &'static str,
 ) -> Result<(String, &'a str), (ParseError, String)> {

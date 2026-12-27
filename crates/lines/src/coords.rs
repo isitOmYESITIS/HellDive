@@ -1,5 +1,9 @@
 use std::fmt;
 
+use crate::draw::{
+    DrawCommand, DrawDelta, DrawPoint, DrawPrimitive, EraseTarget, MAX_PEN_DELTAS,
+    MAX_STROKE_POINTS, MIN_LINE_LENGTH_PX, MIN_PEN_DELTAS, MIN_STROKE_POINTS,
+};
 use crate::parser::Command;
 
 /// Minimum width and height (in pixels) allowed for `copy` screenshots.
@@ -218,6 +222,12 @@ pub fn convert_command_coords(
                 label: label.clone(),
             }
         }
+        Command::Draw(draw_cmd) => Command::Draw(convert_draw_coords(
+            draw_cmd,
+            space,
+            adapter_declared,
+            frame,
+        )?),
         other => other.clone(),
     };
 
@@ -243,6 +253,200 @@ fn scale_extent(
         }
         CoordinateSpace::Pixels | CoordinateSpace::Auto => Ok((w, h)),
     }
+}
+
+fn convert_draw_coords(
+    draw_cmd: &DrawCommand,
+    space: CoordinateSpace,
+    adapter_declared: Option<CoordinateSpace>,
+    frame: FrameSize,
+) -> Result<DrawCommand, CoordError> {
+    let primitive = match &draw_cmd.primitive {
+        DrawPrimitive::Box {
+            x,
+            y,
+            w,
+            h,
+            highlight,
+        } => {
+            let (px, py) = to_pixel_point(*x, *y, space, adapter_declared, frame)?;
+            let (pw, ph) = scale_extent(*w, *h, space, frame)?;
+            let (cx, cy, cw, ch) = clip_rect_to_frame(px, py, pw, ph, frame)?;
+            DrawPrimitive::Box {
+                x: cx,
+                y: cy,
+                w: cw,
+                h: ch,
+                highlight: *highlight,
+            }
+        }
+        DrawPrimitive::Circle { cx, cy, r } => {
+            let (pcx, pcy) = to_pixel_point(*cx, *cy, space, adapter_declared, frame)?;
+            if pcx > frame.width || pcy > frame.height {
+                return Err(CoordError::InvalidCoordinate);
+            }
+            if !r.is_finite() || *r <= 0.0 {
+                return Err(CoordError::DegenerateRect);
+            }
+            let pr = match space {
+                CoordinateSpace::Norm1000 => {
+                    if *r > 1000.0 {
+                        return Err(CoordError::InvalidCoordinate);
+                    }
+                    *r / 1000.0 * frame.width.min(frame.height)
+                }
+                CoordinateSpace::Pixels | CoordinateSpace::Auto => *r,
+            };
+            DrawPrimitive::Circle {
+                cx: pcx,
+                cy: pcy,
+                r: pr,
+            }
+        }
+        DrawPrimitive::Ellipse { cx, cy, rx, ry } => {
+            let (pcx, pcy) = to_pixel_point(*cx, *cy, space, adapter_declared, frame)?;
+            if pcx > frame.width || pcy > frame.height {
+                return Err(CoordError::InvalidCoordinate);
+            }
+            let (prx, pry) = scale_extent(*rx, *ry, space, frame)?;
+            DrawPrimitive::Ellipse {
+                cx: pcx,
+                cy: pcy,
+                rx: prx,
+                ry: pry,
+            }
+        }
+        DrawPrimitive::Line { x1, y1, x2, y2 } | DrawPrimitive::Arrow { x1, y1, x2, y2 } => {
+            let (px1, py1) = to_pixel_point(*x1, *y1, space, adapter_declared, frame)?;
+            let (px2, py2) = to_pixel_point(*x2, *y2, space, adapter_declared, frame)?;
+            if (px2 - px1).hypot(py2 - py1) < MIN_LINE_LENGTH_PX {
+                return Err(CoordError::DegenerateRect);
+            }
+            if matches!(draw_cmd.primitive, DrawPrimitive::Arrow { .. }) {
+                DrawPrimitive::Arrow {
+                    x1: px1,
+                    y1: py1,
+                    x2: px2,
+                    y2: py2,
+                }
+            } else {
+                DrawPrimitive::Line {
+                    x1: px1,
+                    y1: py1,
+                    x2: px2,
+                    y2: py2,
+                }
+            }
+        }
+        DrawPrimitive::Stroke { points } => {
+            if !(MIN_STROKE_POINTS..=MAX_STROKE_POINTS).contains(&points.len()) {
+                return Err(CoordError::InvalidCoordinate);
+            }
+            let mut converted = Vec::with_capacity(points.len());
+            for pt in points {
+                let (px, py) = to_pixel_point(pt.x, pt.y, space, adapter_declared, frame)?;
+                converted.push(DrawPoint { x: px, y: py });
+            }
+            DrawPrimitive::Stroke { points: converted }
+        }
+        DrawPrimitive::Step {
+            number,
+            x,
+            y,
+            label,
+        } => {
+            let (px, py) = to_pixel_point(*x, *y, space, adapter_declared, frame)?;
+            DrawPrimitive::Step {
+                number: *number,
+                x: px,
+                y: py,
+                label: label.clone(),
+            }
+        }
+        DrawPrimitive::Label { x, y, text } => {
+            let (px, py) = to_pixel_point(*x, *y, space, adapter_declared, frame)?;
+            DrawPrimitive::Label {
+                x: px,
+                y: py,
+                text: text.clone(),
+            }
+        }
+        DrawPrimitive::Card { x, y, text } => {
+            let (px, py) = to_pixel_point(*x, *y, space, adapter_declared, frame)?;
+            DrawPrimitive::Card {
+                x: px,
+                y: py,
+                text: text.clone(),
+            }
+        }
+        DrawPrimitive::Text { x, y, text } => {
+            let (px, py) = to_pixel_point(*x, *y, space, adapter_declared, frame)?;
+            DrawPrimitive::Text {
+                x: px,
+                y: py,
+                text: text.clone(),
+            }
+        }
+        DrawPrimitive::Pen {
+            x,
+            y,
+            deltas,
+            marker,
+        } => {
+            if !(MIN_PEN_DELTAS..=MAX_PEN_DELTAS).contains(&deltas.len()) {
+                return Err(CoordError::InvalidCoordinate);
+            }
+            let (px, py) = to_pixel_point(*x, *y, space, adapter_declared, frame)?;
+            let mut converted = Vec::with_capacity(deltas.len());
+            for d in deltas {
+                if !d.dx.is_finite() || !d.dy.is_finite() {
+                    return Err(CoordError::InvalidCoordinate);
+                }
+                let (pdx, pdy) = match space {
+                    CoordinateSpace::Norm1000 => {
+                        (d.dx / 1000.0 * frame.width, d.dy / 1000.0 * frame.height)
+                    }
+                    CoordinateSpace::Pixels | CoordinateSpace::Auto => (d.dx, d.dy),
+                };
+                converted.push(DrawDelta { dx: pdx, dy: pdy });
+            }
+            DrawPrimitive::Pen {
+                x: px,
+                y: py,
+                deltas: converted,
+                marker: *marker,
+            }
+        }
+        DrawPrimitive::Erase {
+            target: EraseTarget::Rect { x, y, w, h },
+        } => {
+            let (px, py) = to_pixel_point(*x, *y, space, adapter_declared, frame)?;
+            let (pw, ph) = scale_extent(*w, *h, space, frame)?;
+            let (cx, cy, cw, ch) = clip_rect_to_frame(px, py, pw, ph, frame)?;
+            DrawPrimitive::Erase {
+                target: EraseTarget::Rect {
+                    x: cx,
+                    y: cy,
+                    w: cw,
+                    h: ch,
+                },
+            }
+        }
+        DrawPrimitive::Erase {
+            target: EraseTarget::Id(id),
+        } => DrawPrimitive::Erase {
+            target: EraseTarget::Id(id.clone()),
+        },
+        DrawPrimitive::Clear => DrawPrimitive::Clear,
+        DrawPrimitive::Answer { markdown } => DrawPrimitive::Answer {
+            markdown: markdown.clone(),
+        },
+    };
+
+    Ok(DrawCommand {
+        primitive,
+        options: draw_cmd.options.clone(),
+    })
 }
 
 #[cfg(test)]
