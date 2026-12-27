@@ -9,6 +9,8 @@
 #![forbid(unsafe_code)]
 
 mod coords;
+mod draw;
+mod guide;
 mod iana_tlds;
 mod instant;
 mod keys;
@@ -20,6 +22,17 @@ pub use coords::{
     CoordError, CoordinateSpace, FrameSize, MIN_COPY_PX, clip_rect_to_frame,
     convert_command_coords, resolve_coordinate_space, to_pixel_point,
 };
+pub use draw::{
+    DRAW_ROLLING_WINDOW_MS, DRAW_VERBS, DrawColor, DrawCommand, DrawDelta, DrawLimitError,
+    DrawLimiter, DrawOptions, DrawPoint, DrawPrimitive, DrawSpeed, EraseTarget,
+    MAX_ANSWER_CARDS_PER_TURN, MAX_ANSWER_CHARS, MAX_CARD_CHARS, MAX_DRAW_ID_CHARS,
+    MAX_DRAW_SPEED_PPS, MAX_DRAW_WIDTH_PT, MAX_DRAWS_PER_10S, MAX_DRAWS_PER_TURN, MAX_ICON_CHARS,
+    MAX_KEPT_DRAWS, MAX_OVERLAY_DRAWS, MAX_OVERLAY_KEPT, MAX_PEN_DELTAS, MAX_STEP_NUMBER,
+    MAX_STROKE_POINTS, MAX_STROKES_PER_TURN, MAX_TEXT_CHARS, MIN_DRAW_SPEED_PPS, MIN_DRAW_WIDTH_PT,
+    MIN_LINE_LENGTH_PX, MIN_PEN_DELTAS, MIN_STEP_NUMBER, MIN_STROKE_POINTS, NamedColor,
+    is_draw_verb,
+};
+pub use guide::{GUIDE_VERBS, GuideError, check_guide_command, is_allowed_in_guide};
 pub use instant::{
     InstantCommand, InstantScroll, KNOWN_BROWSERS, MAX_INSTANT_SCROLL_COUNT, ScrollAmount,
     ScrollDirection, is_known_browser, parse_instant, parse_instant_scroll,
