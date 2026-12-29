@@ -32,7 +32,10 @@ pub use draw::{
     MIN_LINE_LENGTH_PX, MIN_PEN_DELTAS, MIN_STEP_NUMBER, MIN_STROKE_POINTS, NamedColor,
     is_draw_verb,
 };
-pub use guide::{GUIDE_VERBS, GuideError, check_guide_command, is_allowed_in_guide};
+pub use guide::{
+    GUIDE_VERBS, GuideError, check_guide_command, check_guide_instant, is_allowed_in_guide,
+    is_instant_allowed_in_guide,
+};
 pub use instant::{
     InstantCommand, InstantScroll, KNOWN_BROWSERS, MAX_INSTANT_SCROLL_COUNT, ScrollAmount,
     ScrollDirection, is_known_browser, parse_instant, parse_instant_scroll,
