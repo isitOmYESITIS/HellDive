@@ -775,6 +775,29 @@ pub(crate) fn compute_popover_bounds(
     mon_width: f64,
     mon_height: f64,
 ) -> Result<PopoverBounds, String> {
+    compute_popover_bounds_inner(
+        collapsed,
+        dot_x,
+        dot_y,
+        mon_origin_x,
+        mon_origin_y,
+        mon_width,
+        mon_height,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_popover_bounds_inner(
+    collapsed: bool,
+    dot_x: f64,
+    dot_y: f64,
+    mon_origin_x: f64,
+    mon_origin_y: f64,
+    mon_width: f64,
+    mon_height: f64,
+    open_left_override: Option<bool>,
+) -> Result<PopoverBounds, String> {
     if !dot_x.is_finite() || !(0.0..=1.0).contains(&dot_x) {
         return Err("dotX must be finite in [0.0, 1.0]".to_string());
     }
@@ -808,7 +831,7 @@ pub(crate) fn compute_popover_bounds(
 
     let win_w = 448.0_f64.min(mon_width);
     let win_h = 636.0_f64.min(mon_height);
-    let open_left = dot_x >= 0.5;
+    let open_left = open_left_override.unwrap_or(dot_x >= 0.5);
     let raw_x = if open_left {
         dot_left + dot_box - win_w
     } else {
@@ -828,6 +851,69 @@ pub(crate) fn compute_popover_bounds(
         dot_rel_x: (dot_left + dot_inset - x).clamp(0.0, (win_w - dot_size).max(0.0)),
         dot_rel_y: (dot_top + dot_inset - y).clamp(0.0, (win_h - dot_size).max(0.0)),
     })
+}
+
+/// Computes `(next_dot_x, next_dot_y, bounds)` after shifting the dot by a
+/// logical-pixel drag delta `(delta_x, delta_y)` from `(start_dot_x, start_dot_y)`,
+/// clamped inside the monitor. When expanded, keeps `open_left` locked to the
+/// starting side so dragging across the midpoint never flickers mid-gesture.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_dragged_dot(
+    collapsed: bool,
+    start_dot_x: f64,
+    start_dot_y: f64,
+    delta_x: f64,
+    delta_y: f64,
+    mon_origin_x: f64,
+    mon_origin_y: f64,
+    mon_width: f64,
+    mon_height: f64,
+) -> Result<(f64, f64, PopoverBounds), String> {
+    if !start_dot_x.is_finite() || !(0.0..=1.0).contains(&start_dot_x) {
+        return Err("dotX must be finite in [0.0, 1.0]".to_string());
+    }
+    if !start_dot_y.is_finite() || !(0.0..=1.0).contains(&start_dot_y) {
+        return Err("dotY must be finite in [0.0, 1.0]".to_string());
+    }
+    if !delta_x.is_finite() || !delta_y.is_finite() {
+        return Err("drag delta must be finite".to_string());
+    }
+    if !mon_width.is_finite() || !mon_height.is_finite() || mon_width <= 0.0 || mon_height <= 0.0 {
+        return Err("invalid monitor dimensions".to_string());
+    }
+
+    let margin = 12.0;
+    let dot_box = 76.0;
+    let avail_x = (mon_width - dot_box - margin * 2.0).max(0.0);
+    let avail_y = (mon_height - dot_box - margin * 2.0).max(0.0);
+
+    let next_dot_x = if avail_x > 0.0 {
+        (start_dot_x + delta_x / avail_x).clamp(0.0, 1.0)
+    } else {
+        start_dot_x
+    };
+    let next_dot_y = if avail_y > 0.0 {
+        (start_dot_y + delta_y / avail_y).clamp(0.0, 1.0)
+    } else {
+        start_dot_y
+    };
+
+    let open_left_override = if collapsed {
+        None
+    } else {
+        Some(start_dot_x >= 0.5)
+    };
+    let bounds = compute_popover_bounds_inner(
+        collapsed,
+        next_dot_x,
+        next_dot_y,
+        mon_origin_x,
+        mon_origin_y,
+        mon_width,
+        mon_height,
+        open_left_override,
+    )?;
+    Ok((next_dot_x, next_dot_y, bounds))
 }
 
 /// Resizes and repositions the popover HWND once (never per animation frame)
@@ -871,6 +957,52 @@ pub fn set_popover_bounds(
         let _ = popover.set_focus();
     }
     Ok(json!({
+        "dotRelX": bounds.dot_rel_x,
+        "dotRelY": bounds.dot_rel_y,
+    }))
+}
+
+/// Translates the floating dot window freely during pointer drag without edge
+/// snapping, keeping it clamped inside the active monitor.
+#[tauri::command]
+pub fn drag_popover_dot(
+    app: AppHandle,
+    collapsed: bool,
+    start_dot_x: f64,
+    start_dot_y: f64,
+    delta_x: f64,
+    delta_y: f64,
+) -> Result<Value, String> {
+    let popover = app
+        .get_webview_window("popover")
+        .ok_or_else(|| "popover window not found".to_string())?;
+    let monitor = popover
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or_else(|| "no active monitor found".to_string())?;
+
+    let scale = monitor.scale_factor();
+    let origin = monitor.position();
+    let size = monitor.size();
+    let (next_dot_x, next_dot_y, bounds) = compute_dragged_dot(
+        collapsed,
+        start_dot_x,
+        start_dot_y,
+        delta_x,
+        delta_y,
+        origin.x as f64 / scale,
+        origin.y as f64 / scale,
+        size.width as f64 / scale,
+        size.height as f64 / scale,
+    )?;
+
+    popover
+        .set_position(tauri::LogicalPosition::new(bounds.x, bounds.y))
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "dotX": next_dot_x,
+        "dotY": next_dot_y,
         "dotRelX": bounds.dot_rel_x,
         "dotRelY": bounds.dot_rel_y,
     }))
@@ -1049,5 +1181,46 @@ mod tests {
 
         assert!(compute_popover_bounds(true, 1.5, 0.5, 0.0, 0.0, 1920.0, 1080.0).is_err());
         assert!(compute_popover_bounds(true, 0.2, f64::NAN, 0.0, 0.0, 1920.0, 1080.0).is_err());
+    }
+
+    #[test]
+    fn dragged_dot_translates_freely_clamps_and_keeps_expanded_side() {
+        use super::compute_dragged_dot;
+
+        // Collapsed free drag on a 1920x1080 monitor (avail_x = 1820, avail_y = 980).
+        let (nx, ny, b) =
+            compute_dragged_dot(true, 0.5, 0.5, -182.0, 98.0, 0.0, 0.0, 1920.0, 1080.0)
+                .expect("collapsed drag");
+        assert!((nx - 0.4).abs() < 1e-6);
+        assert!((ny - 0.6).abs() < 1e-6);
+        assert_eq!((b.w, b.h), (76.0, 76.0));
+        assert_eq!((b.dot_rel_x, b.dot_rel_y), (12.0, 12.0));
+
+        // Clamps strictly to [0.0, 1.0] on negative-origin secondary monitor.
+        let (cx, cy, cb) = compute_dragged_dot(
+            true, 0.1, 0.9, -9999.0, 9999.0, -1920.0, 0.0, 1920.0, 1080.0,
+        )
+        .expect("clamped secondary");
+        assert_eq!((cx, cy), (0.0, 1.0));
+        assert_eq!(cb.x, -1920.0 + 12.0);
+        assert_eq!(cb.y, 1080.0 - 76.0 - 12.0);
+
+        // Expanded drag across x=0.5 midpoint keeps panel anchored to start side (open_left=true).
+        let (ex, _ey, eb) =
+            compute_dragged_dot(false, 0.8, 0.5, -910.0, 0.0, 0.0, 0.0, 1920.0, 1080.0)
+                .expect("expanded drag across center");
+        assert!((ex - 0.3).abs() < 1e-6);
+        assert!(eb.dot_rel_x > 300.0, "dot stays on right edge mid-drag");
+
+        // Rejects non-finite deltas and degenerate starting coordinates.
+        assert!(
+            compute_dragged_dot(true, 0.5, 0.5, f64::NAN, 0.0, 0.0, 0.0, 1920.0, 1080.0).is_err()
+        );
+        assert!(compute_dragged_dot(true, 1.2, 0.5, 0.0, 0.0, 0.0, 0.0, 1920.0, 1080.0).is_err());
+
+        // Tiny monitor where avail_x == 0 does not divide by zero.
+        let (tx, ty, _tb) =
+            compute_dragged_dot(true, 0.5, 0.5, 25.0, -10.0, 0.0, 0.0, 90.0, 90.0).expect("tiny");
+        assert_eq!((tx, ty), (0.5, 0.5));
     }
 }

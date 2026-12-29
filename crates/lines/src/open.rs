@@ -71,7 +71,7 @@ impl std::error::Error for OpenError {}
 /// - Strips a single spoken trailing period (`"Amazon.com."` -> `amazon.com`,
 ///   `"Notes."` -> `Notes`).
 /// - Promotes bare domains to `https://` **only** when their last label is in
-///   the embedded IANA TLD list ([`crate::iana_tlds::IANA_TLDS`]) and not in
+///   the embedded IANA TLD list (`IANA_TLDS`) and not in
 ///   [`EXCLUDED_FILE_EXT_TLDS`]. Unknown TLDs are never promoted to a URL.
 /// - Refuses `mailto:` when `private_mode` is `true`.
 pub fn validate_open_target(raw: &str, private_mode: bool) -> Result<OpenTarget, OpenError> {

@@ -1,6 +1,6 @@
 import { Show, createEffect, createSignal, onCleanup, onMount } from "solid-js";
 import type { AgentMode, CompanionState, UiSnapshot } from "../shared/types";
-import type { PopoverBoundsResult } from "../shared/ipc";
+import type { DragPopoverDotResult, PopoverBoundsResult } from "../shared/ipc";
 import { HellDiveMark } from "../shared/components/HellDiveMark";
 import { PopoverView } from "../popover/PopoverView";
 
@@ -189,6 +189,13 @@ export interface FloatingDotShellProps {
   dotStateOverride?: CompanionState;
   initialOpen?: boolean;
   onDotPositionChange?: (dotX: number, dotY: number) => void;
+  onDotDrag?: (
+    collapsed: boolean,
+    startDotX: number,
+    startDotY: number,
+    deltaX: number,
+    deltaY: number,
+  ) => Promise<DragPopoverDotResult | null>;
   onExpandedChange?: (open: boolean) => Promise<PopoverBoundsResult | null | void> | PopoverBoundsResult | null | void;
   onSubmit: (text: string, mode: AgentMode) => void;
   onStop: () => void;
@@ -224,8 +231,13 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
   let animToken = 0;
   let transitionToken = 0;
   let pendingRaf = 0;
+  let dragRaf = 0;
   let dotPopRaf = 0;
   let dotPopTimer: ReturnType<typeof setTimeout> | undefined;
+  let nativeDragInFlight = false;
+  let nativeDragToken = 0;
+  let queuedNativeDelta: { dx: number; dy: number } | null = null;
+  let lastNativeDragResult: DragPopoverDotResult | null = null;
 
   createEffect(() => {
     if (dragging()) return;
@@ -262,6 +274,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
       ro.disconnect();
       window.removeEventListener("keydown", onKeyDown);
       if (pendingRaf) cancelAnimationFrame(pendingRaf);
+      if (dragRaf) cancelAnimationFrame(dragRaf);
       if (dotPopRaf) cancelAnimationFrame(dotPopRaf);
       if (dotPopTimer) clearTimeout(dotPopTimer);
       activeAnim?.cancel();
@@ -482,7 +495,48 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
   };
 
   // Free drag-and-drop placement: dot stays strictly where released.
-  let pointerStart: { px: number; py: number; dx: number; dy: number; moved: boolean } | null = null;
+  let pointerStart: {
+    px: number;
+    py: number;
+    sx: number;
+    sy: number;
+    dx: number;
+    dy: number;
+    startDotX: number;
+    startDotY: number;
+    collapsed: boolean;
+    moved: boolean;
+  } | null = null;
+
+  const flushNativeDrag = () => {
+    dragRaf = 0;
+    const start = pointerStart;
+    const queued = queuedNativeDelta;
+    if (!start || !queued || !props.onDotDrag || nativeDragInFlight) return;
+
+    queuedNativeDelta = null;
+    nativeDragInFlight = true;
+    const token = nativeDragToken;
+
+    void props
+      .onDotDrag(start.collapsed, start.startDotX, start.startDotY, queued.dx, queued.dy)
+      .then((res) => {
+        if (res && token === nativeDragToken) {
+          lastNativeDragResult = res;
+          setDotX(res.dotX);
+          setDotY(res.dotY);
+          if (!start.collapsed) {
+            setNativeDotRel({ x: res.dotRelX, y: res.dotRelY });
+          }
+        }
+      })
+      .finally(() => {
+        nativeDragInFlight = false;
+        if (token === nativeDragToken && queuedNativeDelta && pointerStart) {
+          if (!dragRaf) dragRaf = requestAnimationFrame(flushNativeDrag);
+        }
+      });
+  };
 
   const onDotPointerDown = (e: PointerEvent) => {
     if (e.button !== 0) return;
@@ -490,21 +544,35 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     pointerStart = {
       px: e.clientX,
       py: e.clientY,
+      sx: e.screenX,
+      sy: e.screenY,
       dx: current.x,
       dy: current.y,
+      startDotX: dotX(),
+      startDotY: dotY(),
+      collapsed: phase() === "closed",
       moved: false,
     };
+    queuedNativeDelta = null;
+    lastNativeDragResult = null;
+    nativeDragToken++;
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
   };
 
   const onDotPointerMove = (e: PointerEvent) => {
     if (!pointerStart) return;
-    const dx = e.clientX - pointerStart.px;
-    const dy = e.clientY - pointerStart.py;
+    const dx = props.contained ? e.clientX - pointerStart.px : e.screenX - pointerStart.sx;
+    const dy = props.contained ? e.clientY - pointerStart.py : e.screenY - pointerStart.sy;
     if (!pointerStart.moved && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
     pointerStart.moved = true;
 
-    if (!props.contained) return;
+    if (!props.contained) {
+      if (!props.onDotDrag || phase() === "expanding" || phase() === "closing") return;
+      setDragging(true);
+      queuedNativeDelta = { dx, dy };
+      if (!dragRaf) dragRaf = requestAnimationFrame(flushNativeDrag);
+      return;
+    }
 
     setDragging(true);
     const { w, h } = stageSize();
@@ -513,12 +581,23 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     setDragPos({ x: nx, y: ny });
   };
 
-  const onDotPointerUp = (e: PointerEvent) => {
-    if (!pointerStart) return;
-    const moved = pointerStart.moved;
+  const finishPointerDrag = (e: PointerEvent, cancelled: boolean) => {
+    const start = pointerStart;
+    if (!start) return;
+    const moved = start.moved;
     const { w, h } = stageSize();
     const finalPos = dragPos();
+    const finalDx = props.contained ? e.clientX - start.px : e.screenX - start.sx;
+    const finalDy = props.contained ? e.clientY - start.py : e.screenY - start.sy;
+    const prevResult = lastNativeDragResult;
+    const token = ++nativeDragToken;
     pointerStart = null;
+    queuedNativeDelta = null;
+    lastNativeDragResult = null;
+    if (dragRaf) {
+      cancelAnimationFrame(dragRaf);
+      dragRaf = 0;
+    }
 
     try {
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
@@ -529,7 +608,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     if (!moved) {
       setDragging(false);
       setDragPos(null);
-      toggleOpen();
+      if (!cancelled) toggleOpen();
       return;
     }
 
@@ -544,11 +623,45 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
       setDragPos(null);
       setDragging(false);
       props.onDotPositionChange?.(nextX, nextY);
-    } else {
-      setDragging(false);
-      setDragPos(null);
+      return;
     }
+
+    if (!props.contained && props.onDotDrag && phase() !== "expanding" && phase() !== "closing") {
+      if (cancelled) {
+        setDragging(false);
+        setDragPos(null);
+        if (prevResult) props.onDotPositionChange?.(prevResult.dotX, prevResult.dotY);
+        return;
+      }
+
+      void props
+        .onDotDrag(start.collapsed, start.startDotX, start.startDotY, finalDx, finalDy)
+        .then((res) => {
+          const finalRes = res ?? prevResult;
+          if (finalRes && token === nativeDragToken) {
+            setDotX(finalRes.dotX);
+            setDotY(finalRes.dotY);
+            if (!start.collapsed) {
+              setNativeDotRel({ x: finalRes.dotRelX, y: finalRes.dotRelY });
+            }
+            props.onDotPositionChange?.(finalRes.dotX, finalRes.dotY);
+          }
+        })
+        .finally(() => {
+          if (token === nativeDragToken) {
+            setDragging(false);
+            setDragPos(null);
+          }
+        });
+      return;
+    }
+
+    setDragging(false);
+    setDragPos(null);
   };
+
+  const onDotPointerUp = (e: PointerEvent) => finishPointerDrag(e, false);
+  const onDotPointerCancel = (e: PointerEvent) => finishPointerDrag(e, true);
 
   const dotState = () => props.dotStateOverride ?? companionStateForSnapshot(props.snapshot);
   const pos = () => dotCoords();
@@ -622,6 +735,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
         onPointerDown={onDotPointerDown}
         onPointerMove={onDotPointerMove}
         onPointerUp={onDotPointerUp}
+        onPointerCancel={onDotPointerCancel}
         onKeyDown={(e) => {
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();

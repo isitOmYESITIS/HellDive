@@ -487,6 +487,13 @@ export interface PopoverBoundsResult {
   dotRelY: number;
 }
 
+export interface DragPopoverDotResult {
+  dotX: number;
+  dotY: number;
+  dotRelX: number;
+  dotRelY: number;
+}
+
 export async function setPopoverBounds(
   collapsed: boolean,
   dotX: number,
@@ -494,6 +501,23 @@ export async function setPopoverBounds(
 ): Promise<PopoverBoundsResult | null> {
   if (!isTauriRuntime()) return null;
   return invoke<PopoverBoundsResult>("set_popover_bounds", { collapsed, dotX, dotY });
+}
+
+export async function dragPopoverDot(
+  collapsed: boolean,
+  startDotX: number,
+  startDotY: number,
+  deltaX: number,
+  deltaY: number,
+): Promise<DragPopoverDotResult | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<DragPopoverDotResult>("drag_popover_dot", {
+    collapsed,
+    startDotX,
+    startDotY,
+    deltaX,
+    deltaY,
+  });
 }
 
 export async function clearDrawings(): Promise<void> {
