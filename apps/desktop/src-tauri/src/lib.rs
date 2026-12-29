@@ -119,6 +119,7 @@ pub fn run() {
             commands::reply_confirm,
             commands::open_window,
             commands::set_overlay_interactive,
+            commands::set_popover_bounds,
             commands::clear_drawings,
             commands::install_speech_model,
             commands::remove_speech_model,

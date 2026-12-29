@@ -83,6 +83,9 @@ impl Default for AppStateSnapshot {
                 "countdownS": 5,
                 "speed": 0.5,
                 "showBuddy": true,
+                "showFloatingDot": true,
+                "dotX": 0.96,
+                "dotY": 0.78,
                 "followCursor": true,
                 "drawingOn": true,
                 "cursorSpeed": "normal",
@@ -249,6 +252,7 @@ fn validate_settings_patch(patch: &Value) -> Result<serde_json::Map<String, Valu
             | "driveAllowed"
             | "confirmations"
             | "showBuddy"
+            | "showFloatingDot"
             | "followCursor"
             | "drawingOn"
             | "wsServerEnabled"
@@ -354,6 +358,15 @@ fn validate_settings_patch(patch: &Value) -> Result<serde_json::Map<String, Valu
                     .ok_or_else(|| "setting `speed` must be a number".to_string())?;
                 if !f.is_finite() || !(0.0..=1.0).contains(&f) {
                     return Err("setting `speed` must be finite in [0.0, 1.0]".to_string());
+                }
+                validated.insert(key.clone(), json!(f));
+            }
+            "dotX" | "dotY" => {
+                let f = value
+                    .as_f64()
+                    .ok_or_else(|| format!("setting `{key}` must be a number"))?;
+                if !f.is_finite() || !(0.0..=1.0).contains(&f) {
+                    return Err(format!("setting `{key}` must be finite in [0.0, 1.0]"));
                 }
                 validated.insert(key.clone(), json!(f));
             }
@@ -737,6 +750,132 @@ pub fn set_overlay_interactive(app: AppHandle, interactive: bool) -> Result<(), 
     Ok(())
 }
 
+/// Logical window bounds plus the dot's exact relative top-left inside that
+/// window so expanding/collapsing never shifts the dot on screen.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PopoverBounds {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub dot_rel_x: f64,
+    pub dot_rel_y: f64,
+}
+
+/// Computes logical window bounds for the popover in collapsed (`76×76` dot)
+/// or expanded (`448×636` dot + popover) state at free normalized coordinates
+/// `(dot_x, dot_y)`, clamped inside the monitor.
+pub(crate) fn compute_popover_bounds(
+    collapsed: bool,
+    dot_x: f64,
+    dot_y: f64,
+    mon_origin_x: f64,
+    mon_origin_y: f64,
+    mon_width: f64,
+    mon_height: f64,
+) -> Result<PopoverBounds, String> {
+    if !dot_x.is_finite() || !(0.0..=1.0).contains(&dot_x) {
+        return Err("dotX must be finite in [0.0, 1.0]".to_string());
+    }
+    if !dot_y.is_finite() || !(0.0..=1.0).contains(&dot_y) {
+        return Err("dotY must be finite in [0.0, 1.0]".to_string());
+    }
+    if !mon_width.is_finite() || !mon_height.is_finite() || mon_width <= 0.0 || mon_height <= 0.0 {
+        return Err("invalid monitor dimensions".to_string());
+    }
+
+    let margin = 12.0;
+    let dot_box = 76.0;
+    let dot_size = 52.0;
+    let avail_x = (mon_width - dot_box - margin * 2.0).max(0.0);
+    let avail_y = (mon_height - dot_box - margin * 2.0).max(0.0);
+    let dot_left = mon_origin_x + margin + dot_x * avail_x;
+    let dot_top = mon_origin_y + margin + dot_y * avail_y;
+    let dot_cy = dot_top + dot_box / 2.0;
+    let dot_inset = (dot_box - dot_size) / 2.0;
+
+    if collapsed {
+        return Ok(PopoverBounds {
+            x: dot_left,
+            y: dot_top,
+            w: dot_box,
+            h: dot_box,
+            dot_rel_x: dot_inset,
+            dot_rel_y: dot_inset,
+        });
+    }
+
+    let win_w = 448.0_f64.min(mon_width);
+    let win_h = 636.0_f64.min(mon_height);
+    let open_left = dot_x >= 0.5;
+    let raw_x = if open_left {
+        dot_left + dot_box - win_w
+    } else {
+        dot_left
+    };
+    let raw_y = dot_cy - win_h / 2.0;
+
+    let max_x = mon_origin_x + (mon_width - win_w).max(0.0);
+    let max_y = mon_origin_y + (mon_height - win_h).max(0.0);
+    let x = raw_x.clamp(mon_origin_x, max_x);
+    let y = raw_y.clamp(mon_origin_y, max_y);
+    Ok(PopoverBounds {
+        x,
+        y,
+        w: win_w,
+        h: win_h,
+        dot_rel_x: (dot_left + dot_inset - x).clamp(0.0, (win_w - dot_size).max(0.0)),
+        dot_rel_y: (dot_top + dot_inset - y).clamp(0.0, (win_h - dot_size).max(0.0)),
+    })
+}
+
+/// Resizes and repositions the popover HWND once (never per animation frame)
+/// between the compact clickable dot (`76×76`) and the expanded Genie stage.
+#[tauri::command]
+pub fn set_popover_bounds(
+    app: AppHandle,
+    collapsed: bool,
+    dot_x: f64,
+    dot_y: f64,
+) -> Result<Value, String> {
+    let popover = app
+        .get_webview_window("popover")
+        .ok_or_else(|| "popover window not found".to_string())?;
+    let monitor = popover
+        .current_monitor()
+        .map_err(|e| e.to_string())?
+        .or_else(|| app.primary_monitor().ok().flatten())
+        .ok_or_else(|| "no active monitor found".to_string())?;
+
+    let scale = monitor.scale_factor();
+    let origin = monitor.position();
+    let size = monitor.size();
+    let bounds = compute_popover_bounds(
+        collapsed,
+        dot_x,
+        dot_y,
+        origin.x as f64 / scale,
+        origin.y as f64 / scale,
+        size.width as f64 / scale,
+        size.height as f64 / scale,
+    )?;
+
+    popover
+        .set_size(tauri::LogicalSize::new(bounds.w, bounds.h))
+        .map_err(|e| e.to_string())?;
+    popover
+        .set_position(tauri::LogicalPosition::new(bounds.x, bounds.y))
+        .map_err(|e| e.to_string())?;
+    if !collapsed {
+        let _ = popover.set_focus();
+    }
+    Ok(json!({
+        "dotRelX": bounds.dot_rel_x,
+        "dotRelY": bounds.dot_rel_y,
+    }))
+}
+
 #[tauri::command]
 pub fn clear_drawings(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
     let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
@@ -876,5 +1015,39 @@ mod tests {
         assert!(apply_target_update(&mut snap, Some("ApplicationFrameHost.exe".into())).is_err());
         apply_target_update(&mut snap, Some("Notepad.exe".into())).expect("notepad ok");
         assert_eq!(snap.target_app.as_deref(), Some("Notepad.exe"));
+
+        // Floating dot free coordinates validate strictly.
+        assert!(apply_settings_patch(&mut snap, &json!({ "dotX": -0.1 })).is_err());
+        assert!(apply_settings_patch(&mut snap, &json!({ "dotY": 1.2 })).is_err());
+        apply_settings_patch(
+            &mut snap,
+            &json!({ "showFloatingDot": true, "dotX": 0.35, "dotY": 0.42 }),
+        )
+        .expect("dot settings valid");
+    }
+
+    #[test]
+    fn popover_bounds_clamp_collapsed_and_expanded_inside_monitor() {
+        use super::compute_popover_bounds;
+
+        let c =
+            compute_popover_bounds(true, 0.5, 0.4, 0.0, 0.0, 1920.0, 1080.0).expect("collapsed");
+        assert_eq!((c.w, c.h), (76.0, 76.0));
+        assert!(c.x > 800.0 && c.x < 1000.0);
+        assert!(c.y >= 0.0 && c.y + c.h <= 1080.0);
+        assert_eq!((c.dot_rel_x, c.dot_rel_y), (12.0, 12.0));
+
+        let e =
+            compute_popover_bounds(false, 1.0, 1.0, 0.0, 0.0, 1920.0, 1080.0).expect("expanded");
+        assert_eq!((e.w, e.h), (448.0, 636.0));
+        assert!(e.x >= 0.0 && e.x + e.w <= 1920.0);
+        assert!(e.y >= 0.0 && e.y + e.h <= 1080.0);
+        // Dot screen position matches identically between collapsed & expanded.
+        let c2 = compute_popover_bounds(true, 1.0, 1.0, 0.0, 0.0, 1920.0, 1080.0).expect("c2");
+        assert!((c2.x + c2.dot_rel_x - (e.x + e.dot_rel_x)).abs() < 1e-6);
+        assert!((c2.y + c2.dot_rel_y - (e.y + e.dot_rel_y)).abs() < 1e-6);
+
+        assert!(compute_popover_bounds(true, 1.5, 0.5, 0.0, 0.0, 1920.0, 1080.0).is_err());
+        assert!(compute_popover_bounds(true, 0.2, f64::NAN, 0.0, 0.0, 1920.0, 1080.0).is_err());
     }
 }

@@ -167,6 +167,20 @@ export function SettingsView(props: {
               </div>
               <Toggle
                 small
+                checked={s().showFloatingDot}
+                onChange={(showFloatingDot) => props.onUpdate({ showFloatingDot })}
+                label="Show floating dot"
+                description="Drag anywhere to leave it on screen; clicks expand with the 420 ms Genie animation."
+              />
+              <Show when={s().showFloatingDot}>
+                <Row label="Dot position">
+                  <SecondaryButton onClick={() => props.onUpdate({ dotX: 0.96, dotY: 0.78 })}>
+                    Reset to corner
+                  </SecondaryButton>
+                </Row>
+              </Show>
+              <Toggle
+                small
                 checked={s().showBuddy}
                 onChange={(showBuddy) => props.onUpdate({ showBuddy })}
                 label="Show companion mark"
