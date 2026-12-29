@@ -5,6 +5,7 @@ import {
   clearDrawings,
   copyDiagnosticReport,
   deleteApiKey,
+  dragPopoverDot,
   getSnapshot,
   installSpeechModel,
   isTauriRuntime,
@@ -313,6 +314,9 @@ export default function App() {
           <FloatingDotShell
             snapshot={snap()}
             onDotPositionChange={(dotX, dotY) => patchSettings({ dotX, dotY })}
+            onDotDrag={(collapsed, startDotX, startDotY, deltaX, deltaY) =>
+              dragPopoverDot(collapsed, startDotX, startDotY, deltaX, deltaY).catch(() => null)
+            }
             onExpandedChange={async (isOpen) => {
               return setPopoverBounds(
                 !isOpen,
