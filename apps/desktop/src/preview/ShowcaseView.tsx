@@ -8,10 +8,12 @@ import { SettingsView } from "../settings/SettingsView";
 import { HistoryView } from "../history/HistoryView";
 import { LabelPill, OverlayView } from "../overlay/OverlayView";
 import { ConfirmPill } from "../confirm/ConfirmPill";
+import { FloatingDotShell } from "../dot/FloatingDotShell";
 
-type Section = "popover" | "onboarding" | "settings" | "history" | "overlay" | "states";
+type Section = "dot" | "popover" | "onboarding" | "settings" | "history" | "overlay" | "states";
 
 const TABS: Array<{ id: Section; label: string }> = [
+  { id: "dot", label: "Dot + Genie" },
   { id: "popover", label: "Popover" },
   { id: "onboarding", label: "Onboarding" },
   { id: "settings", label: "Settings" },
@@ -49,7 +51,8 @@ export function ShowcaseView(props: {
   onRestoreDrawings: () => void;
   onDismissAnswer: () => void;
 }) {
-  const [section, setSection] = createSignal<Section>("popover");
+  const [section, setSection] = createSignal<Section>("dot");
+  const [dotState, setDotState] = createSignal<CompanionState | undefined>(undefined);
   const [toast, setToast] = createSignal<string | null>(null);
 
   const flash = (msg: string) => {
@@ -101,6 +104,53 @@ export function ShowcaseView(props: {
       {/* Open matte canvas */}
       <main class="flex flex-1 items-center justify-center p-8">
         <div class="flex w-full max-w-[1040px] justify-center">
+          <Show when={section() === "dot"}>
+            <div class="flex w-full flex-col items-center gap-4">
+              <FloatingDotShell
+                contained
+                snapshot={props.snapshot}
+                dotStateOverride={dotState()}
+                onDotPositionChange={(dotX, dotY) => {
+                  props.onUpdateSettings({ dotX, dotY });
+                  flash(`Placed at ${Math.round(dotX * 100)}%, ${Math.round(dotY * 100)}%`);
+                }}
+                onSubmit={(t, m) => {
+                  props.onSubmit(t, m);
+                  flash(`Dispatched (${m})`);
+                }}
+                onStop={() => {
+                  props.onStop();
+                  flash("Stopped");
+                }}
+                onModeChange={props.onModeChange}
+                onTargetChange={props.onTargetChange}
+                onToggleLive={props.onToggleLive}
+                onToggleMic={props.onToggleMic}
+                onOpenSettings={() => setSection("settings")}
+                onOpenHistory={() => setSection("history")}
+                onDismissAnswer={props.onDismissAnswer}
+              />
+              <div class="flex flex-wrap items-center justify-center gap-1.5">
+                <span class="mr-1 text-[10.5px] text-hd-ink3">Dot state:</span>
+                <For each={ALL_STATES}>
+                  {(entry) => (
+                    <button
+                      type="button"
+                      onClick={() => setDotState(entry.state)}
+                      class={`h-[24px] rounded-[6px] border px-2.5 text-[10.5px] transition-colors cursor-pointer ${
+                        dotState() === entry.state
+                          ? "border-hd-canopy/60 bg-hd-canopy/14 font-semibold text-hd-ink"
+                          : "border-[var(--hd-hairline)] bg-hd-sunken text-hd-ink2 hover:text-hd-ink"
+                      }`}
+                    >
+                      {entry.title}
+                    </button>
+                  )}
+                </For>
+              </div>
+            </div>
+          </Show>
+
           <Show when={section() === "popover"}>
             <div class="flex flex-col items-center gap-7">
               <PopoverView

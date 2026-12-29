@@ -15,6 +15,7 @@ import {
   setLiveMode,
   setMode,
   setOverlayInteractive,
+  setPopoverBounds,
   setTargetApp,
   stopActiveTask,
   subscribeSnapshot,
@@ -28,6 +29,7 @@ import { HistoryView } from "./history/HistoryView";
 import { OverlayView } from "./overlay/OverlayView";
 import { ConfirmPill } from "./confirm/ConfirmPill";
 import { ShowcaseView } from "./preview/ShowcaseView";
+import { FloatingDotShell } from "./dot/FloatingDotShell";
 
 function detectWindowKind(): WindowKind {
   const param = new URLSearchParams(window.location.search).get("window");
@@ -57,6 +59,14 @@ export default function App() {
     if (isTauriRuntime()) {
       const initial = await getSnapshot();
       setSnap(initial);
+      if (k === "popover") {
+        const useDot = initial.settings.showFloatingDot ?? true;
+        await setPopoverBounds(
+          useDot,
+          initial.settings.dotX ?? 0.96,
+          initial.settings.dotY ?? 0.78,
+        ).catch(() => {});
+      }
       const unlisten = await subscribeSnapshot((next) => setSnap(next));
       onCleanup(() => unlisten());
     }
@@ -275,9 +285,44 @@ export default function App() {
   return (
     <>
       <Show when={kind() === "popover"}>
-        <div class="p-0">
-          <PopoverView
+        <Show
+          when={snap().settings.showFloatingDot ?? true}
+          fallback={
+            <div class="p-0">
+              <PopoverView
+                snapshot={snap()}
+                onSubmit={handleSubmit}
+                onStop={handleStop}
+                onModeChange={handleMode}
+                onTargetChange={handleTarget}
+                onToggleLive={handleLive}
+                onToggleMic={handleMic}
+                onOpenSettings={() => {
+                  setShowHistoryInSettings(false);
+                  void openWindow("settings");
+                }}
+                onOpenHistory={() => {
+                  setShowHistoryInSettings(true);
+                  void openWindow("settings");
+                }}
+                onDismissAnswer={handleDismissAnswer}
+              />
+            </div>
+          }
+        >
+          <FloatingDotShell
             snapshot={snap()}
+            onDotPositionChange={(dotX, dotY) => patchSettings({ dotX, dotY })}
+            onExpandedChange={async (isOpen) => {
+              return setPopoverBounds(
+                !isOpen,
+                snap().settings.dotX ?? 0.96,
+                snap().settings.dotY ?? 0.78,
+              ).catch((err) => {
+                reportError(err);
+                return null;
+              });
+            }}
             onSubmit={handleSubmit}
             onStop={handleStop}
             onModeChange={handleMode}
@@ -294,7 +339,7 @@ export default function App() {
             }}
             onDismissAnswer={handleDismissAnswer}
           />
-        </div>
+        </Show>
       </Show>
 
       <Show when={kind() === "onboarding"}>

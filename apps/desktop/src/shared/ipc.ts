@@ -284,6 +284,9 @@ export const INITIAL_MOCK_SNAPSHOT: UiSnapshot = {
     countdownS: 5,
     speed: 0.5,
     showBuddy: true,
+    showFloatingDot: true,
+    dotX: 0.96,
+    dotY: 0.78,
     followCursor: true,
     drawingOn: true,
     cursorSpeed: "normal",
@@ -477,6 +480,20 @@ export async function openWindow(kind: Exclude<WindowKind, "preview">): Promise<
 export async function setOverlayInteractive(interactive: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("set_overlay_interactive", { interactive });
+}
+
+export interface PopoverBoundsResult {
+  dotRelX: number;
+  dotRelY: number;
+}
+
+export async function setPopoverBounds(
+  collapsed: boolean,
+  dotX: number,
+  dotY: number,
+): Promise<PopoverBoundsResult | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<PopoverBoundsResult>("set_popover_bounds", { collapsed, dotX, dotY });
 }
 
 export async function clearDrawings(): Promise<void> {

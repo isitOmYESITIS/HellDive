@@ -189,6 +189,9 @@ export interface AppSettings {
   countdownS: number;
   speed: number;
   showBuddy: boolean;
+  showFloatingDot: boolean;
+  dotX: number;
+  dotY: number;
   followCursor: boolean;
   drawingOn: boolean;
   cursorSpeed: "slow" | "normal" | "fast";

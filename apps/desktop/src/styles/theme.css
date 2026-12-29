@@ -295,6 +295,13 @@ body.hd-solid {
   to { opacity: 1; transform: translateY(0); }
 }
 
+@keyframes hd-dot-pop {
+  0% { transform: scale(1); }
+  38% { transform: scale(0.84); }
+  74% { transform: scale(1.07); }
+  100% { transform: scale(1); }
+}
+
 .animate-hd-ring {
   animation: hd-pulse-ring 1.7s cubic-bezier(0.16, 1, 0.3, 1) infinite;
 }
@@ -322,6 +329,9 @@ body.hd-solid {
 .animate-hd-fade-up {
   animation: hd-fade-up 0.16s ease-out both;
 }
+.animate-hd-dot-pop {
+  animation: hd-dot-pop 0.24s cubic-bezier(0.22, 1, 0.36, 1) 1;
+}
 
 @media (prefers-reduced-motion: reduce) {
   .animate-hd-ring,
@@ -329,7 +339,8 @@ body.hd-solid {
   .animate-hd-text-shimmer,
   .animate-hd-shake,
   .animate-hd-breath,
-  .animate-hd-fade-up {
+  .animate-hd-fade-up,
+  .animate-hd-dot-pop {
     animation: none !important;
   }
 }
