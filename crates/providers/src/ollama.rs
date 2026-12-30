@@ -639,7 +639,11 @@ pub async fn lookup_ollama_locality(
         req = req.bearer_auth(key);
     }
 
-    let Ok(response) = req.send().await else {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(response) = tokio::time::timeout_at(deadline, req.send()).await else {
+        return OllamaLocality::Unknown;
+    };
+    let Ok(response) = response else {
         return OllamaLocality::Unknown;
     };
     if !response.status().is_success() {
@@ -649,7 +653,7 @@ pub async fn lookup_ollama_locality(
     let mut stream = response.bytes_stream();
     let mut buf = Vec::new();
     loop {
-        let next = match tokio::time::timeout(timeout, stream.next()).await {
+        let next = match tokio::time::timeout_at(deadline, stream.next()).await {
             Ok(Some(Ok(chunk))) => chunk,
             Ok(None) => break,
             Ok(Some(Err(_))) | Err(_) => return OllamaLocality::Unknown,
@@ -669,6 +673,9 @@ fn canonicalize_ollama_model_name(raw: &str) -> Option<String> {
         return None;
     }
     let last_segment = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if last_segment.is_empty() || last_segment.starts_with(':') || last_segment.ends_with(':') {
+        return None;
+    }
     if last_segment.contains(':') {
         Some(trimmed.to_owned())
     } else {
@@ -1271,5 +1278,38 @@ mod tests {
             OllamaLocality::Unknown
         );
         assert_eq!(key_hits.load(Ordering::SeqCst), 1);
+
+        // Malformed empty tag/name rejected fail-closed.
+        assert_eq!(super::canonicalize_ollama_model_name("llama3.2:"), None);
+        assert_eq!(super::canonicalize_ollama_model_name(":latest"), None);
+        assert_eq!(super::canonicalize_ollama_model_name("repo/"), None);
+
+        // Slow-drip server exceeding total deadline fails closed to Unknown.
+        let drip = spawn_server(|mut sock| async move {
+            let _ = read_req(&mut sock).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+                .await;
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(35)).await;
+                if sock.write_all(b" ").await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            lookup_ollama_locality(
+                &drip,
+                "llama3.2",
+                None,
+                None,
+                false,
+                Duration::from_millis(120),
+                &redactor,
+            )
+            .await,
+            OllamaLocality::Unknown
+        );
     }
 }
