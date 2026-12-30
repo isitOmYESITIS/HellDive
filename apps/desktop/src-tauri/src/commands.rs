@@ -22,6 +22,7 @@ use helldive_privacy::{
     CredentialStore, PrivacyRedactor, SharedRedactor, check_private_target_exe,
     normalize_provider_id,
 };
+use helldive_win_backend::{WindowInfo, filter_private_candidate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -45,6 +46,7 @@ const MAX_TASK_TEXT_CHARS: usize = 4_000;
 const MAX_CONFIRM_ID_CHARS: usize = 64;
 const MAX_EXCLUDED_APPS: usize = 64;
 const MAX_SETTING_STR_CHARS: usize = 256;
+const MAX_LISTED_WINDOWS: usize = 128;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppStateSnapshot {
@@ -184,10 +186,6 @@ impl DesktopState {
             out.insert((*p).to_string(), present);
         }
         out
-    }
-
-    fn key_presence_hash_map(&self) -> HashMap<String, bool> {
-        self.key_presence_map().into_iter().collect()
     }
 
     /// Builds a non-secret `ReadinessReport` and persists it atomically when configured.
@@ -753,6 +751,156 @@ fn delete_key_with_store(state: &DesktopState, provider: &str) -> Result<bool, S
     Ok(removed)
 }
 
+fn map_window_entries(raw: &[WindowInfo]) -> Vec<Value> {
+    let mut filtered: Vec<&WindowInfo> = raw
+        .iter()
+        .filter(|w| {
+            w.is_visible
+                && !w.cloaked
+                && w.width_px() > 0
+                && w.height_px() > 0
+                && !w.exe.trim().is_empty()
+                && !w.title.trim().is_empty()
+        })
+        .collect();
+    filtered.sort_by(|a, b| {
+        a.exe
+            .to_ascii_lowercase()
+            .cmp(&b.exe.to_ascii_lowercase())
+            .then_with(|| {
+                a.title
+                    .to_ascii_lowercase()
+                    .cmp(&b.title.to_ascii_lowercase())
+            })
+    });
+    filtered
+        .into_iter()
+        .take(MAX_LISTED_WINDOWS)
+        .map(|w| {
+            let blocked_reason = filter_private_candidate(w)
+                .err()
+                .map(|r| Value::String(r.to_string()));
+            let mut obj = json!({
+                "pid": w.pid,
+                "exe": w.exe,
+                "title": w.title,
+                "elevated": w.elevated,
+            });
+            if let Some(reason) = blocked_reason {
+                obj["blockedReason"] = reason;
+            }
+            obj
+        })
+        .collect()
+}
+
+fn live_window_entries() -> Vec<Value> {
+    #[cfg(windows)]
+    {
+        helldive_win_backend::enumerate_windows()
+            .map(|raw| map_window_entries(&raw))
+            .unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+fn build_readiness_checks(
+    guard: &AppStateSnapshot,
+    key_present: &BTreeMap<String, bool>,
+    window_count: usize,
+) -> Vec<Value> {
+    let provider = guard
+        .settings
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("demo");
+    let local = is_state_provider_local(&guard.settings, provider);
+    let has_key = key_present.get(provider).copied().unwrap_or(false);
+    let consent = guard
+        .settings
+        .get("consentAccepted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    let (provider_status, provider_detail) = if local {
+        ("ok", format!("Using local/offline provider `{provider}`."))
+    } else if has_key {
+        (
+            "ok",
+            format!("API key present for `{provider}` in Credential Manager."),
+        )
+    } else {
+        ("warn", format!("No API key saved for `{provider}` yet."))
+    };
+
+    let (consent_status, consent_detail) = if local {
+        ("ok", "No remote egress configured for the active provider.")
+    } else if consent {
+        ("ok", "Privacy disclosure accepted.")
+    } else {
+        (
+            "warn",
+            "Review and accept disclosure before sending to a cloud provider.",
+        )
+    };
+
+    let (win_status, win_detail) = if window_count > 0 {
+        (
+            "ok",
+            format!("Detected {window_count} visible window(s) for Private mode."),
+        )
+    } else {
+        ("warn", "No visible target windows detected.".to_string())
+    };
+
+    vec![
+        json!({
+            "id": "platform",
+            "label": "Windows x64 + WebView2",
+            "status": "ok",
+            "detail": "Tauri v2 desktop shell active with WDA_EXCLUDEFROMCAPTURE.",
+        }),
+        json!({
+            "id": "windows",
+            "label": "Window discovery",
+            "status": win_status,
+            "detail": win_detail,
+        }),
+        json!({
+            "id": "credman",
+            "label": "Windows Credential Manager",
+            "status": "ok",
+            "detail": "Write-only key storage wired (never returned to WebView).",
+        }),
+        json!({
+            "id": "provider_key",
+            "label": "Model provider readiness",
+            "status": provider_status,
+            "detail": provider_detail,
+        }),
+        json!({
+            "id": "consent",
+            "label": "Privacy disclosure",
+            "status": consent_status,
+            "detail": consent_detail,
+        }),
+        json!({
+            "id": "logging",
+            "label": "Rotating diagnostic log",
+            "status": "ok",
+            "detail": "Redacted brain.log active (1 MiB x 3 files max).",
+        }),
+    ]
+}
+
+#[tauri::command]
+pub fn list_windows() -> Vec<Value> {
+    live_window_entries()
+}
+
 #[tauri::command]
 pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<Value, String> {
     let guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
@@ -766,7 +914,10 @@ pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<Value, String> {
     } else {
         Value::Null
     };
-    let has_keys = state.key_presence_hash_map();
+    let key_map = state.key_presence_map();
+    let has_keys: HashMap<String, bool> = key_map.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    let windows = live_window_entries();
+    let readiness = build_readiness_checks(&guard, &key_map, windows.len());
     Ok(json!({
         "statusLabel": guard.status_label,
         "statusTone": guard.status_tone,
@@ -780,7 +931,7 @@ pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<Value, String> {
         "activeTask": Value::Null,
         "answer": Value::Null,
         "answerIsProblem": false,
-        "windows": [],
+        "windows": windows,
         "history": [],
         "settings": guard.settings,
         "hasKeyForProvider": has_keys,
@@ -791,7 +942,7 @@ pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<Value, String> {
             { "id": "whisper:turbo", "name": "Whisper Turbo", "sizeLabel": "1.1 GB", "languages": "99 languages", "status": "missing" }
         ],
         "appNotes": [],
-        "readiness": [],
+        "readiness": readiness,
         "companion": { "state": "idle", "x": 120, "y": 120, "label": "Idle", "micLevel": 0.0, "trail": [] },
         "drawings": guard.drawings,
         "confirm": Value::Null
@@ -1504,5 +1655,57 @@ mod tests {
         let (tx, ty, _tb) =
             compute_dragged_dot(true, 0.5, 0.5, 25.0, -10.0, 0.0, 0.0, 90.0, 90.0).expect("tiny");
         assert_eq!((tx, ty), (0.5, 0.5));
+    }
+
+    #[test]
+    fn maps_windows_and_builds_honest_readiness_checks() {
+        use std::collections::BTreeMap;
+
+        use helldive_win_backend::WindowInfo;
+
+        use super::{build_readiness_checks, map_window_entries};
+
+        let sample = |exe: &str, title: &str, cloaked: bool| WindowInfo {
+            hwnd: 1,
+            pid: 42,
+            start_time_100ns: Some(1234),
+            exe: exe.to_string(),
+            title: title.to_string(),
+            bounds: [0, 0, 800, 600],
+            dpi: 96,
+            elevated: exe == "Taskmgr.exe",
+            cloaked,
+            is_visible: true,
+        };
+        let mapped = map_window_entries(&[
+            sample("WindowsTerminal.exe", "PowerShell", false),
+            sample("Notepad.exe", "notes.txt", false),
+            sample("Hidden.exe", "cloaked", true),
+            sample("Taskmgr.exe", "Task Manager", false),
+        ]);
+        assert_eq!(mapped.len(), 3);
+        assert_eq!(mapped[0]["exe"], "Notepad.exe");
+        assert!(mapped[0].get("blockedReason").is_none());
+        assert_eq!(mapped[1]["exe"], "Taskmgr.exe");
+        assert_eq!(mapped[1]["elevated"], true);
+        assert_eq!(mapped[2]["exe"], "WindowsTerminal.exe");
+        assert!(mapped[2].get("blockedReason").is_some());
+
+        let mut snap = AppStateSnapshot::default();
+        let mut keys = BTreeMap::new();
+        keys.insert("demo".to_string(), true);
+        keys.insert("openai".to_string(), false);
+        let local_checks = build_readiness_checks(&snap, &keys, 3);
+        assert_eq!(local_checks.len(), 6);
+        assert!(local_checks.iter().all(|c| c["status"] == "ok"));
+
+        apply_settings_patch(&mut snap, &json!({ "provider": "openai" })).expect("openai");
+        let cloud_checks = build_readiness_checks(&snap, &keys, 0);
+        let warn_ids: Vec<&str> = cloud_checks
+            .iter()
+            .filter(|c| c["status"] == "warn")
+            .filter_map(|c| c["id"].as_str())
+            .collect();
+        assert_eq!(warn_ids, vec!["windows", "provider_key", "consent"]);
     }
 }

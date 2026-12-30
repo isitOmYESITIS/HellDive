@@ -1,0 +1,76 @@
+name: Release (Draft)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release-windows:
+    name: Build & Draft Windows Release
+    runs-on: windows-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Verify tag matches all manifests
+        run: python scripts/ci/release_checks.py --verify-tag "${{ github.ref_name }}"
+
+      - name: Run repo hygiene checks
+        run: python scripts/ci/repo_checks.py
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri
+
+      - name: Install frontend dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Build release WiX MSI and NSIS installers
+        working-directory: apps/desktop
+        run: npm run tauri -- build --bundles msi,nsis
+
+      - name: Stage allowlisted artifacts and SHA256SUMS
+        run: |
+          python scripts/ci/release_checks.py --stage `
+            apps/desktop/src-tauri/target/release/bundle/msi `
+            apps/desktop/src-tauri/target/release/bundle/nsis `
+            release-dist
+          python scripts/ci/release_checks.py --verify-sums release-dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "release-dist/*"
+
+      - name: Create DRAFT GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = "docs/release-notes/$tag.md"
+          if (Test-Path $notes) {
+            gh release create $tag release-dist/* --draft --title "HellDive $tag" --notes-file $notes
+          } else {
+            gh release create $tag release-dist/* --draft --title "HellDive $tag" --generate-notes
+          }

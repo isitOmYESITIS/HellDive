@@ -458,6 +458,11 @@ export async function getSnapshot(): Promise<UiSnapshot> {
   return invoke<UiSnapshot>("get_snapshot");
 }
 
+export async function listWindows(): Promise<UiSnapshot["windows"]> {
+  if (!isTauriRuntime()) return structuredClone(INITIAL_MOCK_SNAPSHOT.windows);
+  return invoke<UiSnapshot["windows"]>("list_windows");
+}
+
 export async function submitTask(text: string, mode: AgentMode): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("submit_task", { text, mode });
