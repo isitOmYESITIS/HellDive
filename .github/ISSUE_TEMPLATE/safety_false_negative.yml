@@ -1,0 +1,33 @@
+name: Safety or Privacy False Negative
+description: Report an unsafe command, prompt injection bypass, or redaction gap.
+title: "[safety]: "
+labels: ["safety"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic/fake canary strings only (never real passwords or API keys).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected layer
+      options:
+        - Safety gate (crates/gate)
+        - Command/draw parser or Guide allowlist (crates/lines)
+        - Privacy/redaction or Credential Manager (crates/privacy)
+        - Desktop IPC / Overlay / Confirm pill (apps/desktop)
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal offline reproduction
+      description: Include the fake input string, mode, and target exe if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected verdict / redaction
+    validations:
+      required: true

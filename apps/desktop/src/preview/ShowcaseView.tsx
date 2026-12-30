@@ -1,5 +1,5 @@
-import { For, Show, createSignal } from "solid-js";
-import type { AgentMode, AppSettings, CompanionState, UiSnapshot } from "../shared/types";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
+import type { AgentMode, AppSettings, CompanionState, DrawItem, UiSnapshot } from "../shared/types";
 import { HellDiveMark } from "../shared/components/HellDiveMark";
 import { SecondaryButton } from "../shared/components/Primitives";
 import { PopoverView } from "../popover/PopoverView";
@@ -54,11 +54,91 @@ export function ShowcaseView(props: {
   const [section, setSection] = createSignal<Section>("dot");
   const [dotState, setDotState] = createSignal<CompanionState | undefined>(undefined);
   const [toast, setToast] = createSignal<string | null>(null);
+  const [benchActive, setBenchActive] = createSignal(false);
+  const [benchDrawings, setBenchDrawings] = createSignal<DrawItem[] | null>(null);
+  const [benchStats, setBenchStats] = createSignal<{ fps: number; avgMs: number; p95Ms: number } | null>(null);
+  const [overlayPaused, setOverlayPaused] = createSignal(false);
+  const [overlaySecureBlocked, setOverlaySecureBlocked] = createSignal(false);
 
   const flash = (msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 2000);
   };
+
+  let benchRaf = 0;
+  const stopBench = () => {
+    if (benchRaf) {
+      cancelAnimationFrame(benchRaf);
+      benchRaf = 0;
+    }
+    setBenchActive(false);
+    setBenchDrawings(null);
+  };
+
+  const buildBenchFrame = (t: number): DrawItem[] => {
+    const items: DrawItem[] = [];
+    const palette = ["green", "amber", "cyan", "orange", "blue", "purple", "red", "white"];
+    // 28 generated items (10 kept + 18 non-kept) so eviction caps at 24 visible / 8 kept.
+    for (let i = 0; i < 28; i++) {
+      const phase = t * 0.002 + i * 0.45;
+      const cx = 100 + ((i % 7) * 115) + Math.sin(phase) * 18;
+      const cy = 70 + Math.floor(i / 7) * 95 + Math.cos(phase * 1.1) * 14;
+      const color = palette[i % palette.length];
+      const keep = i < 10;
+      if (i % 4 === 0) {
+        const pts: Array<[number, number]> = [];
+        for (let p = 0; p < 16; p++) {
+          pts.push([cx + p * 6, cy + Math.sin(phase + p * 0.5) * 14]);
+        }
+        items.push({ id: `b_${i}`, kind: "pen", color, width: 2.5, points: pts, keep });
+      } else if (i % 4 === 1) {
+        items.push({ id: `b_${i}`, kind: "box", color, x: cx - 32, y: cy - 18, w: 64, h: 36, text: keep ? `kept #${i}` : undefined, keep });
+      } else if (i % 4 === 2) {
+        items.push({ id: `b_${i}`, kind: "arrow", color, x1: cx - 36, y1: cy + 16, x2: cx + 36, y2: cy - 16, keep });
+      } else {
+        items.push({ id: `b_${i}`, kind: "marker", color, width: 10, points: [[cx - 28, cy], [cx + 28, cy + Math.sin(phase) * 8]], keep });
+      }
+    }
+    return items;
+  };
+
+  createEffect(() => {
+    if (!benchActive() || section() !== "overlay") {
+      if (benchRaf) {
+        cancelAnimationFrame(benchRaf);
+        benchRaf = 0;
+      }
+      if (section() !== "overlay" && benchActive()) {
+        setBenchActive(false);
+        setBenchDrawings(null);
+      }
+      return;
+    }
+
+    const deltas: number[] = [];
+    let last = performance.now();
+    let lastReport = last;
+    const tick = (now: number) => {
+      const dt = now - last;
+      last = now;
+      if (dt > 0 && dt < 500) {
+        deltas.push(dt);
+        if (deltas.length > 90) deltas.shift();
+      }
+      setBenchDrawings(buildBenchFrame(now));
+      if (now - lastReport >= 350 && deltas.length > 4) {
+        lastReport = now;
+        const avg = deltas.reduce((a, b) => a + b, 0) / deltas.length;
+        const sorted = [...deltas].sort((a, b) => a - b);
+        const p95 = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.95))];
+        setBenchStats({ fps: Math.round(1000 / avg), avgMs: Number(avg.toFixed(1)), p95Ms: Number(p95.toFixed(1)) });
+      }
+      benchRaf = requestAnimationFrame(tick);
+    };
+    benchRaf = requestAnimationFrame(tick);
+  });
+
+  onCleanup(() => stopBench());
 
   return (
     <div class="min-h-screen w-full bg-hd-void text-hd-ink flex flex-col">
@@ -247,20 +327,64 @@ export function ShowcaseView(props: {
 
           <Show when={section() === "overlay"}>
             <div class="w-full space-y-3">
-              <div class="flex items-center justify-between gap-2">
-                <p class="text-[11px] text-hd-ink3">
-                  Click-through overlay (WDA_EXCLUDEFROMCAPTURE)
-                </p>
-                <div class="flex gap-2">
-                  <SecondaryButton onClick={props.onClearDrawings}>Clear</SecondaryButton>
-                  <SecondaryButton onClick={props.onRestoreDrawings}>Restore</SecondaryButton>
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 text-[11px] text-hd-ink3">
+                  <span>Click-through overlay (WDA_EXCLUDEFROMCAPTURE)</span>
+                  <Show when={benchStats()}>
+                    {(st) => (
+                      <span class="rounded-[5px] border border-[var(--hd-hairline)] bg-hd-sunken px-2 py-0.5 text-[10px] tabular-nums text-hd-canopy-hi">
+                        {st().fps} fps · avg {st().avgMs} ms · p95 {st().p95Ms} ms
+                      </span>
+                    )}
+                  </Show>
+                </div>
+                <div class="flex flex-wrap gap-2">
+                  <SecondaryButton onClick={() => setOverlayPaused((v) => !v)}>
+                    {overlayPaused() ? "Resume" : "Pause"}
+                  </SecondaryButton>
+                  <SecondaryButton onClick={() => setOverlaySecureBlocked((v) => !v)}>
+                    {overlaySecureBlocked() ? "Show over field" : "Secure field"}
+                  </SecondaryButton>
+                  <SecondaryButton
+                    onClick={() => {
+                      if (benchActive()) {
+                        stopBench();
+                      } else {
+                        setBenchStats(null);
+                        setBenchActive(true);
+                      }
+                    }}
+                  >
+                    {benchActive() ? "Stop benchmark" : "60 fps benchmark"}
+                  </SecondaryButton>
+                  <SecondaryButton
+                    onClick={() => {
+                      stopBench();
+                      props.onClearDrawings();
+                    }}
+                  >
+                    Clear
+                  </SecondaryButton>
+                  <SecondaryButton
+                    onClick={() => {
+                      stopBench();
+                      props.onRestoreDrawings();
+                    }}
+                  >
+                    Restore
+                  </SecondaryButton>
                 </div>
               </div>
               <OverlayView
                 contained
                 companion={props.snapshot.companion}
-                drawings={props.snapshot.drawings}
-                onClearDrawings={props.onClearDrawings}
+                drawings={benchDrawings() ?? props.snapshot.drawings}
+                drawPaused={overlayPaused()}
+                secureFieldBlocked={overlaySecureBlocked()}
+                onClearDrawings={() => {
+                  stopBench();
+                  props.onClearDrawings();
+                }}
                 onStop={() => flash("Stop")}
                 onInsertAnswer={() => flash("Inserted")}
               />

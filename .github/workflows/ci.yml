@@ -20,8 +20,11 @@ jobs:
   hygiene:
     name: Repo Hygiene & Version Sync
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -31,8 +34,11 @@ jobs:
   rust-core:
     name: Rust Core Workspace (Windows)
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Verify pinned Rust toolchain
         run: rustc --version && cargo --version
       - uses: Swatinem/rust-cache@v2
@@ -50,8 +56,11 @@ jobs:
   desktop:
     name: Desktop UI & Tauri Shell (Windows)
     runs-on: windows-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -76,8 +85,11 @@ jobs:
   deny:
     name: License & Advisory Audit (cargo-deny)
     runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           arguments: --all-features --locked
