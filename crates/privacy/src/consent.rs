@@ -33,13 +33,21 @@
 //!   changing hosts (or switching back to a previous host) requires fresh
 //!   consent.
 //! - Any recipient not listed in the stored record returns
-//!   [`ConsentDenyReason::NewRecipient`].
-//! - On loopback Ollama, [`OllamaLocality`] is a three-state enum (`Local`,
-//!   `Remote(host)`, `Unknown`) — never `Option` — so an unchecked or failed
-//!   `/api/tags` lookup (`Unknown`) fails closed. `Remote(host)` requires
-//!   consent for that **remote host** (local loopback consent never covers
-//!   it), and a `:cloud` / `-cloud` model name with `Local` metadata also fails
-//!   closed.
+//!   [`ConsentDenyReason::NewRecipient`]. [`record_consent`], [`check_consent`],
+//!   and [`require_consent`] require at least one recipient for hosted checks
+//!   (empty slices fail closed with [`ConsentError::InvalidRecipients`] on
+//!   record and [`ConsentDenyReason::EmptyRecipients`] on check/require). For a
+//!   direct provider such as `openai`, pass `&["openai"]`; for a gateway such
+//!   as `openrouter` or `vercel`, pass the router plus every known upstream
+//!   vendor (for example `&["openrouter", "anthropic"]`).
+//! - On loopback for **any** provider, a `:cloud` or `-cloud` model name (after
+//!   stripping a trailing `:latest`) never returns
+//!   [`ConsentDecision::NotNeededLocal`]. On loopback Ollama, [`OllamaLocality`]
+//!   is a three-state enum (`Local`, `Remote(host)`, `Unknown`) — never
+//!   `Option` — so an unchecked or failed `/api/tags` lookup (`Unknown`) fails
+//!   closed. `Remote(host)` requires consent for that **remote host** (local
+//!   loopback consent never covers it), and a `:cloud` / `-cloud` model name
+//!   without a consented `Remote(host)` also fails closed.
 //!
 //! # Known Limits
 //! - **Local proxy limit:** A process or proxy listening on a loopback address
@@ -193,6 +201,7 @@ pub enum ConsentDenyReason {
     NoMatchingRecord,
     HostChanged,
     SchemeOrPortChanged,
+    EmptyRecipients,
     NewRecipient,
 }
 
@@ -212,11 +221,14 @@ impl fmt::Display for ConsentDenyReason {
             Self::MissingModel => "model name is required to verify loopback Ollama locality",
             Self::OllamaLocalityUnknown => "Ollama model locality could not be verified",
             Self::CloudModelRequiresRemoteHost => {
-                "Ollama cloud model name requires a remote_host consent record"
+                "cloud model name requires a remote_host consent record"
             }
             Self::NoMatchingRecord => "no consent record exists for this provider",
             Self::HostChanged => "provider host changed since consent was recorded",
             Self::SchemeOrPortChanged => "provider scheme or port changed since consent",
+            Self::EmptyRecipients => {
+                "at least one recipient is required (for a direct provider such as \"openai\", pass &[\"openai\"])"
+            }
             Self::NewRecipient => "request includes a recipient not present in recorded consent",
         };
         f.write_str(msg)
@@ -460,13 +472,15 @@ pub fn default_consent_path() -> Option<PathBuf> {
 }
 
 /// Returns `true` when `model` carries Ollama's documented `:cloud` or `-cloud`
-/// suffix (case-insensitive after trimming). Note: aliases created with
-/// `ollama cp` or `Modelfile` omit these suffixes, so callers must also pass
-/// [`OllamaLocality`] from `helldive-providers`'s `/api/tags` lookup.
+/// suffix (case-insensitive after trimming, stripping a trailing `:latest` tag
+/// first so names like `foo-cloud:latest` are caught). Note: aliases created
+/// with `ollama cp` or `Modelfile` omit these suffixes, so callers must also
+/// pass [`OllamaLocality`] from `helldive-providers`'s `/api/tags` lookup.
 #[must_use]
 pub fn is_ollama_cloud_model_name(model: &str) -> bool {
     let norm = model.trim().to_ascii_lowercase();
-    norm.ends_with(":cloud") || norm.ends_with("-cloud")
+    let base = norm.strip_suffix(":latest").unwrap_or(&norm);
+    base.ends_with(":cloud") || base.ends_with("-cloud")
 }
 
 /// Returns `true` when `host` identifies the local loopback interface
@@ -499,6 +513,12 @@ pub fn is_loopback_host(host: &str) -> bool {
 /// Checks whether sending a request to `(provider, base_url, model)` with the
 /// given `locality` and pre-known `recipients` is allowed. Never panics and
 /// always fails closed.
+///
+/// Hosted checks require at least one recipient in `recipients` (an empty slice
+/// returns [`ConsentDenyReason::EmptyRecipients`]). For a direct provider such
+/// as `openai`, pass `&["openai"]`. On loopback, any model whose name matches
+/// [`is_ollama_cloud_model_name`] is never [`ConsentDecision::NotNeededLocal`],
+/// regardless of `provider`.
 #[must_use]
 pub fn check_consent(
     store: &dyn ConsentStore,
@@ -527,6 +547,27 @@ pub fn check_consent(
     }
 
     if target.is_loopback() {
+        if let OllamaLocality::Remote(remote_host) = locality {
+            let remote_target = match ConsentTarget::parse(&target.provider, remote_host) {
+                Ok(t) => t,
+                Err(ConsentError::CleartextRemoteNotAllowed) => {
+                    return ConsentDecision::NotConsented {
+                        reason: ConsentDenyReason::CleartextRemoteNotAllowed,
+                    };
+                }
+                Err(_) => {
+                    return ConsentDecision::NotConsented {
+                        reason: ConsentDenyReason::InvalidTarget,
+                    };
+                }
+            };
+            return check_hosted_target(store, &remote_target, recipients);
+        }
+        if is_ollama_cloud_model_name(model) {
+            return ConsentDecision::NotConsented {
+                reason: ConsentDenyReason::CloudModelRequiresRemoteHost,
+            };
+        }
         return ConsentDecision::NotNeededLocal;
     }
 
@@ -535,6 +576,10 @@ pub fn check_consent(
 
 /// Convenience wrapper for P1 that converts a denied [`ConsentDecision`] into
 /// `Err(ConsentDenyReason)`.
+///
+/// Hosted checks require at least one recipient in `recipients` (an empty slice
+/// returns `Err(ConsentDenyReason::EmptyRecipients)`). For a direct provider
+/// such as `openai`, pass `&["openai"]`.
 pub fn require_consent(
     store: &dyn ConsentStore,
     provider: &str,
@@ -551,6 +596,11 @@ pub fn require_consent(
 
 /// Records user consent for `(provider, base_url)` and its declared
 /// `recipients`, **replacing any earlier record for that `provider`**.
+///
+/// Requires at least one recipient in `recipients` (an empty slice returns
+/// `Err(ConsentError::InvalidRecipients)`). For a direct provider such as
+/// `openai`, pass `&["openai"]`; for a gateway such as `openrouter` or
+/// `vercel`, pass the gateway plus known upstream vendors.
 ///
 /// For Ollama cloud models, pass the cloud `remote_host` (e.g.
 /// `https://ollama.com`) as `base_url` — never `http://127.0.0.1:11434`.
@@ -708,6 +758,11 @@ fn check_hosted_target(
     target: &ConsentTarget,
     recipients: &[&str],
 ) -> ConsentDecision {
+    if recipients.is_empty() {
+        return ConsentDecision::NotConsented {
+            reason: ConsentDenyReason::EmptyRecipients,
+        };
+    }
     let requested_recipients = match normalize_recipients(recipients) {
         Ok(list) => list,
         Err(_) => {
@@ -1181,8 +1236,15 @@ mod tests {
             }
         );
 
-        // Loopback Ollama with :cloud or -cloud suffix and Local metadata -> NotConsented.
-        for cloud_name in ["gemma4:cloud", "qwen3-coder:480b-cloud", "my-model:CLOUD"] {
+        // Loopback Ollama with :cloud or -cloud suffix (including trailing :latest) and Local metadata -> NotConsented.
+        for cloud_name in [
+            "gemma4:cloud",
+            "qwen3-coder:480b-cloud",
+            "my-model:CLOUD",
+            "foo-cloud:latest",
+            "foo-cloud:LATEST",
+            "foo:cloud:latest",
+        ] {
             assert_eq!(
                 check_consent(
                     &store,
@@ -1197,7 +1259,47 @@ mod tests {
                 },
                 "cloud name {cloud_name} must not pass as local"
             );
+
+            // Non-Ollama providers on loopback must also never return NotNeededLocal
+            // for :cloud or -cloud model names.
+            for provider in ["lmstudio", "vllm", "openai-compatible"] {
+                for locality in [&OllamaLocality::Local, &OllamaLocality::Unknown] {
+                    assert_eq!(
+                        check_consent(
+                            &store,
+                            provider,
+                            "http://127.0.0.1:1234",
+                            cloud_name,
+                            locality,
+                            &[provider],
+                        ),
+                        ConsentDecision::NotConsented {
+                            reason: ConsentDenyReason::CloudModelRequiresRemoteHost
+                        },
+                        "{provider} with {cloud_name} must not pass as local"
+                    );
+                }
+            }
         }
+
+        // Harmless :latest names remain local.
+        assert!(!is_ollama_cloud_model_name("llama3.2:latest"));
+        assert!(!is_ollama_cloud_model_name("soundcloud:latest"));
+
+        // Non-Ollama provider on loopback with Remote(host) checks consent for remote host.
+        assert_eq!(
+            check_consent(
+                &store,
+                "lmstudio",
+                "http://127.0.0.1:1234",
+                "aliased-local",
+                &OllamaLocality::Remote("https://example.com".to_owned()),
+                &["lmstudio"],
+            ),
+            ConsentDecision::NotConsented {
+                reason: ConsentDenyReason::MissingFile
+            }
+        );
 
         // Missing model name fails closed on loopback Ollama.
         assert_eq!(
@@ -1347,6 +1449,44 @@ mod tests {
         assert_eq!(
             record_consent(&store, "openai", "https://api.openai.com", &[], 100),
             Err(ConsentError::InvalidRecipients)
+        );
+        // Empty recipients on check/require returns its own EmptyRecipients deny reason.
+        assert_eq!(
+            check_consent(
+                &store,
+                "openai",
+                "https://api.openai.com",
+                "gpt-test",
+                &OllamaLocality::Unknown,
+                &[],
+            ),
+            ConsentDecision::NotConsented {
+                reason: ConsentDenyReason::EmptyRecipients
+            }
+        );
+        assert_eq!(
+            require_consent(
+                &store,
+                "openai",
+                "https://api.openai.com",
+                "gpt-test",
+                &OllamaLocality::Unknown,
+                &[],
+            ),
+            Err(ConsentDenyReason::EmptyRecipients)
+        );
+        assert_eq!(
+            check_consent(
+                &store,
+                "openai",
+                "https://api.openai.com",
+                "gpt-test",
+                &OllamaLocality::Unknown,
+                &["sk=bad"],
+            ),
+            ConsentDecision::NotConsented {
+                reason: ConsentDenyReason::InvalidTarget
+            }
         );
         assert_eq!(
             record_consent(&store, "openai", "https://api.openai.com", &["sk=bad"], 100),
