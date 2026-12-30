@@ -46,6 +46,7 @@ AWS_KEY_RE = re.compile(r"\bAKIA[0-9A-Z]{16}\b")
 LIVE_TOKEN_RE = re.compile(
     r"\b(?:sk-[A-Za-z0-9_-]{32,}|sk-ant-[A-Za-z0-9_-]{24,}|AIza[0-9A-Za-z_-]{35})\b"
 )
+UNSAFE_WORKFLOW_RE = re.compile(r"\b(?:pull_request_target|continue-on-error\s*:\s*true)\b")
 
 
 def tracked_files() -> list[Path]:
@@ -82,6 +83,8 @@ def check_text_files(files: list[Path]) -> list[str]:
             errors.append(f"{rel}: contains private key header")
         if AWS_KEY_RE.search(text):
             errors.append(f"{rel}: contains AWS access key pattern")
+        if rel.parts[:2] == (".github", "workflows") and UNSAFE_WORKFLOW_RE.search(text):
+            errors.append(f"{rel}: contains forbidden workflow directive")
         for match in LIVE_TOKEN_RE.finditer(text):
             token = match.group(0)
             if "fake" not in token.lower() and "example" not in token.lower():

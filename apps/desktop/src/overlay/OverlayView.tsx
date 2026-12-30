@@ -1,7 +1,18 @@
-import { For, Show, createMemo } from "solid-js";
-import { Copy, CornerDownLeft, Square, X } from "lucide-solid";
+import { For, Show, createEffect, createMemo, onCleanup, onMount } from "solid-js";
+import { Copy, CornerDownLeft, Lock, Pause, Square, X } from "lucide-solid";
 import type { CompanionSnapshot, CompanionState, DrawItem } from "../shared/types";
 import { HellDiveMark } from "../shared/components/HellDiveMark";
+import {
+  DRAW_LIMITS,
+  arrowMarkerId,
+  clampDrawPoints,
+  clampDrawText,
+  clampDrawWidth,
+  clampStepNumber,
+  drawFillRgba,
+  enforceDrawLimits,
+  resolveDrawColor,
+} from "./drawLimits";
 
 function pointsToPath(points: Array<[number, number]>): string {
   if (points.length === 0) return "";
@@ -72,15 +83,72 @@ export function LabelPill(props: {
 export function OverlayView(props: {
   companion: CompanionSnapshot;
   drawings: DrawItem[];
+  drawPaused?: boolean;
+  secureFieldBlocked?: boolean;
   onClearDrawings?: () => void;
   onStop?: () => void;
   onInsertAnswer?: (text: string) => void;
   onInteractiveChange?: (interactive: boolean) => void;
   contained?: boolean;
 }) {
-  const interactiveEnter = () => props.onInteractiveChange?.(true);
-  const interactiveLeave = () => props.onInteractiveChange?.(false);
-  const showTrail = createMemo(() => props.companion.trail.length > 1 && props.companion.state === "working");
+  let hoveringInteractive = false;
+  const interactiveEnter = () => {
+    hoveringInteractive = true;
+    props.onInteractiveChange?.(true);
+  };
+  const interactiveLeave = () => {
+    if (!hoveringInteractive) return;
+    hoveringInteractive = false;
+    props.onInteractiveChange?.(false);
+  };
+
+  const limited = createMemo(() => enforceDrawLimits(props.drawings));
+  const visibleDrawings = createMemo(() =>
+    props.secureFieldBlocked ? [] : limited().visible,
+  );
+  const arrowColors = createMemo(() => {
+    const seen = new Set<string>();
+    for (const d of visibleDrawings()) {
+      if (d.kind === "arrow") seen.add(resolveDrawColor(d.color));
+    }
+    return [...seen];
+  });
+  const showTrail = createMemo(
+    () => props.companion.trail.length > 1 && props.companion.state === "working",
+  );
+
+  // Prevent full-screen overlay from staying click-blocking if a hovered card
+  // disappears on Esc/clear or secure-field masking.
+  let prevVisibleCount = 0;
+  createEffect(() => {
+    const count = visibleDrawings().length;
+    if (props.secureFieldBlocked || (prevVisibleCount > 0 && count === 0)) {
+      interactiveLeave();
+    }
+    prevVisibleCount = count;
+  });
+
+  onMount(() => {
+    if (props.contained) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && visibleDrawings().length > 0 && props.onClearDrawings) {
+        interactiveLeave();
+        props.onClearDrawings();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKeyDown);
+      interactiveLeave();
+    });
+  });
+
+  onCleanup(() => interactiveLeave());
+
+  const handleClear = () => {
+    interactiveLeave();
+    props.onClearDrawings?.();
+  };
 
   return (
     <div
@@ -100,18 +168,46 @@ export function OverlayView(props: {
         />
       </Show>
 
+      <Show when={props.secureFieldBlocked || props.drawPaused}>
+        <div class="hd-floating-surface pointer-events-none absolute left-4 top-4 z-40 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10.5px] font-medium text-hd-ink2">
+          <Show
+            when={props.secureFieldBlocked}
+            fallback={<Pause class="h-3 w-3 text-[#b5d645]" />}
+          >
+            <Lock class="h-3 w-3 text-[#b5d645]" />
+          </Show>
+          <span>
+            {props.secureFieldBlocked
+              ? "Drawing hidden over secure field"
+              : "Drawing paused"}
+          </span>
+        </div>
+      </Show>
+
+      <Show when={limited().evictedCount > 0 && props.contained}>
+        <div class="pointer-events-none absolute right-4 top-4 z-40 rounded-[5px] border border-[var(--hd-hairline)] bg-hd-void/85 px-2 py-0.5 text-[10px] tabular-nums text-hd-ink3">
+          {visibleDrawings().length}/{DRAW_LIMITS.maxOverlayDraws} visible ·{" "}
+          {limited().keptCount}/{DRAW_LIMITS.maxOverlayKept} kept ·{" "}
+          {limited().evictedCount} evicted
+        </div>
+      </Show>
+
       <svg class="pointer-events-none absolute inset-0 h-full w-full" aria-hidden="true">
         <defs>
-          <marker
-            id="hd-arrow-head"
-            markerWidth="8"
-            markerHeight="8"
-            refX="7"
-            refY="4"
-            orient="auto"
-          >
-            <path d="M0,1 L7,4 L0,7 Z" fill="#22c55e" />
-          </marker>
+          <For each={arrowColors()}>
+            {(hex) => (
+              <marker
+                id={`hd-arrow-${hex.slice(1)}`}
+                markerWidth="8"
+                markerHeight="8"
+                refX="7"
+                refY="4"
+                orient="auto"
+              >
+                <path d="M0,1 L7,4 L0,7 Z" fill={hex} />
+              </marker>
+            )}
+          </For>
         </defs>
 
         <Show when={showTrail()}>
@@ -143,185 +239,213 @@ export function OverlayView(props: {
           )}
         </Show>
 
-        <For each={props.drawings}>
-          {(d) => (
-            <>
-              <Show when={d.kind === "box"}>
-                <rect
-                  x={d.x ?? 0}
-                  y={d.y ?? 0}
-                  width={d.w ?? 0}
-                  height={d.h ?? 0}
-                  rx="8"
-                  fill={`${d.color}12`}
-                  stroke={d.color}
-                  stroke-width={d.width ?? 1.75}
-                />
-              </Show>
-              <Show when={d.kind === "circle"}>
-                <circle
-                  cx={d.x ?? 0}
-                  cy={d.y ?? 0}
-                  r={d.r ?? 24}
-                  fill={`${d.color}12`}
-                  stroke={d.color}
-                  stroke-width={d.width ?? 2}
-                />
-              </Show>
-              <Show when={d.kind === "ellipse"}>
-                <ellipse
-                  cx={(d.x ?? 0) + (d.w ?? 0) / 2}
-                  cy={(d.y ?? 0) + (d.h ?? 0) / 2}
-                  rx={(d.w ?? 40) / 2}
-                  ry={(d.h ?? 24) / 2}
-                  fill={`${d.color}12`}
-                  stroke={d.color}
-                  stroke-width={d.width ?? 1.75}
-                />
-              </Show>
-              <Show when={d.kind === "line"}>
-                <line
-                  x1={d.x1 ?? 0}
-                  y1={d.y1 ?? 0}
-                  x2={d.x2 ?? 0}
-                  y2={d.y2 ?? 0}
-                  stroke={d.color}
-                  stroke-width={d.width ?? 2}
-                  stroke-linecap="round"
-                />
-              </Show>
-              <Show when={d.kind === "arrow"}>
-                <path
-                  d={curvedArrowPath(d.x1 ?? 0, d.y1 ?? 0, d.x2 ?? 0, d.y2 ?? 0)}
-                  fill="none"
-                  stroke={d.color}
-                  stroke-width={d.width ?? 2}
-                  stroke-linecap="round"
-                  marker-end="url(#hd-arrow-head)"
-                />
-              </Show>
-              <Show when={d.kind === "stroke" || d.kind === "pen"}>
-                <path
-                  d={pointsToPath(d.points ?? [])}
-                  fill="none"
-                  stroke={d.color}
-                  stroke-width={d.width ?? 2.5}
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </Show>
-              <Show when={d.kind === "marker"}>
-                <path
-                  d={pointsToPath(d.points ?? [])}
-                  fill="none"
-                  stroke={d.color}
-                  stroke-opacity="0.25"
-                  stroke-width={d.width ?? 12}
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                />
-              </Show>
-            </>
-          )}
+        <For each={visibleDrawings()}>
+          {(d) => {
+            const color = () => resolveDrawColor(d.color);
+            return (
+              <>
+                <Show when={d.kind === "box"}>
+                  <rect
+                    x={d.x ?? 0}
+                    y={d.y ?? 0}
+                    width={Math.max(0, d.w ?? 0)}
+                    height={Math.max(0, d.h ?? 0)}
+                    rx="8"
+                    fill={drawFillRgba(d.color, 0.07)}
+                    stroke={color()}
+                    stroke-width={clampDrawWidth(d.width, 1.75)}
+                  />
+                </Show>
+                <Show when={d.kind === "circle"}>
+                  <circle
+                    cx={d.x ?? 0}
+                    cy={d.y ?? 0}
+                    r={Math.max(0, d.r ?? 24)}
+                    fill={drawFillRgba(d.color, 0.07)}
+                    stroke={color()}
+                    stroke-width={clampDrawWidth(d.width, 2)}
+                  />
+                </Show>
+                <Show when={d.kind === "ellipse"}>
+                  <ellipse
+                    cx={(d.x ?? 0) + Math.max(0, d.w ?? 0) / 2}
+                    cy={(d.y ?? 0) + Math.max(0, d.h ?? 0) / 2}
+                    rx={Math.max(0, d.w ?? 40) / 2}
+                    ry={Math.max(0, d.h ?? 24) / 2}
+                    fill={drawFillRgba(d.color, 0.07)}
+                    stroke={color()}
+                    stroke-width={clampDrawWidth(d.width, 1.75)}
+                  />
+                </Show>
+                <Show when={d.kind === "line"}>
+                  <line
+                    x1={d.x1 ?? 0}
+                    y1={d.y1 ?? 0}
+                    x2={d.x2 ?? 0}
+                    y2={d.y2 ?? 0}
+                    stroke={color()}
+                    stroke-width={clampDrawWidth(d.width, 2)}
+                    stroke-linecap="round"
+                  />
+                </Show>
+                <Show when={d.kind === "arrow"}>
+                  <path
+                    d={curvedArrowPath(d.x1 ?? 0, d.y1 ?? 0, d.x2 ?? 0, d.y2 ?? 0)}
+                    fill="none"
+                    stroke={color()}
+                    stroke-width={clampDrawWidth(d.width, 2)}
+                    stroke-linecap="round"
+                    marker-end={`url(#${arrowMarkerId(d.color)})`}
+                  />
+                </Show>
+                <Show when={d.kind === "stroke" || d.kind === "pen"}>
+                  <path
+                    d={pointsToPath(clampDrawPoints(d.points, d.kind))}
+                    fill="none"
+                    stroke={color()}
+                    stroke-width={clampDrawWidth(d.width, 2.5)}
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </Show>
+                <Show when={d.kind === "marker"}>
+                  <path
+                    d={pointsToPath(clampDrawPoints(d.points, d.kind))}
+                    fill="none"
+                    stroke={color()}
+                    stroke-opacity="0.25"
+                    stroke-width={clampDrawWidth(d.width, 12)}
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </Show>
+              </>
+            );
+          }}
         </For>
       </svg>
 
-      <For each={props.drawings}>
-        {(d) => (
-          <>
-            <Show when={d.kind === "box" && d.text}>
-              <div
-                class="absolute rounded-[5px] border border-[var(--hd-hairline-strong)] bg-hd-void/95 px-2 py-0.5 text-[10px] font-medium text-hd-ink"
-                style={{ left: `${d.x ?? 0}px`, top: `${(d.y ?? 0) - 22}px` }}
-              >
-                {d.text}
-              </div>
-            </Show>
+      <For each={visibleDrawings()}>
+        {(d) => {
+          const text = () => clampDrawText(d.text, d.kind);
+          return (
+            <>
+              <Show when={d.kind === "box" && text()}>
+                <div
+                  class="absolute rounded-[5px] border border-[var(--hd-hairline-strong)] bg-hd-void/95 px-2 py-0.5 text-[10px] font-medium text-hd-ink"
+                  style={{ left: `${Math.max(4, d.x ?? 0)}px`, top: `${Math.max(4, (d.y ?? 0) - 22)}px` }}
+                >
+                  {text()}
+                </div>
+              </Show>
 
-            <Show when={d.kind === "step"}>
-              <div
-                class="absolute flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/80 bg-hd-canopy text-[10px] font-bold text-[#04140a]"
-                style={{ left: `${d.x ?? 0}px`, top: `${d.y ?? 0}px` }}
-              >
-                {d.step ?? 1}
-              </div>
-            </Show>
+              <Show when={d.kind === "step"}>
+                <div
+                  class="absolute flex h-[20px] w-[20px] -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-white/80 text-[10px] font-bold text-[#04140a]"
+                  style={{
+                    left: `${d.x ?? 0}px`,
+                    top: `${d.y ?? 0}px`,
+                    background: resolveDrawColor(d.color),
+                  }}
+                >
+                  {clampStepNumber(d.step)}
+                </div>
+              </Show>
 
-            <Show when={(d.kind === "label" || d.kind === "text") && d.text}>
-              <div
-                class="hd-floating-surface absolute rounded-full px-2.5 py-1 text-[10.5px] font-medium text-hd-ink"
-                style={{ left: `${d.x ?? 0}px`, top: `${d.y ?? 0}px` }}
-              >
-                {d.text}
-              </div>
-            </Show>
+              <Show when={(d.kind === "label" || d.kind === "text") && text()}>
+                <div
+                  class="hd-floating-surface absolute rounded-full px-2.5 py-1 text-[10.5px] font-medium text-hd-ink"
+                  style={{ left: `${Math.max(4, d.x ?? 0)}px`, top: `${Math.max(4, d.y ?? 0)}px` }}
+                >
+                  {text()}
+                </div>
+              </Show>
 
-            <Show when={d.kind === "arrow" && d.text}>
-              <div
-                class="absolute rounded-[5px] border border-[var(--hd-hairline-strong)] bg-hd-void/95 px-2 py-0.5 text-[10px] font-medium text-hd-ink2"
-                style={{
-                  left: `${((d.x1 ?? 0) + (d.x2 ?? 0)) / 2 - 28}px`,
-                  top: `${((d.y1 ?? 0) + (d.y2 ?? 0)) / 2 - 34}px`,
-                }}
-              >
-                {d.text}
-              </div>
-            </Show>
+              <Show when={d.kind === "arrow" && text()}>
+                <div
+                  class="absolute rounded-[5px] border border-[var(--hd-hairline-strong)] bg-hd-void/95 px-2 py-0.5 text-[10px] font-medium text-hd-ink2"
+                  style={{
+                    left: `${Math.max(4, ((d.x1 ?? 0) + (d.x2 ?? 0)) / 2 - 28)}px`,
+                    top: `${Math.max(4, ((d.y1 ?? 0) + (d.y2 ?? 0)) / 2 - 34)}px`,
+                  }}
+                >
+                  {text()}
+                </div>
+              </Show>
 
-            <Show when={d.kind === "card"}>
-              <div
-                class="hd-floating-surface pointer-events-auto absolute rounded-[8px] p-3 text-[11px] text-hd-ink2"
-                style={{ left: `${d.x ?? 0}px`, top: `${d.y ?? 0}px`, width: `${d.w ?? 240}px` }}
-                onMouseEnter={interactiveEnter}
-                onMouseLeave={interactiveLeave}
-              >
-                <div class="whitespace-pre-line leading-relaxed">{d.text}</div>
-                <Show when={props.onClearDrawings}>
-                  <button
-                    type="button"
-                    aria-label="Clear ink"
-                    onClick={props.onClearDrawings}
-                    class="mt-2 inline-flex items-center gap-1 rounded-[4px] border border-[var(--hd-hairline)] bg-hd-void px-2 py-0.5 text-[9.5px] text-hd-ink3 hover:text-hd-ink cursor-pointer"
-                  >
-                    <X class="h-2.5 w-2.5" /> Clear (Esc)
-                  </button>
-                </Show>
-              </div>
-            </Show>
-
-            <Show when={d.kind === "answer"}>
-              <div
-                class="hd-popover-shell pointer-events-auto absolute rounded-[8px] p-3 text-[11px] text-hd-ink"
-                style={{ left: `${d.x ?? 0}px`, top: `${d.y ?? 0}px`, width: `${d.w ?? 290}px` }}
-                onMouseEnter={interactiveEnter}
-                onMouseLeave={interactiveLeave}
-              >
-                <div class="mb-1.5 flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.04em] text-hd-ink3">
-                  <span>Answer</span>
-                  <div class="flex items-center gap-1 normal-case tracking-normal">
+              <Show when={d.kind === "card"}>
+                <div
+                  class="hd-floating-surface pointer-events-auto absolute rounded-[8px] p-3 text-[11px] text-hd-ink2"
+                  style={{
+                    left: `${Math.max(4, d.x ?? 0)}px`,
+                    top: `${Math.max(4, d.y ?? 0)}px`,
+                    width: `${d.w ?? 240}px`,
+                  }}
+                  onMouseEnter={interactiveEnter}
+                  onMouseLeave={interactiveLeave}
+                >
+                  <div class="whitespace-pre-line leading-relaxed">{text()}</div>
+                  <Show when={props.onClearDrawings}>
                     <button
                       type="button"
-                      onClick={() => navigator.clipboard?.writeText(d.text ?? "").catch(() => {})}
-                      class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-hd-ink3 hover:bg-hd-hover hover:text-hd-ink cursor-pointer"
+                      aria-label="Clear ink"
+                      onClick={handleClear}
+                      class="mt-2 inline-flex items-center gap-1 rounded-[4px] border border-[var(--hd-hairline)] bg-hd-void px-2 py-0.5 text-[9.5px] text-hd-ink3 hover:text-hd-ink cursor-pointer"
                     >
-                      <Copy class="h-2.5 w-2.5" /> Copy
+                      <X class="h-2.5 w-2.5" /> Clear (Esc)
                     </button>
-                    <Show when={props.onInsertAnswer}>
+                  </Show>
+                </div>
+              </Show>
+
+              <Show when={d.kind === "answer"}>
+                <div
+                  class="hd-popover-shell pointer-events-auto absolute rounded-[8px] p-3 text-[11px] text-hd-ink"
+                  style={{
+                    left: `${Math.max(4, d.x ?? 0)}px`,
+                    top: `${Math.max(4, d.y ?? 0)}px`,
+                    width: `${d.w ?? 290}px`,
+                  }}
+                  onMouseEnter={interactiveEnter}
+                  onMouseLeave={interactiveLeave}
+                >
+                  <div class="mb-1.5 flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.04em] text-hd-ink3">
+                    <span>Answer</span>
+                    <div class="flex items-center gap-1 normal-case tracking-normal">
                       <button
                         type="button"
-                        onClick={() => props.onInsertAnswer?.(d.text ?? "")}
-                        class="inline-flex items-center gap-1 rounded bg-hd-canopy/15 px-1.5 py-0.5 text-[10px] text-hd-canopy-hi hover:bg-hd-canopy/25 cursor-pointer"
+                        onClick={() => navigator.clipboard?.writeText(text()).catch(() => {})}
+                        class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-hd-ink3 hover:bg-hd-hover hover:text-hd-ink cursor-pointer"
                       >
-                        <CornerDownLeft class="h-2.5 w-2.5" /> Insert
+                        <Copy class="h-2.5 w-2.5" /> Copy
                       </button>
-                    </Show>
+                      <Show when={props.onInsertAnswer}>
+                        <button
+                          type="button"
+                          onClick={() => props.onInsertAnswer?.(text())}
+                          class="inline-flex items-center gap-1 rounded bg-hd-canopy/15 px-1.5 py-0.5 text-[10px] text-hd-canopy-hi hover:bg-hd-canopy/25 cursor-pointer"
+                        >
+                          <CornerDownLeft class="h-2.5 w-2.5" /> Insert
+                        </button>
+                      </Show>
+                      <Show when={props.onClearDrawings}>
+                        <button
+                          type="button"
+                          aria-label="Dismiss answer"
+                          onClick={handleClear}
+                          class="inline-flex items-center justify-center rounded p-0.5 text-hd-ink3 hover:bg-hd-hover hover:text-hd-ink cursor-pointer"
+                        >
+                          <X class="h-2.5 w-2.5" />
+                        </button>
+                      </Show>
+                    </div>
                   </div>
+                  <div class="whitespace-pre-line leading-relaxed text-hd-ink2">{text()}</div>
                 </div>
-                <div class="whitespace-pre-line leading-relaxed text-hd-ink2">{d.text}</div>
-              </div>
-            </Show>
-          </>
-        )}
+              </Show>
+            </>
+          );
+        }}
       </For>
 
       <div

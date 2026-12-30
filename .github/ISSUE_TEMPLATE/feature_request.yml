@@ -1,0 +1,25 @@
+name: Feature Request
+description: Propose a new capability, provider, or Windows workflow improvement.
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed approach
+      description: Mention which crate/app area (P1–P4) this touches if known.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Scope confirmation
+      options:
+        - label: Fits Windows-only, clean-room Apache-2.0 scope
+          required: true
