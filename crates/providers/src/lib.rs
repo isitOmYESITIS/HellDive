@@ -11,6 +11,7 @@
 //! - [`ollama::OllamaProvider`] (Ollama `/api/chat` NDJSON, loopback default, no key required)
 //! - [`lmstudio::LmStudioProvider`] (LM Studio `/v1/chat/completions` SSE, loopback default, no key required)
 //! - [`vllm::VllmProvider`] (vLLM `/v1/chat/completions` SSE, loopback default, no key required)
+//! - [`vercel::VercelProvider`] (Vercel AI Gateway `/v1/chat/completions` SSE, fixed origin binding, ZDR)
 
 #![forbid(unsafe_code)]
 
@@ -25,6 +26,7 @@ pub mod openai;
 pub mod openai_compat;
 pub mod openrouter;
 pub mod sse;
+pub mod vercel;
 pub mod vllm;
 
 pub use anthropic::{
@@ -45,4 +47,5 @@ pub use openai::{OPENAI_DEFAULT_BASE_URL, OpenAiConfig, OpenAiProvider};
 pub use openai_compat::{DEFAULT_CHAT_COMPLETIONS_PATH, OpenAiCompatConfig, OpenAiCompatProvider};
 pub use openrouter::{OPENROUTER_DEFAULT_BASE_URL, OpenRouterConfig, OpenRouterProvider};
 pub use sse::{MAX_SSE_EVENT_BYTES, SseError, SseEvent, SseParser};
+pub use vercel::{VERCEL_DEFAULT_BASE_URL, VercelConfig, VercelProvider};
 pub use vllm::{VLLM_DEFAULT_BASE_URL, VllmConfig, VllmProvider};
