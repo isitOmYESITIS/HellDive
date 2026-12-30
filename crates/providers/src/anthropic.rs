@@ -30,9 +30,9 @@ use helldive_protocol::traits::{
 use serde_json::{Value, json};
 
 use crate::http::{
-    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, StreamAction,
+    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, KeyOrigin, StreamAction,
     build_http_client, drive_sse_stream, finish_timing, scrub_error, send_checked_request,
-    validate_base_url,
+    validate_base_url, validate_key_origin,
 };
 
 /// Default Anthropic API origin.
@@ -112,7 +112,27 @@ impl fmt::Debug for AnthropicProvider {
 }
 
 impl AnthropicProvider {
+    /// Constructs an Anthropic provider whose API key is strictly bound to
+    /// `https://api.anthropic.com:443`.
     pub fn new(config: AnthropicConfig, redactor: SharedRedactor) -> Result<Self, ProviderError> {
+        let fixed_origin = KeyOrigin::parse(ANTHROPIC_DEFAULT_BASE_URL)?;
+        Self::with_bound_origin(config, fixed_origin, redactor)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_bound_origin_for_test(
+        config: AnthropicConfig,
+        bound_origin: KeyOrigin,
+        redactor: SharedRedactor,
+    ) -> Result<Self, ProviderError> {
+        Self::with_bound_origin(config, bound_origin, redactor)
+    }
+
+    fn with_bound_origin(
+        config: AnthropicConfig,
+        bound_origin: KeyOrigin,
+        redactor: SharedRedactor,
+    ) -> Result<Self, ProviderError> {
         let api_key = config.api_key.trim().to_owned();
         redactor.remember_secret(&api_key);
 
@@ -141,6 +161,8 @@ impl AnthropicProvider {
         }
 
         let base_url = validate_base_url(&config.base_url, config.allow_cleartext_remote)
+            .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
+        validate_key_origin(&base_url, true, Some(&bound_origin))
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
         let client = build_http_client(&base_url, config.request_timeout)
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
@@ -438,6 +460,12 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{AnthropicConfig, AnthropicProvider};
+    use crate::http::KeyOrigin;
+
+    fn test_provider(cfg: AnthropicConfig, redactor: SharedRedactor) -> AnthropicProvider {
+        let origin = KeyOrigin::parse(&cfg.base_url).expect("test origin");
+        AnthropicProvider::new_with_bound_origin_for_test(cfg, origin, redactor).expect("ok")
+    }
 
     fn make_req() -> ProviderRequest {
         ProviderRequest {
@@ -537,8 +565,7 @@ mod tests {
 
         let mut cfg = AnthropicConfig::new("claude-test", fake_key);
         cfg.base_url = url;
-        let provider =
-            AnthropicProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let provider = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
         assert!(!format!("{provider:?}").contains(fake_key));
 
         let mut deltas: Vec<StreamDelta> = Vec::new();
@@ -591,8 +618,7 @@ mod tests {
         .await;
         let mut cfg = AnthropicConfig::new("claude-test", "sk-ant-trunc-fake-0001");
         cfg.base_url = trunc_url;
-        let p =
-            AnthropicProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let p = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
         let err = p
             .stream(&make_req(), &mut |_| ControlFlow::Continue(()))
             .await
@@ -621,8 +647,7 @@ mod tests {
             .await;
             let mut rcfg = AnthropicConfig::new("claude-test", "sk-ant-stop-fake-0002");
             rcfg.base_url = url;
-            let rp = AnthropicProvider::new(rcfg, SharedRedactor::new(PrivacyRedactor::new()))
-                .expect("ok");
+            let rp = test_provider(rcfg, SharedRedactor::new(PrivacyRedactor::new()));
             let e = rp
                 .stream(&make_req(), &mut |_| ControlFlow::Continue(()))
                 .await
@@ -657,8 +682,7 @@ mod tests {
         .await;
         let mut rcfg = AnthropicConfig::new("claude-test", "sk-ant-redir-fake-0003");
         rcfg.base_url = redir;
-        let rp =
-            AnthropicProvider::new(rcfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let rp = test_provider(rcfg, SharedRedactor::new(PrivacyRedactor::new()));
         assert!(
             rp.stream(&make_req(), &mut |_| ControlFlow::Continue(()))
                 .await
@@ -680,8 +704,7 @@ mod tests {
         .await;
         let mut acfg = AnthropicConfig::new("claude-test", fake_key);
         acfg.base_url = auth_url;
-        let ap =
-            AnthropicProvider::new(acfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let ap = test_provider(acfg, SharedRedactor::new(PrivacyRedactor::new()));
         let aerr = ap
             .stream(&make_req(), &mut |_| ControlFlow::Continue(()))
             .await
@@ -689,5 +712,29 @@ mod tests {
         assert_eq!(aerr.kind, ProviderErrorKind::Auth);
         assert!(!aerr.message.contains("fake-anthropic"));
         assert!(!aerr.message.contains("444555"));
+    }
+
+    #[test]
+    fn public_new_binds_key_to_official_anthropic_origin() {
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        for bad_url in [
+            "https://api.anthropic.com.evil.test",
+            "https://api.anthropic.com:8443",
+            "http://api.anthropic.com",
+            "http://127.0.0.1:8080",
+            "https://evil.test",
+        ] {
+            let mut cfg = AnthropicConfig::new("claude-test", "sk-ant-fake-origin-000");
+            cfg.base_url = bad_url.to_owned();
+            cfg.allow_cleartext_remote = true;
+            assert!(
+                AnthropicProvider::new(cfg, redactor.clone()).is_err(),
+                "expected origin rejection for {bad_url}"
+            );
+        }
+
+        let mut ok_cfg = AnthropicConfig::new("claude-test", "sk-ant-fake-origin-001");
+        ok_cfg.base_url = "https://api.anthropic.com:443".to_owned();
+        assert!(AnthropicProvider::new(ok_cfg, redactor).is_ok());
     }
 }

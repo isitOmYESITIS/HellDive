@@ -35,8 +35,8 @@ use helldive_protocol::traits::{
 use serde_json::{Value, json};
 
 use crate::http::{
-    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, build_http_client,
-    validate_base_url,
+    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, KeyOrigin,
+    build_http_client, validate_base_url, validate_key_origin,
 };
 use crate::sse::SseParser;
 
@@ -117,8 +117,27 @@ impl fmt::Debug for OpenAiProvider {
 
 impl OpenAiProvider {
     /// Builds the provider and registers `config.api_key` with `redactor`
-    /// immediately so no error message can ever leak the key.
+    /// immediately so no error message can ever leak the key. Keys are
+    /// strictly bound to `https://api.openai.com:443`.
     pub fn new(config: OpenAiConfig, redactor: SharedRedactor) -> Result<Self, ProviderError> {
+        let fixed_origin = KeyOrigin::parse(OPENAI_DEFAULT_BASE_URL)?;
+        Self::with_bound_origin(config, fixed_origin, redactor)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_bound_origin_for_test(
+        config: OpenAiConfig,
+        bound_origin: KeyOrigin,
+        redactor: SharedRedactor,
+    ) -> Result<Self, ProviderError> {
+        Self::with_bound_origin(config, bound_origin, redactor)
+    }
+
+    fn with_bound_origin(
+        config: OpenAiConfig,
+        bound_origin: KeyOrigin,
+        redactor: SharedRedactor,
+    ) -> Result<Self, ProviderError> {
         let api_key = config.api_key.trim().to_owned();
         // Register the trimmed key before any validation that could return an error.
         redactor.remember_secret(&api_key);
@@ -140,6 +159,8 @@ impl OpenAiProvider {
         }
 
         let base_url = validate_base_url(&config.base_url, config.allow_cleartext_remote)
+            .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
+        validate_key_origin(&base_url, true, Some(&bound_origin))
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
         let client = build_http_client(&base_url, config.request_timeout)
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
@@ -684,6 +705,12 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{OpenAiConfig, OpenAiProvider};
+    use crate::http::KeyOrigin;
+
+    fn test_provider(cfg: OpenAiConfig, redactor: SharedRedactor) -> OpenAiProvider {
+        let origin = KeyOrigin::parse(&cfg.base_url).expect("test origin");
+        OpenAiProvider::new_with_bound_origin_for_test(cfg, origin, redactor).expect("provider ok")
+    }
 
     fn make_req(with_frame: bool) -> ProviderRequest {
         let frames = if with_frame {
@@ -794,7 +821,7 @@ mod tests {
         let redactor = SharedRedactor::new(PrivacyRedactor::new());
         let mut cfg = OpenAiConfig::new("test-model", "sk-test-fake-key-12345");
         cfg.base_url = base_url;
-        let provider = OpenAiProvider::new(cfg, redactor).expect("provider ok");
+        let provider = test_provider(cfg, redactor);
 
         let mut deltas: Vec<StreamDelta> = Vec::new();
         let timing = provider
@@ -859,7 +886,7 @@ mod tests {
         let redactor = SharedRedactor::new(PrivacyRedactor::new());
         let mut cfg = OpenAiConfig::new("test-model", fake_key);
         cfg.base_url = base_url;
-        let provider = OpenAiProvider::new(cfg, redactor.clone()).expect("provider ok");
+        let provider = test_provider(cfg, redactor.clone());
         assert!(!format!("{provider:?}").contains(fake_key));
 
         let err = provider
@@ -883,7 +910,7 @@ mod tests {
 
         let mut auth_cfg = OpenAiConfig::new("test-model", fake_key);
         auth_cfg.base_url = auth_url;
-        let auth_provider = OpenAiProvider::new(auth_cfg, redactor).expect("provider ok");
+        let auth_provider = test_provider(auth_cfg, redactor);
         let auth_err = auth_provider
             .stream(&make_req(false), &mut |_| ControlFlow::Continue(()))
             .await
@@ -920,8 +947,7 @@ mod tests {
         let mut cfg = OpenAiConfig::new("test-model", "sk-idle-fake-key");
         cfg.base_url = stall_url;
         cfg.idle_timeout = Duration::from_millis(120);
-        let provider =
-            OpenAiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let provider = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
         let err = provider
             .stream(&make_req(false), &mut |_| ControlFlow::Continue(()))
             .await
@@ -957,8 +983,7 @@ mod tests {
         let mut bcfg = OpenAiConfig::new("test-model", "sk-break-fake-key");
         bcfg.base_url = break_url;
         bcfg.idle_timeout = Duration::from_secs(5);
-        let bprovider =
-            OpenAiProvider::new(bcfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let bprovider = test_provider(bcfg, SharedRedactor::new(PrivacyRedactor::new()));
         let mut count = 0usize;
         bprovider
             .stream(&make_req(false), &mut |_| {
@@ -1007,8 +1032,7 @@ mod tests {
         let mut cfg = OpenAiConfig::new("test-model", "sk-retry-fake-key");
         cfg.base_url = url;
         cfg.blip_delay = Duration::from_millis(10);
-        let provider =
-            OpenAiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let provider = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
         let mut seen = Vec::new();
         provider
             .stream(&make_req(false), &mut |d| {
@@ -1033,8 +1057,7 @@ mod tests {
         .await;
         let mut ecfg = OpenAiConfig::new("test-model", "sk-empty-fake-key");
         ecfg.base_url = empty_url;
-        let eprovider =
-            OpenAiProvider::new(ecfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let eprovider = test_provider(ecfg, SharedRedactor::new(PrivacyRedactor::new()));
         let err = eprovider
             .stream(&make_req(false), &mut |_| ControlFlow::Continue(()))
             .await
@@ -1069,8 +1092,7 @@ mod tests {
 
             let mut cfg = OpenAiConfig::new("test-model", "sk-trunc-fake-key");
             cfg.base_url = url;
-            let provider =
-                OpenAiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+            let provider = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
             let mut seen = Vec::new();
             let err = provider
                 .stream(&make_req(false), &mut |d| {
@@ -1108,8 +1130,7 @@ mod tests {
         let mut cfg = OpenAiConfig::new("test-model", fake_key);
         cfg.base_url = url;
         cfg.blip_delay = Duration::from_millis(5);
-        let provider =
-            OpenAiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let provider = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
         let err = provider
             .stream(&make_req(false), &mut |_| ControlFlow::Continue(()))
             .await
@@ -1119,6 +1140,30 @@ mod tests {
         assert!(!err.message.contains("KEY-987654"));
         assert!(!err.message.contains(fake_key));
         assert!(err.message.len() <= super::MAX_ERROR_MESSAGE_CHARS + 32);
+    }
+
+    #[test]
+    fn public_new_binds_key_to_official_openai_origin() {
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        for bad_url in [
+            "https://api.openai.com.evil.test",
+            "https://api.openai.com:8443",
+            "http://api.openai.com",
+            "http://127.0.0.1:8080",
+            "https://evil.test",
+        ] {
+            let mut cfg = OpenAiConfig::new("test-model", "sk-fake-openai-origin-000");
+            cfg.base_url = bad_url.to_owned();
+            cfg.allow_cleartext_remote = true;
+            assert!(
+                OpenAiProvider::new(cfg, redactor.clone()).is_err(),
+                "expected origin rejection for {bad_url}"
+            );
+        }
+
+        let mut ok_cfg = OpenAiConfig::new("test-model", "sk-fake-openai-origin-001");
+        ok_cfg.base_url = "https://api.openai.com:443".to_owned();
+        assert!(OpenAiProvider::new(ok_cfg, redactor).is_ok());
     }
 
     #[test]

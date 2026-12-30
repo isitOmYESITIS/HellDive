@@ -34,9 +34,9 @@ use helldive_protocol::traits::{
 use serde_json::{Value, json};
 
 use crate::http::{
-    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, StreamAction,
+    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, KeyOrigin, StreamAction,
     build_http_client, drive_sse_stream, finish_timing, scrub_error, send_checked_request,
-    validate_base_url,
+    validate_base_url, validate_key_origin,
 };
 
 /// Default Gemini Developer API origin.
@@ -111,7 +111,27 @@ impl fmt::Debug for GeminiProvider {
 }
 
 impl GeminiProvider {
+    /// Constructs a Gemini provider whose API key is strictly bound to
+    /// `https://generativelanguage.googleapis.com:443`.
     pub fn new(config: GeminiConfig, redactor: SharedRedactor) -> Result<Self, ProviderError> {
+        let fixed_origin = KeyOrigin::parse(GEMINI_DEFAULT_BASE_URL)?;
+        Self::with_bound_origin(config, fixed_origin, redactor)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_bound_origin_for_test(
+        config: GeminiConfig,
+        bound_origin: KeyOrigin,
+        redactor: SharedRedactor,
+    ) -> Result<Self, ProviderError> {
+        Self::with_bound_origin(config, bound_origin, redactor)
+    }
+
+    fn with_bound_origin(
+        config: GeminiConfig,
+        bound_origin: KeyOrigin,
+        redactor: SharedRedactor,
+    ) -> Result<Self, ProviderError> {
         let api_key = config.api_key.trim().to_owned();
         redactor.remember_secret(&api_key);
 
@@ -136,6 +156,8 @@ impl GeminiProvider {
         }
 
         let base_url = validate_base_url(&config.base_url, config.allow_cleartext_remote)
+            .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
+        validate_key_origin(&base_url, true, Some(&bound_origin))
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
         let client = build_http_client(&base_url, config.request_timeout)
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
@@ -434,6 +456,12 @@ mod tests {
     use tokio::sync::oneshot;
 
     use super::{GeminiConfig, GeminiProvider};
+    use crate::http::KeyOrigin;
+
+    fn test_provider(cfg: GeminiConfig, redactor: SharedRedactor) -> GeminiProvider {
+        let origin = KeyOrigin::parse(&cfg.base_url).expect("test origin");
+        GeminiProvider::new_with_bound_origin_for_test(cfg, origin, redactor).expect("ok")
+    }
 
     fn make_req() -> ProviderRequest {
         ProviderRequest {
@@ -539,8 +567,7 @@ mod tests {
         let mut cfg = GeminiConfig::new("gemini-test", fake_key);
         cfg.base_url = url;
         cfg.thinking_budget = Some(0);
-        let provider =
-            GeminiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let provider = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
         assert_eq!(provider.coordinate_space(), DeclaredCoordSpace::Norm1000);
         assert!(!format!("{provider:?}").contains(fake_key));
 
@@ -606,7 +633,7 @@ mod tests {
         .await;
         let mut cfg = GeminiConfig::new("gemini-test", "AIzaFakeTrunc-0001");
         cfg.base_url = trunc_url;
-        let p = GeminiProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let p = test_provider(cfg, SharedRedactor::new(PrivacyRedactor::new()));
         let err = p
             .stream(&make_req(), &mut |_| ControlFlow::Continue(()))
             .await
@@ -634,8 +661,7 @@ mod tests {
             .await;
             let mut rcfg = GeminiConfig::new("gemini-test", "AIzaFakeStop-0002");
             rcfg.base_url = url;
-            let rp =
-                GeminiProvider::new(rcfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+            let rp = test_provider(rcfg, SharedRedactor::new(PrivacyRedactor::new()));
             let e = rp
                 .stream(&make_req(), &mut |_| ControlFlow::Continue(()))
                 .await
@@ -656,8 +682,7 @@ mod tests {
         .await;
         let mut bcfg = GeminiConfig::new("gemini-test", "AIzaFakeBlock-0003");
         bcfg.base_url = block_url;
-        let bp =
-            GeminiProvider::new(bcfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let bp = test_provider(bcfg, SharedRedactor::new(PrivacyRedactor::new()));
         assert_eq!(
             bp.stream(&make_req(), &mut |_| ControlFlow::Continue(()))
                 .await
@@ -693,8 +718,7 @@ mod tests {
         .await;
         let mut rcfg = GeminiConfig::new("gemini-test", "AIzaFakeRedir-0004");
         rcfg.base_url = redir;
-        let rp =
-            GeminiProvider::new(rcfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let rp = test_provider(rcfg, SharedRedactor::new(PrivacyRedactor::new()));
         assert!(
             rp.stream(&make_req(), &mut |_| ControlFlow::Continue(()))
                 .await
@@ -716,8 +740,7 @@ mod tests {
         .await;
         let mut acfg = GeminiConfig::new("gemini-test", fake_key);
         acfg.base_url = auth_url;
-        let ap =
-            GeminiProvider::new(acfg, SharedRedactor::new(PrivacyRedactor::new())).expect("ok");
+        let ap = test_provider(acfg, SharedRedactor::new(PrivacyRedactor::new()));
         let aerr = ap
             .stream(&make_req(), &mut |_| ControlFlow::Continue(()))
             .await
@@ -725,5 +748,29 @@ mod tests {
         assert_eq!(aerr.kind, ProviderErrorKind::Auth);
         assert!(!aerr.message.contains("fake-gemini"));
         assert!(!aerr.message.contains("777888"));
+    }
+
+    #[test]
+    fn public_new_binds_key_to_official_gemini_origin() {
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        for bad_url in [
+            "https://generativelanguage.googleapis.com.evil.test",
+            "https://generativelanguage.googleapis.com:8443",
+            "http://generativelanguage.googleapis.com",
+            "http://127.0.0.1:8080",
+            "https://evil.test",
+        ] {
+            let mut cfg = GeminiConfig::new("gemini-test", "AIzaFakeOrigin-000");
+            cfg.base_url = bad_url.to_owned();
+            cfg.allow_cleartext_remote = true;
+            assert!(
+                GeminiProvider::new(cfg, redactor.clone()).is_err(),
+                "expected origin rejection for {bad_url}"
+            );
+        }
+
+        let mut ok_cfg = GeminiConfig::new("gemini-test", "AIzaFakeOrigin-001");
+        ok_cfg.base_url = "https://generativelanguage.googleapis.com:443".to_owned();
+        assert!(GeminiProvider::new(ok_cfg, redactor).is_ok());
     }
 }
