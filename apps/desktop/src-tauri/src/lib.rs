@@ -114,6 +114,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
+            commands::list_windows,
             commands::submit_task,
             commands::stop_active_task,
             commands::set_mode,

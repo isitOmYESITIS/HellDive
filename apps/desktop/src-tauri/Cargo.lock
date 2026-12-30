@@ -1363,6 +1363,7 @@ name = "helldive-desktop"
 version = "0.1.0"
 dependencies = [
  "helldive-privacy",
+ "helldive-win-backend",
  "serde",
  "serde_json",
  "tauri",
@@ -1384,6 +1385,22 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "helldive-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "helldive-win-backend"
+version = "0.1.0"
+dependencies = [
+ "helldive-privacy",
+ "helldive-protocol",
  "windows-sys 0.101.0",
 ]
 
