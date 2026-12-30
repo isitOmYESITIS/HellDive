@@ -15,12 +15,12 @@
 
 HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Project status:** Active early development (M1/M2). All nine core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain` — **138 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**7 unit tests**, real Windows Credential Manager IPC, `readiness.json`, DPI helper, free-placed floating dot with 420 ms Genie animation & native drag) are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, live brain orchestration, CLI/MCP, and CI/installers are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
+> **Project status:** Active early development (M1/M2). All nine core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain` — **158 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**7 unit tests**, real Windows Credential Manager IPC, `readiness.json`, DPI helper, free-placed floating dot with 420 ms Genie animation & native drag) are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, live brain orchestration, CLI/MCP, and CI/installers are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
 ## Key Principles
 
 - **Windows-only, native architecture:** Designed around `Windows.Graphics.Capture`, D3D11, UI Automation, paced `SendInput`, low-level keyboard/mouse hooks, WASAPI, and Windows Credential Manager. No bundled Python runtime or cross-platform abstraction bloat.
-- **Model-agnostic:** Bring your own API key (OpenRouter, OpenAI, Anthropic, Gemini, DeepSeek), run local vision models through Ollama, or use the offline Demo mode.
+- **Model-agnostic:** Bring your own API key (OpenAI, Anthropic, Gemini, OpenRouter, Vercel AI Gateway, DeepSeek), run local/self-hosted vision models (Ollama, LM Studio, vLLM, or any OpenAI-compatible HTTPS/loopback endpoint), or use the offline Demo mode.
 - **Fail-closed safety by default:** Every action is evaluated through a pure, zero-I/O safety gate before execution. Parse errors, invalid risk scores, oversized payloads, and regex backtrack limits never allow an action.
 - **Privacy without telemetry:** Zero remote analytics or tracking. Secrets are write-only at the UI boundary and redacted in `Debug` implementations. The overlay excludes itself from screen capture via `WDA_EXCLUDEFROMCAPTURE`.
 
@@ -54,7 +54,7 @@ HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclus
 | `crates/gate` | Pure zero-I/O Layers 1–4 safety gate, shell de-obfuscation, Hinglish/negation rules, hash-only repeat-send guard, fail-closed fast-path tier, backtrack-capped `fancy-regex` rules | Implemented | 16 |
 | `crates/decide` | Offline `LocalDecider` (anchored to gate irreversible categories, scores `context` only) and `FakeDecider` | Implemented | 3 |
 | `crates/privacy` | Secret scrubber, typed-text redactor, Windows Credential Manager wrapper (write-only UI API, DPAPI local persistence, volatile wipe), vault occlusion math, Private-mode PID-reuse checks | Implemented | 17 (+1 ignored) |
-| `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Ollama` NDJSON, `FakeProvider`), shared `http`/`sse` helpers, offline-safe `smoke` example | Implemented | 21 |
+| `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Vercel AI Gateway` ZDR, `DeepSeek`, `Ollama` NDJSON, `LM Studio`, `vLLM`, reusable `OpenAiCompatProvider`, `FakeProvider`), origin-bound keys (`KeyOrigin`), hardened `http`/`sse` helpers, offline-safe `smoke` example | Implemented | 41 |
 | `crates/storage` | Bundled WAL SQLite `TaskStore` (monotonic IDs, pruning on insert/status, schema-version guard, pre-write redaction), 6+1 clocks, notes, fenced memory, safe UIA routines, telemetry, catalog, `dry_text` example | Implemented | 18 |
 | `crates/brain` | `StreamGuard` (attempt/sequence deduplication & gap detection), fail-closed dry-run pipeline, runnable `dry_run` example | Implemented | 5 |
 | `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell wired to `Win32CredentialStore`, strict atomic IPC validation, `autostart`, `readiness.json`, mixed-DPI helper, free-placed floating dot with 420 ms Genie animation & native drag, and honest UI error handling | Implemented (capture/brain pending) | 7 + Build + Clippy |

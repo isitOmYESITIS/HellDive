@@ -12,8 +12,8 @@
 >
 > **Team execution:** See [TEAM_SPLIT.md](./TEAM_SPLIT.md) for the balanced 4-person ownership split, milestone matrix, integration rules, and starter `CODEOWNERS`.
 >
-> **Current progress (2026-12-29 · `main`):**
-> - **M1 core Rust crates (9 crates, 138 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (30 w/ 14-primitive draw grammar, `DrawLimiter`, and fail-closed `check_guide_command` + `check_guide_instant`), `gate` (16 w/ expanded Hinglish rules), `decide` (3), `privacy` (17 + 1 ignored live CredMan), `providers` (21), `storage` (18 w/ bundled WAL SQLite `TaskStore`), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline).
+> **Current progress (2026-12-30 · `main`):**
+> - **M1 core Rust crates (9 crates, 158 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (30 w/ 14-primitive draw grammar, `DrawLimiter`, and fail-closed `check_guide_command` + `check_guide_instant`), `gate` (16 w/ expanded Hinglish rules), `decide` (3), `privacy` (17 + 1 ignored live CredMan), `providers` (41 w/ `KeyOrigin` binding, `OpenAiCompatProvider`, DeepSeek, Vercel AI Gateway ZDR, LM Studio, vLLM), `storage` (18 w/ bundled WAL SQLite `TaskStore`), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline).
 > - **Desktop shell (`apps/desktop/src-tauri`, 7 unit tests):** Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid` with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, real `autostart` wiring, real `Win32CredentialStore` write-only IPC + `delete_api_key`, strict atomic IPC validation, `readiness.json`, mixed-DPI helper (`dpi.rs`), free-placed floating dot with 420 ms Genie animation & native drag (`FloatingDotShell.tsx` + `set_popover_bounds` / `drag_popover_dot`), matte obsidian/graphite theme, Windows 11 font stack, and WiX MSI + NSIS bundle config.
 > - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (`194` root crates, `425` tauri crates, `199` npm packages, `2` asset groups — flagging bundled `JetBrains Mono` OFL-1.1 and `Google Cursor` GPL-3.0 assets).
 > - **Still ahead:** `protocol/helldive-protocol.v1.json`, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, egress/consent guard, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `.github/workflows/`.
@@ -352,7 +352,7 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 
 ### Zero-SDK Adapter Trait (`crates/providers/`)
 - [x] `Provider` trait: `create(model, config)`, `coordinate_space()`, streaming `Delta` (`text`, `offset`, `attempt`), timing struct, key-scrubbed error enum
-- [x] Shared `reqwest` client (rustls-tls, connection pooling, system proxy support, loopback bypass, SSE parser via `eventsource-stream` or clean custom parser, up to 300 s timeout for local servers w/ `--max-width` hint) *(custom SSE parser, `validate_base_url` incl. backslash rejection, trimmed key registration, offline-safe `examples/smoke.rs`)*
+- [x] Shared `reqwest` client (rustls-tls, connection pooling, system proxy support, loopback bypass, SSE parser via `eventsource-stream` or clean custom parser, up to 300 s timeout for local servers w/ `--max-width` hint) *(custom SSE parser, `KeyOrigin` origin binding, hardened `validate_base_url` rejecting `?`/`#`/bad ports/`[::1]` suffixes/backslashes, trimmed key registration, offline-safe `examples/smoke.rs`)*
 - [x] Single retry (`blip_delay`) on busy/dropped connection **only if zero lines executed**; single retry on unreadable JSON (Ollama); stop cleanly on empty reply
 - [ ] Verify current live model IDs against official vendor docs (never hardcode stale names!)
 
@@ -362,9 +362,9 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 - [x] `gemini:<model>` — Gemini streamed + thinking budget control (`google:` alias) *(`"store": false`)*
 - [ ] `gemini-computer-use:<model>` — translate computer-use actions into HellDive commands
 - [x] `openrouter:<model>` — routing-vendor tracking (`openrouter:anthropic/...` discloses OpenRouter + Anthropic!), reasoning handling *(ZDR routing)*
-- [ ] `vercel:<model>` — Vercel AI Gateway
-- [ ] `deepseek:<model>` — Chat Completions streamed, thinking off, image-capability check
-- [ ] Local / self-hosted: `ollama:<model>` (thinking toggle, optional `OLLAMA_API_KEY`, 300 s timeout), `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` (`reasoning_effort`) *(`ollama` NDJSON implemented; `lmstudio`, `vllm`, and generic `openai-compatible` pending)*
+- [x] `vercel:<model>` — Vercel AI Gateway *(fixed origin binding, ZDR + `disallowPromptTraining`, upstream `provider` recipient tracking)*
+- [x] `deepseek:<model>` — Chat Completions streamed, thinking off, image-capability check *(fixed origin binding, `supports_vision: false` default)*
+- [x] Local / self-hosted: `ollama:<model>` (thinking toggle, optional `OLLAMA_API_KEY`, 300 s timeout), `lmstudio:<model>`, `vllm:<model>`, `openai-compatible:<model>` (`reasoning_effort`) *(`ollama` NDJSON + reusable `OpenAiCompatProvider` backing `lmstudio`, `vllm`, and custom endpoints; loopback default, origin-bound optional keys)*
 - [ ] Subscription CLI bridge: `chatgpt:` / `chatgpt:<model>` — spawns user's own signed-in `codex` CLI on Windows (locked down: read-only, ephemeral, no shell/apps/web/MCP, single command tool, **warm-started when session opens**!)
 - [x] `fake:demo` / `fake:fixture` — scripted offline models (script file support, dry-run-only safety, center-click fallback)
 
