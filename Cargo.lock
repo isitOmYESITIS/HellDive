@@ -385,6 +385,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "helldive-fixture"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "helldive-gate"
 version = "0.1.0"
 dependencies = [
@@ -437,6 +444,15 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "helldive-win-backend"
+version = "0.1.0"
+dependencies = [
+ "helldive-privacy",
+ "helldive-protocol",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
