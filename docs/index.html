@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>HellDive — Open-Source Windows Desktop Agent</title>
+    <meta
+      name="description"
+      content="Clean-room, model-agnostic, privacy-first Windows 10/11 desktop agent built with pure Rust and Tauri v2. Apache-2.0 licensed, zero telemetry."
+    />
+    <style>
+      :root {
+        --bg: #0a0a0b;
+        --surface: #111113;
+        --border: rgba(255, 255, 255, 0.08);
+        --ink: #f4f4f5;
+        --ink2: #a1a1aa;
+        --accent: #22c55e;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+        background: var(--bg);
+        color: var(--ink);
+        line-height: 1.6;
+      }
+      main {
+        max-width: 840px;
+        margin: 0 auto;
+        padding: 56px 24px 72px;
+      }
+      header {
+        border-bottom: 1px solid var(--border);
+        padding-bottom: 28px;
+        margin-bottom: 32px;
+      }
+      .badge {
+        display: inline-block;
+        padding: 3px 9px;
+        border: 1px solid rgba(34, 197, 94, 0.35);
+        border-radius: 999px;
+        color: var(--accent);
+        font-size: 12px;
+        margin-bottom: 14px;
+      }
+      h1 {
+        font-size: 40px;
+        letter-spacing: -0.03em;
+        margin: 0 0 10px;
+      }
+      p {
+        color: var(--ink2);
+        margin: 0 0 14px;
+      }
+      .grid {
+        display: grid;
+        gap: 14px;
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+        margin: 24px 0 32px;
+      }
+      .card {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 18px;
+      }
+      .card h2 {
+        font-size: 15px;
+        margin: 0 0 6px;
+      }
+      pre {
+        background: var(--surface);
+        border: 1px solid var(--border);
+        border-radius: 8px;
+        padding: 14px;
+        overflow-x: auto;
+        font-family: "Cascadia Mono", Consolas, monospace;
+        font-size: 13px;
+        color: var(--ink);
+      }
+      a {
+        color: var(--accent);
+        text-decoration: none;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      footer {
+        margin-top: 40px;
+        padding-top: 20px;
+        border-top: 1px solid var(--border);
+        font-size: 13px;
+        color: var(--ink2);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <span class="badge">Windows 10/11 x64 · Pure Rust · Apache-2.0</span>
+        <h1>HellDive</h1>
+        <p>
+          Open-source, model-agnostic, privacy-first Windows desktop agent with
+          fail-closed safety gating, local/cloud model support, and zero telemetry.
+        </p>
+        <p>
+          <a href="https://github.com/isitOmYESITIS/HellDive">GitHub Repository</a> ·
+          <a href="./what-leaves-your-computer.md">What leaves your PC</a> ·
+          <a href="https://github.com/isitOmYESITIS/HellDive/releases">Releases</a>
+        </p>
+      </header>
+
+      <section class="grid">
+        <article class="card">
+          <h2>Four Modes</h2>
+          <p>Dry-run (plan only), Background (scoped UIA), Drive (opt-in real input), and Guide (14-primitive ink, zero clicks).</p>
+        </article>
+        <article class="card">
+          <h2>Any Model</h2>
+          <p>OpenAI, Anthropic, Gemini, OpenRouter (ZDR), Vercel AI Gateway (ZDR), DeepSeek, Ollama, LM Studio, vLLM, or offline Demo.</p>
+        </article>
+        <article class="card">
+          <h2>Fail-Closed Safety</h2>
+          <p>Layer 1–4 gate, origin-bound API keys, write-only Windows Credential Manager, rotating redacted logs, and Esc×2 kill switch.</p>
+        </article>
+      </section>
+
+      <section>
+        <h2>Verified Windows Install</h2>
+        <p>Downloads the official MSI or NSIS release and verifies <code>SHA256SUMS</code> before running:</p>
+        <pre><code>.\docs\install.ps1 -Installer msi -VerifyOnly</code></pre>
+      </section>
+
+      <footer>
+        HellDive source code is licensed under Apache-2.0. Status: active early development (M1/M2).
+      </footer>
+    </main>
+  </body>
+</html>
