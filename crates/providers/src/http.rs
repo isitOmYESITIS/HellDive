@@ -41,6 +41,95 @@ pub enum StreamAction {
     BreakEarly,
 }
 
+/// Normalized HTTP(S) origin (`scheme`, lowercase `host`, effective `port`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyOrigin {
+    pub scheme: String,
+    pub host: String,
+    pub port: u16,
+}
+
+impl KeyOrigin {
+    /// Parses `scheme://host[:port]` from a base URL, normalizing scheme/host
+    /// case and applying default ports (`443` for `https`, `80` for `http`).
+    pub fn parse(raw: &str) -> Result<Self, ProviderError> {
+        let trimmed = raw.trim().trim_end_matches('/');
+        if trimmed.is_empty()
+            || trimmed
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+        {
+            return Err(bad_url(
+                "origin URL is empty or contains invalid characters",
+            ));
+        }
+        let Some((scheme, rest)) = trimmed.split_once("://") else {
+            return Err(bad_url(
+                "origin URL must include http:// or https:// scheme",
+            ));
+        };
+        let scheme_lower = scheme.to_ascii_lowercase();
+        let default_port = match scheme_lower.as_str() {
+            "https" => 443u16,
+            "http" => 80u16,
+            _ => return Err(bad_url("origin URL scheme must be https or http")),
+        };
+
+        let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let authority = &rest[..authority_end];
+        if authority.is_empty() || authority.contains('@') {
+            return Err(bad_url("origin URL has invalid authority"));
+        }
+
+        let (host_raw, port) = split_host_port(authority, default_port)?;
+        let host = host_raw.trim_end_matches('.').to_ascii_lowercase();
+        if host.is_empty() {
+            return Err(bad_url("origin URL is missing a host"));
+        }
+
+        Ok(Self {
+            scheme: scheme_lower,
+            host,
+            port,
+        })
+    }
+}
+
+/// Ensures an API key is bound to an explicit origin (`scheme`, `host`, and
+/// effective `port`) matching `base_url`. Rejects unbound keys and any origin
+/// mismatch before sending a request.
+pub fn validate_key_origin(
+    base_url: &str,
+    has_key: bool,
+    bound_origin: Option<&KeyOrigin>,
+) -> Result<(), ProviderError> {
+    if !has_key {
+        return Ok(());
+    }
+    let Some(expected) = bound_origin else {
+        return Err(ProviderError {
+            kind: ProviderErrorKind::Auth,
+            message: "API key must be bound to an origin (scheme, host, and port)".to_owned(),
+        });
+    };
+    let actual = KeyOrigin::parse(base_url)?;
+    if actual != *expected {
+        return Err(ProviderError {
+            kind: ProviderErrorKind::Auth,
+            message: format!(
+                "refusing to send API key bound to {}://{}:{} to {}://{}:{}",
+                expected.scheme,
+                expected.host,
+                expected.port,
+                actual.scheme,
+                actual.host,
+                actual.port,
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Validates a provider base URL and returns it without trailing slashes.
 pub fn validate_base_url(raw: &str, allow_cleartext_remote: bool) -> Result<String, ProviderError> {
     let trimmed = raw.trim().trim_end_matches('/');
@@ -401,6 +490,41 @@ fn extract_host(authority: &str) -> Option<&str> {
     Some(authority.split(':').next().unwrap_or(authority))
 }
 
+fn split_host_port(authority: &str, default_port: u16) -> Result<(&str, u16), ProviderError> {
+    if authority.starts_with('[') {
+        let close = authority
+            .find(']')
+            .ok_or_else(|| bad_url("malformed IPv6 host in origin URL"))?;
+        let host = &authority[..=close];
+        let tail = &authority[close + 1..];
+        if tail.is_empty() {
+            return Ok((host, default_port));
+        }
+        let port_str = tail
+            .strip_prefix(':')
+            .ok_or_else(|| bad_url("malformed port in origin URL"))?;
+        return Ok((host, parse_valid_port(port_str)?));
+    }
+
+    match authority.split_once(':') {
+        Some((host, port_str)) => Ok((host, parse_valid_port(port_str)?)),
+        None => Ok((authority, default_port)),
+    }
+}
+
+fn parse_valid_port(raw: &str) -> Result<u16, ProviderError> {
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad_url("origin URL port must be numeric"));
+    }
+    let port = raw
+        .parse::<u16>()
+        .map_err(|_| bad_url("origin URL port is out of range"))?;
+    if port == 0 {
+        return Err(bad_url("origin URL port must be nonzero"));
+    }
+    Ok(port)
+}
+
 fn bad_url(msg: &str) -> ProviderError {
     ProviderError {
         kind: ProviderErrorKind::BadResponse,
@@ -410,7 +534,7 @@ fn bad_url(msg: &str) -> ProviderError {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_loopback_host, validate_base_url};
+    use super::{KeyOrigin, is_loopback_host, validate_base_url, validate_key_origin};
 
     #[test]
     fn validates_urls_and_loopback_variants() {
@@ -434,5 +558,26 @@ mod tests {
         assert!(is_loopback_host("[::1]"));
         assert!(is_loopback_host("::ffff:127.0.0.1"));
         assert!(!is_loopback_host("api.openai.com"));
+    }
+
+    #[test]
+    fn validates_key_origin_scheme_host_and_port() {
+        let bound = KeyOrigin::parse("https://api.deepseek.com").expect("origin");
+        assert_eq!(bound.port, 443);
+
+        // No key needs no origin.
+        assert!(validate_key_origin("http://127.0.0.1:1234", false, None).is_ok());
+        // Key without bound origin is rejected.
+        assert!(validate_key_origin("https://api.deepseek.com", true, None).is_err());
+        // Exact match (including explicit default port & case folding).
+        assert!(validate_key_origin("https://api.deepseek.com", true, Some(&bound)).is_ok());
+        assert!(validate_key_origin("https://API.DEEPSEEK.COM:443", true, Some(&bound)).is_ok());
+        // Scheme, port, and lookalike host mismatches are all rejected.
+        assert!(validate_key_origin("http://api.deepseek.com", true, Some(&bound)).is_err());
+        assert!(validate_key_origin("https://api.deepseek.com:8443", true, Some(&bound)).is_err());
+        assert!(
+            validate_key_origin("https://api.deepseek.com.evil.test", true, Some(&bound)).is_err()
+        );
+        assert!(validate_key_origin("https://evil.test", true, Some(&bound)).is_err());
     }
 }
