@@ -57,7 +57,7 @@ impl KeyOrigin {
         if trimmed.is_empty()
             || trimmed
                 .chars()
-                .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '?' | '#'))
         {
             return Err(bad_url(
                 "origin URL is empty or contains invalid characters",
@@ -136,7 +136,7 @@ pub fn validate_base_url(raw: &str, allow_cleartext_remote: bool) -> Result<Stri
     if trimmed.is_empty()
         || trimmed
             .chars()
-            .any(|c| c.is_control() || c.is_whitespace() || c == '\\')
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '?' | '#'))
     {
         return Err(bad_url("base URL is empty or contains invalid characters"));
     }
@@ -145,11 +145,13 @@ pub fn validate_base_url(raw: &str, allow_cleartext_remote: bool) -> Result<Stri
         return Err(bad_url("base URL must include http:// or https:// scheme"));
     };
     let scheme_lower = scheme.to_ascii_lowercase();
-    if scheme_lower != "https" && scheme_lower != "http" {
-        return Err(bad_url("base URL scheme must be https or http"));
-    }
+    let default_port = match scheme_lower.as_str() {
+        "https" => 443u16,
+        "http" => 80u16,
+        _ => return Err(bad_url("base URL scheme must be https or http")),
+    };
 
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority_end = rest.find('/').unwrap_or(rest.len());
     let authority = &rest[..authority_end];
     if authority.is_empty() {
         return Err(bad_url("base URL is missing a host"));
@@ -158,7 +160,7 @@ pub fn validate_base_url(raw: &str, allow_cleartext_remote: bool) -> Result<Stri
         return Err(bad_url("base URL must not embed user:pass@ credentials"));
     }
 
-    let host = extract_host(authority).ok_or_else(|| bad_url("malformed authority in base URL"))?;
+    let (host, _port) = split_host_port(authority, default_port)?;
     if host.is_empty() {
         return Err(bad_url("base URL is missing a host"));
     }
@@ -472,22 +474,21 @@ pub fn finish_timing(
 }
 
 fn base_url_is_loopback(base_url: &str) -> bool {
-    let Some((_scheme, rest)) = base_url.split_once("://") else {
+    let Some((scheme, rest)) = base_url.split_once("://") else {
         return false;
     };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let Some(host) = extract_host(&rest[..authority_end]) else {
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443u16
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80u16
+    } else {
+        return false;
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let Ok((host, _port)) = split_host_port(&rest[..authority_end], default_port) else {
         return false;
     };
     is_loopback_host(host)
-}
-
-fn extract_host(authority: &str) -> Option<&str> {
-    if authority.starts_with('[') {
-        let close = authority.find(']')?;
-        return Some(&authority[..=close]);
-    }
-    Some(authority.split(':').next().unwrap_or(authority))
 }
 
 fn split_host_port(authority: &str, default_port: u16) -> Result<(&str, u16), ProviderError> {
@@ -552,7 +553,16 @@ mod tests {
         assert!(validate_base_url("https://user:pass@api.openai.com", false).is_err());
         assert!(validate_base_url("http://127.0.0.1\\@evil.example", false).is_err());
         assert!(validate_base_url("http://localhost\\evil.example", false).is_err());
+        assert!(validate_base_url("http://[::1]evil.example", false).is_err());
+        assert!(validate_base_url("http://127.0.0.1:0", false).is_err());
+        assert!(validate_base_url("http://127.0.0.1:99999", false).is_err());
+        assert!(validate_base_url("http://127.0.0.1:abc", false).is_err());
+        assert!(validate_base_url("https://api.openai.com?foo=bar", false).is_err());
+        assert!(validate_base_url("https://api.openai.com#frag", false).is_err());
         assert!(validate_base_url("ftp://api.openai.com", false).is_err());
+
+        assert!(KeyOrigin::parse("https://api.deepseek.com?foo=bar").is_err());
+        assert!(KeyOrigin::parse("https://api.deepseek.com#frag").is_err());
 
         assert!(is_loopback_host("localhost."));
         assert!(is_loopback_host("[::1]"));

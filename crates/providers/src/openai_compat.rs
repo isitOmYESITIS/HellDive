@@ -449,7 +449,7 @@ impl OpenAiCompatProvider {
                     )
                 })?;
 
-                if let Some(err_obj) = val.get("error") {
+                if let Some(err_obj) = val.get("error").filter(|v| !v.is_null()) {
                     let msg = err_obj
                         .get("message")
                         .and_then(Value::as_str)
@@ -735,7 +735,7 @@ mod tests {
                     let _ = s.send(req);
                 }
                 let body = concat!(
-                    "data: {\"provider\":\"UpstreamX\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"hidden\",\"reasoning_content\":\"secret_cot\"},\"finish_reason\":null}]}\r\n\r\n",
+                    "data: {\"error\":null,\"provider\":\"UpstreamX\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"hidden\",\"reasoning_content\":\"secret_cot\"},\"finish_reason\":null}]}\r\n\r\n",
                     "data: {\"provider\":\"UpstreamX\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"done\\n\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":3}}\r\n\r\n",
                     "data: [DONE]\r\n\r\n",
                 );
