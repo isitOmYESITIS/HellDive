@@ -15,7 +15,7 @@
 
 HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Project status:** Active early development (M1/M2). All nine core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain` — **158 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**10 unit tests**, real Windows Credential Manager IPC, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, free-placed floating dot with 420 ms Genie animation & native drag, CI workflow & repo checks) are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, live brain orchestration, CLI/MCP, and real installer builds are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
+> **Project status:** Active early development (M1/M2). Eleven core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain`, `win-backend`, `fixture` — **171 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**10 unit tests**, real Windows Credential Manager IPC, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, overlay limits & 60 fps benchmark, accessibility pass, free-placed floating dot with 420 ms Genie animation & native drag, verified WiX MSI + NSIS release installers, CI/CodeQL/Scorecard workflows, `docs/` + SHA-256 `install.ps1`) are implemented and tested. WGC/D3D11 capture, UI Automation tree reading, live `Background`/`Drive` input dispatch, `crates/audio`, live brain orchestration, and CLI/MCP are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
 ## Key Principles
 
@@ -53,20 +53,24 @@ HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclus
 | `crates/lines` | Line-stream command parser, coordinate transforms (`Pixels` / `Norm1000`), 14-primitive draw grammar + `DrawLimiter` + fail-closed `GUIDE_VERBS` & `InstantCommand` allowlists, key normalization, safe URL/`mailto:` validator with embedded IANA TLD list (1,435 entries), instant commands | Implemented | 30 |
 | `crates/gate` | Pure zero-I/O Layers 1–4 safety gate, shell de-obfuscation, Hinglish/negation rules, hash-only repeat-send guard, fail-closed fast-path tier, backtrack-capped `fancy-regex` rules | Implemented | 16 |
 | `crates/decide` | Offline `LocalDecider` (anchored to gate irreversible categories, scores `context` only) and `FakeDecider` | Implemented | 3 |
-| `crates/privacy` | Secret scrubber, typed-text redactor, Windows Credential Manager wrapper (write-only UI API, DPAPI local persistence, volatile wipe), vault occlusion math, Private-mode PID-reuse checks | Implemented | 17 (+1 ignored) |
-| `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Vercel AI Gateway` ZDR, `DeepSeek`, `Ollama` NDJSON, `LM Studio`, `vLLM`, reusable `OpenAiCompatProvider`, `FakeProvider`), origin-bound keys (`KeyOrigin`), hardened `http`/`sse` helpers, offline-safe `smoke` example | Implemented | 41 |
+| `crates/privacy` | Secret scrubber, typed-text redactor, Windows Credential Manager wrapper (write-only UI API, DPAPI local persistence, volatile wipe), vault occlusion math, Private-mode PID-reuse checks, fail-closed `consent.json` tracking (`OllamaLocality`, recipients, host/port binding) | Implemented | 21 (+1 ignored) |
+| `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Vercel AI Gateway` ZDR, `DeepSeek`, `Ollama` NDJSON + `/api/tags` locality lookup, `LM Studio`, `vLLM`, reusable `OpenAiCompatProvider`, `FakeProvider`), origin-bound keys (`KeyOrigin`), hardened `http`/`sse` helpers, offline-safe `smoke` example | Implemented | 42 |
 | `crates/storage` | Bundled WAL SQLite `TaskStore` (monotonic IDs, pruning on insert/status, schema-version guard, pre-write redaction), 6+1 clocks, notes, fenced memory, safe UIA routines, telemetry, catalog, `dry_text` example | Implemented | 18 |
 | `crates/brain` | `StreamGuard` (attempt/sequence deduplication & gap detection), fail-closed dry-run pipeline, runnable `dry_run` example | Implemented | 5 |
-| `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell wired to `Win32CredentialStore`, strict atomic IPC & endpoint URL validation (URL-aware local consent), `autostart`, `readiness.json`, rotating scrubbed `brain.log`, mixed-DPI helper, `vercel`/`lmstudio`/`vllm` provider UI, free-placed floating dot with 420 ms Genie animation & native drag, and honest UI error handling | Implemented (capture/brain pending) | 10 + Build + Clippy |
+| `crates/win-backend` | Offline backend fakes (`Capture`/`Ax`/`Input`/`Hook`), real Win32 `enumerate_windows()` + Private-mode filter + PID-reuse guard, `Esc×2` / PTT / takeover state machines, dedicated-thread `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hook backend, `SendInput` pacing + reverse-order held-input cleanup | Foundation (WGC/UIA pending) | 7 |
+| `crates/fixture` | Pure Win32 E2E test app (`helldive-fixture.exe`: Name, masked Password canary, Submit, Delete confirmation dialog, 40-item ListBox, headless `--self-test`) | Implemented | 1 |
+| `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell (`HellDive.exe`) with `Win32CredentialStore`, strict atomic IPC & endpoint URL validation (root-origin local defaults, URL-aware consent), `autostart`, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, overlay draw limits & 60 fps benchmark, keyboard/ARIA pass, free-placed floating dot with 420 ms Genie animation & native drag, and verified WiX MSI + NSIS installers | Implemented (capture/brain pending) | 10 + Build + Clippy |
 
 ## Repository Structure
 
 ```text
 HellDive/
 ├── .github/
-│   ├── workflows/ci.yml           # Windows CI (hygiene, rust-core, desktop, deny)
+│   ├── workflows/                 # ci.yml, codeql.yml, scorecard.yml
+│   ├── ISSUE_TEMPLATE/            # bug, safety false-negative, feature forms
 │   ├── CODEOWNERS                 # Starter team ownership template
-│   └── dependabot.yml             # Weekly grouped cargo/npm/actions updates
+│   ├── dependabot.yml             # Weekly grouped cargo/npm/actions updates
+│   └── pull_request_template.md
 ├── apps/
 │   └── desktop/
 │       ├── public/
@@ -89,12 +93,15 @@ HellDive/
 │   ├── brain/
 │   ├── config/
 │   ├── decide/
+│   ├── fixture/
 │   ├── gate/
 │   ├── lines/
 │   ├── privacy/
 │   ├── protocol/
 │   ├── providers/
-│   └── storage/
+│   ├── storage/
+│   └── win-backend/
+├── docs/                          # Landing page, privacy matrix, llms.txt, install.ps1
 ├── scripts/
 │   ├── ci/repo_checks.py          # Conflict, clean-room, secret & version-sync checks
 │   └── gen_licenses.py            # Reproducible THIRD_PARTY_NOTICES.md generator

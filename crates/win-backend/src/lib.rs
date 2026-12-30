@@ -8,7 +8,9 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![deny(unsafe_code)]
 
+pub mod drive;
 pub mod fakes;
+pub mod hooks;
 pub mod kill_switch;
 pub mod winlist;
 
@@ -16,7 +18,16 @@ pub mod winlist;
 /// mistake HellDive's own actions for user takeover.
 pub const HELLDIVE_EVENT_TAG: usize = 0x4844_4956_455F_5441;
 
+#[cfg(windows)]
+pub use drive::release_all_win32;
+pub use drive::{
+    DRIVE_CHAR_PACE_MS, DRIVE_MAX_TYPE_CHARS, HeldInput, HeldMouseButton, HeldState,
+    encode_utf16_units, validate_drive_type_text,
+};
 pub use fakes::{FakeAxBackend, FakeCaptureBackend, FakeHookBackend, FakeInputBackend};
+#[cfg(windows)]
+pub use hooks::Win32HookBackend;
+pub use hooks::{HookConfig, HookRouter, VK_ESCAPE_CODE, VK_SPACE_CODE};
 pub use kill_switch::{
     ESC_DOUBLE_TAP_WINDOW_MS, KillSwitchDetector, PointerTolerance, PttState, TakeoverDetector,
 };
