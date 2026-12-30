@@ -15,7 +15,7 @@
 
 HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Project status:** Active early development (M1/M2). All nine core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain` — **158 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**7 unit tests**, real Windows Credential Manager IPC, `readiness.json`, DPI helper, free-placed floating dot with 420 ms Genie animation & native drag) are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, live brain orchestration, CLI/MCP, and CI/installers are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
+> **Project status:** Active early development (M1/M2). All nine core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain` — **158 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**10 unit tests**, real Windows Credential Manager IPC, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, free-placed floating dot with 420 ms Genie animation & native drag, CI workflow & repo checks) are implemented and tested. Windows capture, UI Automation, input injection, global hooks, audio, live brain orchestration, CLI/MCP, and real installer builds are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
 ## Key Principles
 
@@ -57,12 +57,16 @@ HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclus
 | `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Vercel AI Gateway` ZDR, `DeepSeek`, `Ollama` NDJSON, `LM Studio`, `vLLM`, reusable `OpenAiCompatProvider`, `FakeProvider`), origin-bound keys (`KeyOrigin`), hardened `http`/`sse` helpers, offline-safe `smoke` example | Implemented | 41 |
 | `crates/storage` | Bundled WAL SQLite `TaskStore` (monotonic IDs, pruning on insert/status, schema-version guard, pre-write redaction), 6+1 clocks, notes, fenced memory, safe UIA routines, telemetry, catalog, `dry_text` example | Implemented | 18 |
 | `crates/brain` | `StreamGuard` (attempt/sequence deduplication & gap detection), fail-closed dry-run pipeline, runnable `dry_run` example | Implemented | 5 |
-| `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell wired to `Win32CredentialStore`, strict atomic IPC validation, `autostart`, `readiness.json`, mixed-DPI helper, free-placed floating dot with 420 ms Genie animation & native drag, and honest UI error handling | Implemented (capture/brain pending) | 7 + Build + Clippy |
+| `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell wired to `Win32CredentialStore`, strict atomic IPC & endpoint URL validation (URL-aware local consent), `autostart`, `readiness.json`, rotating scrubbed `brain.log`, mixed-DPI helper, `vercel`/`lmstudio`/`vllm` provider UI, free-placed floating dot with 420 ms Genie animation & native drag, and honest UI error handling | Implemented (capture/brain pending) | 10 + Build + Clippy |
 
 ## Repository Structure
 
 ```text
 HellDive/
+├── .github/
+│   ├── workflows/ci.yml           # Windows CI (hygiene, rust-core, desktop, deny)
+│   ├── CODEOWNERS                 # Starter team ownership template
+│   └── dependabot.yml             # Weekly grouped cargo/npm/actions updates
 ├── apps/
 │   └── desktop/
 │       ├── public/
@@ -92,6 +96,7 @@ HellDive/
 │   ├── providers/
 │   └── storage/
 ├── scripts/
+│   ├── ci/repo_checks.py          # Conflict, clean-room, secret & version-sync checks
 │   └── gen_licenses.py            # Reproducible THIRD_PARTY_NOTICES.md generator
 ├── Cargo.toml                     # Root Rust workspace (edition 2024, locked deps)
 ├── deny.toml                      # Dependency license/advisory policy
@@ -169,6 +174,8 @@ Keep PRs scoped to a branch (`p1/*`–`p4/*`), pin exact dependency versions (`-
 - `cargo fmt --all --check`
 - `cargo clippy --locked --workspace --all-targets -- -D warnings`
 - `cargo test --locked --workspace`
+- `RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps --workspace`
+- `python scripts/ci/repo_checks.py`
 - `npm run build` (inside `apps/desktop` when touching UI code)
 - `cargo clippy --locked --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets -- -D warnings` (when touching Tauri shell code)
 
