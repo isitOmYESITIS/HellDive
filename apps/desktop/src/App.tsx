@@ -19,6 +19,7 @@ import {
   setPopoverBounds,
   setTargetApp,
   stopActiveTask,
+  subscribeHookEvent,
   subscribeSnapshot,
   submitTask,
   updateSettings,
@@ -52,13 +53,26 @@ export default function App() {
   const [snap, setSnap] = createSignal<UiSnapshot>(structuredClone(INITIAL_MOCK_SNAPSHOT));
   const [showHistoryInSettings, setShowHistoryInSettings] = createSignal(false);
 
-  onMount(async () => {
+  onMount(() => {
     const k = kind();
     document.body.classList.toggle("hd-transparent", k === "overlay" || k === "confirm" || k === "popover");
     document.body.classList.toggle("hd-solid", k === "preview" || k === "onboarding" || k === "settings");
 
-    if (isTauriRuntime()) {
+    if (!isTauriRuntime()) return;
+
+    let disposed = false;
+    let unlistenSnap: (() => void) | undefined;
+    let unlistenHook: (() => void) | undefined;
+
+    onCleanup(() => {
+      disposed = true;
+      unlistenSnap?.();
+      unlistenHook?.();
+    });
+
+    void (async () => {
       const initial = await getSnapshot();
+      if (disposed) return;
       setSnap(initial);
       if (k === "popover") {
         const useDot = initial.settings.showFloatingDot ?? true;
@@ -68,9 +82,59 @@ export default function App() {
           initial.settings.dotY ?? 0.78,
         ).catch(() => {});
       }
-      const unlisten = await subscribeSnapshot((next) => setSnap(next));
-      onCleanup(() => unlisten());
-    }
+      if (disposed) return;
+      const snapCb = await subscribeSnapshot((next) => setSnap(next));
+      if (disposed) {
+        snapCb();
+        return;
+      }
+      unlistenSnap = snapCb;
+
+      const hookCb = await subscribeHookEvent((ev) => {
+        if (ev.kind === "ptt-pressed") {
+          setSnap((prev) => ({
+            ...prev,
+            micActive: true,
+            statusLabel: "Listening",
+            statusTone: "active",
+          }));
+        } else if (ev.kind === "ptt-released") {
+          setSnap((prev) => ({
+            ...prev,
+            micActive: false,
+            statusLabel: prev.statusLabel === "Listening" ? "Ready" : prev.statusLabel,
+            statusTone: prev.statusLabel === "Listening" ? "ready" : prev.statusTone,
+          }));
+        } else if (ev.kind === "emergency-stop") {
+          setSnap((prev) => ({
+            ...prev,
+            activeTask: null,
+            micActive: false,
+            statusLabel: "Stopped",
+            statusTone: "paused",
+          }));
+          void refreshFromBackend();
+        } else if (ev.kind === "hook-failed") {
+          setSnap((prev) => ({
+            ...prev,
+            activeTask: null,
+            micActive: false,
+            statusLabel: "Stopped",
+            statusTone: "error",
+            answer: `Global hook failed: ${ev.message}`,
+            answerIsProblem: true,
+          }));
+          void refreshFromBackend();
+        } else if (ev.kind === "user-takeover") {
+          void refreshFromBackend();
+        }
+      });
+      if (disposed) {
+        hookCb();
+        return;
+      }
+      unlistenHook = hookCb;
+    })();
   });
 
   const reportError = (err: unknown) => {

@@ -8,14 +8,97 @@ mod win32_windows;
 
 use commands::DesktopState;
 use tauri::{
-    Manager,
+    Manager, RunEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
+#[cfg(windows)]
+fn start_global_hooks(app: &tauri::AppHandle) {
+    use std::future::Future;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::task::{Context, Poll, Waker};
+    use std::thread;
+    use std::time::Duration;
+
+    use helldive_protocol::traits::{HookBackend, HookEvent};
+    use helldive_win_backend::{HookConfig, Win32HookBackend};
+    use serde_json::json;
+    use tauri::Emitter;
+
+    fn poll_ready<F: Future>(fut: F) -> F::Output {
+        let mut cx = Context::from_waker(Waker::noop());
+        let mut fut = std::pin::pin!(fut);
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(v) => v,
+            Poll::Pending => panic!("Win32HookBackend::poll_event must be immediately ready"),
+        }
+    }
+
+    let state = app.state::<DesktopState>();
+    match Win32HookBackend::start(HookConfig::default()) {
+        Ok(backend) => {
+            let backend = Arc::new(backend);
+            state.hook_active.store(true, Ordering::Release);
+            if let Ok(mut slot) = state.hook_backend.lock() {
+                *slot = Some(Arc::clone(&backend));
+            }
+            state.log_event("INFO", "hooks_started", "WH_KEYBOARD_LL+WH_MOUSE_LL active");
+
+            let app_handle = app.clone();
+            let stop_flag = Arc::clone(&state.hook_stop);
+            let _ = thread::Builder::new()
+                .name("helldive-hook-poller".to_owned())
+                .spawn(move || {
+                    while !stop_flag.load(Ordering::Acquire) {
+                        match poll_ready(backend.poll_event()) {
+                            Ok(Some(event)) => {
+                                let is_fatal = matches!(event, HookEvent::HookFailed { .. });
+                                let st = app_handle.state::<DesktopState>();
+                                let (should_stop, payload) = st.handle_hook_event(&event);
+                                let _ = app_handle.emit("helldive://hook-event", payload);
+                                if should_stop {
+                                    let _ = app_handle.emit("helldive://stopped", json!({}));
+                                }
+                                if is_fatal {
+                                    break;
+                                }
+                            }
+                            Ok(None) => thread::sleep(Duration::from_millis(25)),
+                            Err(err) => {
+                                let st = app_handle.state::<DesktopState>();
+                                let (should_stop, payload) =
+                                    st.handle_hook_event(&HookEvent::HookFailed {
+                                        message: err.to_string(),
+                                    });
+                                let _ = app_handle.emit("helldive://hook-event", payload);
+                                if should_stop {
+                                    let _ = app_handle.emit("helldive://stopped", json!({}));
+                                }
+                                break;
+                            }
+                        }
+                    }
+                });
+        }
+        Err(err) => {
+            let msg = state.redactor.scrub_for_storage(&err.to_string());
+            state.hook_active.store(false, Ordering::Release);
+            if let Ok(mut slot) = state.hook_error.lock() {
+                *slot = Some(msg.clone());
+            }
+            state.log_event("WARN", "hooks_start_failed", &msg);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn start_global_hooks(_app: &tauri::AppHandle) {}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(DesktopState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(popover) = app.get_webview_window("popover") {
@@ -43,11 +126,15 @@ pub fn run() {
                 }
             }
             if let Some(overlay) = app.get_webview_window("overlay") {
+                win32_windows::size_overlay_to_virtual_screen(&overlay);
                 win32_windows::configure_overlay_styles(&overlay, true);
             }
             if let Some(confirm) = app.get_webview_window("confirm") {
                 win32_windows::configure_no_activate(&confirm);
             }
+
+            // Start low-level Escx2 / PTT hooks gracefully (never crash if denied).
+            start_global_hooks(app.handle());
 
             // System tray menu
             let open_item = MenuItem::with_id(app, "open", "Open HellDive", true, None::<&str>)?;
@@ -133,6 +220,20 @@ pub fn run() {
             commands::remove_speech_model,
             commands::copy_diagnostic_report,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running HellDive desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building HellDive desktop");
+
+    app.run(|handle, event| {
+        if matches!(event, RunEvent::Exit) {
+            let state = handle.state::<DesktopState>();
+            state
+                .hook_stop
+                .store(true, std::sync::atomic::Ordering::Release);
+            let _ = state.release_held_inputs();
+            #[cfg(windows)]
+            if let Ok(mut slot) = state.hook_backend.lock() {
+                slot.take();
+            }
+        }
+    });
 }

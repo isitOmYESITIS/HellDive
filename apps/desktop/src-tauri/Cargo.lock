@@ -1363,6 +1363,7 @@ name = "helldive-desktop"
 version = "0.1.0"
 dependencies = [
  "helldive-privacy",
+ "helldive-protocol",
  "helldive-win-backend",
  "serde",
  "serde_json",

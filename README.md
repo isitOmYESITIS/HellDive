@@ -15,7 +15,7 @@
 
 HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclusively for Windows. It pairs a zero-Python, pure Rust core with a lightweight Tauri v2 desktop UI, supporting cloud vision models, local Ollama models, and offline dry-run planning without remote telemetry.
 
-> **Project status:** Active early development (M1/M2). Eleven core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain`, `win-backend`, `fixture` — **171 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**10 unit tests**, real Windows Credential Manager IPC, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, overlay limits & 60 fps benchmark, accessibility pass, free-placed floating dot with 420 ms Genie animation & native drag, verified WiX MSI + NSIS release installers, CI/CodeQL/Scorecard workflows, `docs/` + SHA-256 `install.ps1`) are implemented and tested. WGC/D3D11 capture, UI Automation tree reading, live `Background`/`Drive` input dispatch, `crates/audio`, live brain orchestration, and CLI/MCP are next (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
+> **Project status:** Active early development (M1/M2). Twelve core Rust crates (`protocol`, `config`, `lines`, `gate`, `decide`, `privacy`, `providers`, `storage`, `brain`, `win-backend`, `audio`, `fixture` — **184 passing unit tests**, 1 opt-in live test) and the Tauri v2 + SolidJS desktop shell (**12 unit tests**, **196 total passing tests**, live `list_windows`, live `Win32HookBackend` + `helldive://hook-event` wiring, virtual-screen multi-monitor overlay sizing, real Windows Credential Manager IPC, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, overlay limits & 60 fps benchmark, accessibility pass, free-placed floating dot with 420 ms Genie animation & native drag, verified WiX MSI + NSIS release installers, CI/CodeQL/Scorecard/Release workflows, `docs/` + SHA-256 `install.ps1`) are implemented and tested. P2 (Win32 GDI/UIA/input/hooks + pure-Rust audio pipeline) and P4↔P2 desktop wiring are complete; future upgrades include optional `windows` COM WGC/D3D11 + `IUIAutomationCacheRequest`, optional `cpal`/`ort`/`whisper-rs` live audio drivers, P1 live brain/server/CLI/MCP, and release-day updater signing (see [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md)).
 
 ## Key Principles
 
@@ -57,16 +57,17 @@ HellDive is a clean-room, open-source alternative to OpenAI Skydive built exclus
 | `crates/providers` | Zero-SDK streaming adapters (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter` ZDR, `Vercel AI Gateway` ZDR, `DeepSeek`, `Ollama` NDJSON + `/api/tags` locality lookup, `LM Studio`, `vLLM`, reusable `OpenAiCompatProvider`, `FakeProvider`), origin-bound keys (`KeyOrigin`), hardened `http`/`sse` helpers, offline-safe `smoke` example | Implemented | 42 |
 | `crates/storage` | Bundled WAL SQLite `TaskStore` (monotonic IDs, pruning on insert/status, schema-version guard, pre-write redaction), 6+1 clocks, notes, fenced memory, safe UIA routines, telemetry, catalog, `dry_text` example | Implemented | 18 |
 | `crates/brain` | `StreamGuard` (attempt/sequence deduplication & gap detection), fail-closed dry-run pipeline, runnable `dry_run` example | Implemented | 5 |
-| `crates/win-backend` | Offline backend fakes (`Capture`/`Ax`/`Input`/`Hook`), real Win32 `enumerate_windows()` + Private-mode filter + PID-reuse guard, `Esc×2` / PTT / takeover state machines, dedicated-thread `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hook backend, `SendInput` pacing + reverse-order held-input cleanup | Foundation (WGC/UIA pending) | 7 |
+| `crates/win-backend` | Offline backend fakes (`Capture`/`Ax`/`Input`/`Hook`), Win32 `enumerate_windows()` + Private-mode filter + PID-reuse guard, GDI `BitBlt`/`PrintWindow` capture w/ `helldive_privacy::occlusion` reconciliation + conservative downscale + BMP24 encode, `EnumChildWindows` UIA snapshots w/ `ES_PASSWORD` & sensitive-window exclusion + layer ordering, `Background` (`PostMessageW`) + `Drive` (tagged `SendInput`, 15 ms pacing, LIFO release) executor, `Esc×2`/PTT/takeover state machines, dedicated-thread `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hook backend *(optional `windows` COM WGC/UIA upgrade later)* | Implemented (Win32 GDI) | 13 |
+| `crates/audio` | Pure-Rust PCM16 mono resampler, energy VAD (empty-frame safe, adaptive steady-hum escape, cough rejection), transcript cleanup (tag stripping, filler vs EN/ES/FR/AR/HI stop commands, ISO 639-1 normalization, `--voice-file` exit codes `0`/`1`/`3`), dyn-compatible `AudioInput`/`AudioOutput`/`SttBackend` traits, offline fakes, `SttFallbackChain` *(optional `cpal`/`ort` drivers later)* | Implemented (pure Rust) | 7 |
 | `crates/fixture` | Pure Win32 E2E test app (`helldive-fixture.exe`: Name, masked Password canary, Submit, Delete confirmation dialog, 40-item ListBox, headless `--self-test`) | Implemented | 1 |
-| `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell (`HellDive.exe`) with `Win32CredentialStore`, strict atomic IPC & endpoint URL validation (root-origin local defaults, URL-aware consent), `autostart`, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, overlay draw limits & 60 fps benchmark, keyboard/ARIA pass, free-placed floating dot with 420 ms Genie animation & native drag, and verified WiX MSI + NSIS installers | Implemented (capture/brain pending) | 10 + Build + Clippy |
+| `apps/desktop` | Tauri v2 + SolidJS + TypeScript + Tailwind CSS v4 shell (`HellDive.exe`) with `Win32CredentialStore`, strict atomic IPC & endpoint URL validation (root-origin local defaults, URL-aware consent), live `list_windows`, graceful `Win32HookBackend` startup & `helldive://hook-event` wiring (`release_all_win32` on stop/hook failure, 7-item readiness checks), virtual-screen multi-monitor overlay sizing, `autostart`, `readiness.json`, rotating scrubbed `brain.log`, DPI helper, overlay draw limits & 60 fps benchmark, keyboard/ARIA pass, free-placed floating dot with 420 ms Genie animation & native drag, and verified WiX MSI + NSIS installers | Implemented (P4↔P2 wired) | 12 + Build + Clippy |
 
 ## Repository Structure
 
 ```text
 HellDive/
 ├── .github/
-│   ├── workflows/                 # ci.yml, codeql.yml, scorecard.yml
+│   ├── workflows/                 # ci.yml, codeql.yml, scorecard.yml, release.yml
 │   ├── ISSUE_TEMPLATE/            # bug, safety false-negative, feature forms
 │   ├── CODEOWNERS                 # Starter team ownership template
 │   ├── dependabot.yml             # Weekly grouped cargo/npm/actions updates
@@ -90,6 +91,7 @@ HellDive/
 │       │   └── styles/            # Design tokens, Win11 font stack, cursor bindings
 │       └── src-tauri/             # Separate Cargo workspace for Tauri v2 shell & Win32 styles
 ├── crates/
+│   ├── audio/
 │   ├── brain/
 │   ├── config/
 │   ├── decide/
@@ -103,7 +105,7 @@ HellDive/
 │   └── win-backend/
 ├── docs/                          # Landing page, privacy matrix, llms.txt, install.ps1
 ├── scripts/
-│   ├── ci/repo_checks.py          # Conflict, clean-room, secret & version-sync checks
+│   ├── ci/                        # repo_checks.py, release_checks.py
 │   └── gen_licenses.py            # Reproducible THIRD_PARTY_NOTICES.md generator
 ├── Cargo.toml                     # Root Rust workspace (edition 2024, locked deps)
 ├── deny.toml                      # Dependency license/advisory policy
