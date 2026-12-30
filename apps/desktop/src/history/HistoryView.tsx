@@ -56,6 +56,7 @@ export function HistoryView(props: {
             <Search class="pointer-events-none absolute left-2.5 top-1/2 h-[12px] w-[12px] -translate-y-1/2 text-hd-ink3" />
             <input
               type="text"
+              aria-label="Search tasks"
               value={query()}
               onInput={(e) => setQuery(e.currentTarget.value)}
               placeholder="Search tasks"
@@ -78,8 +79,9 @@ export function HistoryView(props: {
                       return (
                         <button
                           type="button"
+                          aria-current={active() ? "true" : undefined}
                           onClick={() => setSelectedId(item.id)}
-                          class={`flex h-[38px] w-full items-center gap-[8px] rounded-[6px] px-[8px] text-left transition-colors cursor-pointer ${
+                          class={`flex h-[38px] w-full items-center gap-[8px] rounded-[6px] px-[8px] text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
                             active()
                               ? "bg-hd-elevated text-hd-ink"
                               : "text-hd-ink2 hover:bg-hd-hover/50 hover:text-hd-ink"
@@ -113,7 +115,7 @@ export function HistoryView(props: {
         <Show
           when={selected()}
           fallback={
-            <div class="flex h-full items-center justify-center text-[12px] text-hd-ink3">
+            <div role="status" aria-live="polite" class="flex h-full items-center justify-center text-[12px] text-hd-ink3">
               {query().trim() ? "No tasks match your search" : "No tasks yet"}
             </div>
           }
@@ -220,7 +222,14 @@ function ActionRow(props: { index: number; step: HistoryClockStep; scale: number
       </Show>
 
       <div class="flex flex-col gap-[2px]">
-        <div class="flex h-[9px] items-center gap-[1px]" style={{ width: `${barWidth}px` }}>
+        <div
+          role="img"
+          aria-label={`Timing breakdown: ${CLOCK_NAMES.map((n, i) => `${n} ${props.step.clocks[i]} milliseconds`).join(", ")}${
+            (props.step.waitedMs ?? 0) > 0 ? `, waited ${props.step.waitedMs} milliseconds` : ""
+          }`}
+          class="flex h-[9px] items-center gap-[1px]"
+          style={{ width: `${barWidth}px` }}
+        >
           <For each={props.step.clocks}>
             {(ms, i) => {
               const w = () => segWidth(ms);

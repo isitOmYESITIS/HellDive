@@ -28,7 +28,9 @@ export function ConfirmPill(props: {
   return (
     <div
       role="alertdialog"
-      aria-label={`Confirm action: ${props.prompt.summary}`}
+      aria-live="assertive"
+      aria-atomic="true"
+      aria-label={`Confirm action: ${props.prompt.summary}, cancels in ${props.prompt.countdownS} seconds`}
       title={props.prompt.alwaysAsk ? "Always asks before running" : props.prompt.detail}
       class="hd-floating-surface inline-flex h-[34px] max-w-[460px] items-center gap-[8px] rounded-full pl-[6px] pr-[5px] text-hd-ink animate-hd-fade-up select-none"
     >

@@ -1,0 +1,15 @@
+# HellDive
+
+> Open-source, model-agnostic, privacy-first Windows 10/11 (x64) desktop agent built with pure Rust and Tauri v2. Apache-2.0 licensed, zero telemetry.
+
+## Docs
+- [README](../README.md): Project overview, component status, and build commands.
+- [What Leaves Your Computer](./what-leaves-your-computer.md): Provider and voice privacy matrix.
+- [Master Plan](../HELLDIVE_PLAN.md): Architecture, safety gate, Windows backend, voice, packaging, and launch plan.
+- [Team Split](../TEAM_SPLIT.md): 4-person ownership split and milestone matrix.
+- [Install Script](./install.ps1): HTTPS + SHA-256 verified Windows installer helper (`msi` / `nsis`).
+
+## Key Facts
+- Platform: Windows 10 (2004+) and Windows 11 `x86_64` only.
+- License: Apache-2.0 (bundled fonts OFL-1.1, in-app cursors GPL-3.0; see `THIRD_PARTY_NOTICES.md`).
+- Security: Write-only Windows Credential Manager API keys, origin-bound provider keys, `WDA_EXCLUDEFROMCAPTURE` overlay, rotating redacted `brain.log`.

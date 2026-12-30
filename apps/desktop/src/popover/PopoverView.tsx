@@ -54,7 +54,7 @@ export function PopoverView(props: {
       <header class="flex items-center gap-2 px-[14px] pt-[12px] pb-[10px]">
         <HellDiveMark size={16} state={props.snapshot.micActive ? "listening" : "idle"} />
         <span class="text-[12.5px] font-semibold tracking-[-0.02em] text-hd-ink">HellDive</span>
-        <div class="ml-auto flex items-center gap-[6px]">
+        <div class="ml-auto flex items-center gap-[6px]" aria-live="polite">
           <StatusDot tone={props.snapshot.statusTone} />
           <span class="max-w-[130px] truncate text-[10.5px] text-hd-ink2">
             {props.snapshot.statusLabel}
@@ -96,6 +96,7 @@ export function PopoverView(props: {
 
           <input
             type="text"
+            aria-label="Ask HellDive to do something"
             value={prompt()}
             onInput={(e) => setPrompt(e.currentTarget.value)}
             placeholder="Ask HellDive to do something"
@@ -164,7 +165,7 @@ export function PopoverView(props: {
             checked={props.snapshot.liveOn}
             disabled={Boolean(props.snapshot.liveDisabledReason)}
             onChange={props.onToggleLive}
-            label=""
+            ariaLabel="Toggle Live mode"
           />
         </div>
       </div>
@@ -316,11 +317,21 @@ export function PopoverView(props: {
 
       {/* Footer with Private app switcher + Esc hint */}
       <div class="h-px bg-[var(--hd-hairline)]" />
-      <footer class="relative flex items-center justify-between gap-2 px-[14px] py-[8px] text-[10px] text-hd-ink3">
+      <footer
+        class="relative flex items-center justify-between gap-2 px-[14px] py-[8px] text-[10px] text-hd-ink3"
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && pickerOpen()) {
+            e.stopPropagation();
+            setPickerOpen(false);
+          }
+        }}
+      >
         <button
           type="button"
+          aria-expanded={pickerOpen()}
+          aria-haspopup="listbox"
           onClick={() => setPickerOpen((v) => !v)}
-          class="flex min-w-0 items-center gap-1 hover:text-hd-ink2 transition-colors cursor-pointer"
+          class="flex min-w-0 items-center gap-1 hover:text-hd-ink2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 rounded-[4px]"
           title="Switch between whole screen and Private mode"
         >
           <span class="h-[5px] w-[5px] shrink-0 rounded-full bg-hd-canopy" />
@@ -335,9 +346,15 @@ export function PopoverView(props: {
         <span class="shrink-0">Esc×2 stops · 0.1.0</span>
 
         <Show when={pickerOpen()}>
-          <div class="absolute bottom-[32px] left-[10px] right-[10px] z-30 max-h-[200px] overflow-y-auto rounded-[8px] border border-[var(--hd-hairline-strong)] bg-hd-void p-1 shadow-2xl">
+          <div
+            role="listbox"
+            aria-label="Capture target"
+            class="absolute bottom-[32px] left-[10px] right-[10px] z-30 max-h-[200px] overflow-y-auto rounded-[8px] border border-[var(--hd-hairline-strong)] bg-hd-void p-1 shadow-2xl"
+          >
             <button
               type="button"
+              role="option"
+              aria-selected={props.snapshot.targetApp === null}
               onClick={() => {
                 props.onTargetChange(null);
                 setPickerOpen(false);
@@ -355,6 +372,8 @@ export function PopoverView(props: {
               {(win) => (
                 <button
                   type="button"
+                  role="option"
+                  aria-selected={props.snapshot.targetApp === win.exe}
                   disabled={Boolean(win.blockedReason)}
                   title={win.blockedReason}
                   onClick={() => {

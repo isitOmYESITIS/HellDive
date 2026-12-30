@@ -97,8 +97,9 @@ export function SettingsView(props: {
               return (
                 <button
                   type="button"
+                  aria-current={active() ? "page" : undefined}
                   onClick={() => setPane(item.id)}
-                  class={`flex h-[28px] w-full items-center gap-[8px] rounded-[6px] px-[8px] text-[11.5px] transition-colors cursor-pointer ${
+                  class={`flex h-[28px] w-full items-center gap-[8px] rounded-[6px] px-[8px] text-[11.5px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
                     active()
                       ? "bg-hd-elevated font-semibold text-hd-ink"
                       : "font-medium text-hd-ink2 hover:bg-hd-hover/60 hover:text-hd-ink"

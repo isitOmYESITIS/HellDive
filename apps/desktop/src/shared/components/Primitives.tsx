@@ -13,7 +13,7 @@ export function Button(props: {
   children: JSX.Element;
 }) {
   const base =
-    "inline-flex items-center justify-center gap-1.5 rounded-[6px] font-medium transition-colors duration-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed select-none whitespace-nowrap";
+    "inline-flex items-center justify-center gap-1.5 rounded-[6px] font-medium transition-colors duration-100 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed select-none whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 focus-visible:ring-offset-1 focus-visible:ring-offset-hd-void";
   const sizes = () => (props.size === "sm" ? "h-[26px] px-2.5 text-[11px]" : "h-[30px] px-3.5 text-[12px]");
   const variants = () => {
     switch (props.variant ?? "secondary") {
@@ -89,9 +89,10 @@ export function IconButton(props: {
     <button
       type="button"
       aria-label={props.label}
+      aria-pressed={props.active}
       title={props.label}
       onClick={props.onClick}
-      class={`inline-flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors cursor-pointer ${
+      class={`inline-flex h-6 w-6 items-center justify-center rounded-[5px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
         props.active
           ? "bg-hd-elevated text-hd-canopy"
           : "text-hd-ink3 hover:text-hd-ink hover:bg-hd-hover"
@@ -174,6 +175,7 @@ export function Toggle(props: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label?: string;
+  ariaLabel?: string;
   description?: string;
   disabled?: boolean;
   small?: boolean;
@@ -183,10 +185,10 @@ export function Toggle(props: {
       type="button"
       role="switch"
       aria-checked={props.checked}
-      aria-label={props.label ?? "Toggle"}
+      aria-label={props.ariaLabel || props.label || "Toggle"}
       disabled={props.disabled}
       onClick={() => props.onChange(!props.checked)}
-      class={`relative inline-flex shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+      class={`relative inline-flex shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 focus-visible:ring-offset-1 focus-visible:ring-offset-hd-void ${
         props.small ? "h-[18px] w-[32px]" : "h-[20px] w-[36px]"
       } ${
         props.checked
@@ -232,6 +234,21 @@ export function SegmentedControl<T extends string>(props: {
   ariaLabel: string;
   compact?: boolean;
 }) {
+  const moveFocus = (currentIdx: number, delta: number, container: HTMLElement | null) => {
+    const enabled = props.options
+      .map((opt, idx) => ({ opt, idx }))
+      .filter((entry) => !entry.opt.disabled);
+    if (enabled.length === 0) return;
+    const pos = Math.max(
+      0,
+      enabled.findIndex((entry) => entry.idx === currentIdx),
+    );
+    const next = enabled[(pos + delta + enabled.length) % enabled.length];
+    props.onChange(next.opt.value);
+    const buttons = container?.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+    buttons?.[next.idx]?.focus();
+  };
+
   return (
     <div
       role="tablist"
@@ -240,17 +257,48 @@ export function SegmentedControl<T extends string>(props: {
       style={{ "grid-template-columns": `repeat(${props.options.length}, minmax(0, 1fr))` }}
     >
       <For each={props.options}>
-        {(opt) => {
+        {(opt, idx) => {
           const active = () => props.value === opt.value;
           return (
             <button
               type="button"
               role="tab"
+              tabIndex={active() ? 0 : -1}
               title={opt.title}
               aria-selected={active()}
               disabled={opt.disabled}
               onClick={() => props.onChange(opt.value)}
-              class={`flex items-center justify-center rounded-[5px] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap ${
+              onKeyDown={(e) => {
+                if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                  e.preventDefault();
+                  moveFocus(idx(), 1, e.currentTarget.parentElement);
+                } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                  e.preventDefault();
+                  moveFocus(idx(), -1, e.currentTarget.parentElement);
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  const first = props.options.findIndex((o) => !o.disabled);
+                  if (first >= 0) {
+                    props.onChange(props.options[first].value);
+                    e.currentTarget.parentElement
+                      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+                      ?.[first]?.focus();
+                  }
+                } else if (e.key === "End") {
+                  e.preventDefault();
+                  const last = [...props.options]
+                    .map((o, i) => ({ o, i }))
+                    .filter((x) => !x.o.disabled)
+                    .pop();
+                  if (last) {
+                    props.onChange(last.o.value);
+                    e.currentTarget.parentElement
+                      ?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+                      ?.[last.i]?.focus();
+                  }
+                }
+              }}
+              class={`flex items-center justify-center rounded-[5px] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
                 props.compact ? "h-[24px] px-2 text-[10.5px]" : "h-[26px] px-2 text-[11px]"
               } ${
                 active()
@@ -440,10 +488,12 @@ export function ShortcutRecorder(props: { value: string; onChange: (next: string
   return (
     <button
       type="button"
+      aria-pressed={recording()}
+      aria-label={`Record shortcut, currently ${props.value}`}
       onClick={() => setRecording((v) => !v)}
       onKeyDown={handleKeyDown}
       onBlur={() => setRecording(false)}
-      class={`inline-flex h-[26px] items-center rounded-[6px] border px-2.5 text-[11px] transition-colors cursor-pointer ${
+      class={`inline-flex h-[26px] items-center rounded-[6px] border px-2.5 text-[11px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
         recording()
           ? "border-hd-canopy bg-hd-canopy/15 text-hd-ink"
           : "border-[var(--hd-hairline-strong)] bg-hd-elevated text-hd-ink hover:border-white/25"
