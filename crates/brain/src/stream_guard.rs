@@ -1,6 +1,6 @@
 //! Deduplication and retry-attempt tracking for streaming planner deltas.
 //!
-//! Ensures each command line emitted by a [`Provider`] is fed into `LineParser`
+//! Ensures each command line emitted by a [`helldive_protocol::traits::Provider`] is fed into `LineParser`
 //! **at most once**, even when a provider retries before emitting output or
 //! repeats an already-seen offset.
 

@@ -172,6 +172,8 @@ export interface AppSettings {
   grounder: string;
   ollamaUrl: string;
   ollamaThink: boolean;
+  lmstudioUrl: string;
+  vllmUrl: string;
   dexterUrl: string;
   sttMode: "cloud" | "whisper-local" | "on-device" | "off";
   localSpeechModel: LocalSpeechModel["id"];

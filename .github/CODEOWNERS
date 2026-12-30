@@ -1,0 +1,39 @@
+# Replace placeholder handles below with active GitHub usernames when enabling
+# branch protection rules on GitHub.
+
+# Default / Lead
+# *                             @handle-p1
+
+# Person 1: Protocol, Brain, Config, Storage, Server, CLI
+# /protocol/                    @handle-p1
+# /crates/protocol/             @handle-p1
+# /crates/config/               @handle-p1
+# /crates/storage/              @handle-p1
+# /crates/brain/                @handle-p1
+# /crates/server/               @handle-p1
+# /crates/cli/                  @handle-p1
+
+# Person 2: Windows Systems, Audio & E2E Fixture
+# /crates/win-backend/          @handle-p2
+# /crates/audio/                @handle-p2
+# /crates/fixture/              @handle-p2
+# /tests/e2e/                   @handle-p2
+
+# Person 3: Grammar, Safety Gate, Privacy, Models & Benchmarks
+# /crates/lines/                @handle-p3
+# /crates/gate/                 @handle-p3
+# /crates/privacy/              @handle-p3
+# /crates/providers/            @handle-p3
+# /crates/decide/               @handle-p3
+# /crates/live/                 @handle-p3
+# /crates/point/                @handle-p3
+# /benchmarks/                  @handle-p3
+# /BENCHMARKS.md                @handle-p3
+# /SECURITY.md                  @handle-p3
+
+# Person 4: Tauri Desktop, SolidJS UI, Assets, CI, Packaging & Docs
+# /apps/desktop/                @handle-p4
+# /.github/workflows/           @handle-p4
+# /deny.toml                    @handle-p4
+# /scripts/                     @handle-p4
+# /docs/                        @handle-p4

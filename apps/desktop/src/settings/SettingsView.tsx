@@ -38,6 +38,7 @@ const KEY_ACCOUNTS: Array<{ env: string; provider: string }> = [
   { env: "ANTHROPIC_API_KEY", provider: "anthropic" },
   { env: "GEMINI_API_KEY", provider: "gemini" },
   { env: "DEEPSEEK_API_KEY", provider: "deepseek" },
+  { env: "AI_GATEWAY_API_KEY", provider: "vercel" },
 ];
 
 const PANES: Array<{ id: Pane; label: string; icon: typeof Settings }> = [
@@ -371,6 +372,16 @@ export function SettingsView(props: {
                   label="Ollama URL"
                   value={s().ollamaUrl}
                   onInput={(ollamaUrl) => props.onUpdate({ ollamaUrl })}
+                />
+                <TextField
+                  label="LM Studio URL"
+                  value={s().lmstudioUrl}
+                  onInput={(lmstudioUrl) => props.onUpdate({ lmstudioUrl })}
+                />
+                <TextField
+                  label="vLLM URL"
+                  value={s().vllmUrl}
+                  onInput={(vllmUrl) => props.onUpdate({ vllmUrl })}
                 />
               </div>
             </Group>

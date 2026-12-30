@@ -10,6 +10,7 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -26,11 +27,19 @@ use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt as _;
 
+use crate::brain_log::{BrainLog, MAX_DIAGNOSTIC_TAIL_BYTES, default_brain_log_path};
 use crate::readiness::{ReadinessReport, default_readiness_path, write_readiness_atomic};
 use crate::win32_windows;
 
-const KEYED_PROVIDERS: &[&str] = &["openrouter", "openai", "anthropic", "gemini", "deepseek"];
-const KEYLESS_PROVIDERS: &[&str] = &["demo", "ollama", "chatgpt"];
+const KEYED_PROVIDERS: &[&str] = &[
+    "openrouter",
+    "openai",
+    "anthropic",
+    "gemini",
+    "deepseek",
+    "vercel",
+];
+const KEYLESS_PROVIDERS: &[&str] = &["demo", "ollama", "lmstudio", "vllm", "chatgpt"];
 const ALLOWED_WINDOWS: &[&str] = &["popover", "onboarding", "settings", "overlay", "confirm"];
 const MAX_TASK_TEXT_CHARS: usize = 4_000;
 const MAX_CONFIRM_ID_CHARS: usize = 64;
@@ -58,52 +67,63 @@ impl Default for AppStateSnapshot {
             status_label: "Ready".to_string(),
             status_tone: "ready".to_string(),
             destination_label: "Demo (offline)".to_string(),
-            settings: json!({
-                "provider": "demo",
-                "model": "demo",
-                "decider": "local",
-                "liveProvider": "gemini-live:gemini-live-1",
-                "grounder": "",
-                "ollamaUrl": "http://127.0.0.1:11434/v1",
-                "ollamaThink": false,
-                "dexterUrl": "",
-                "sttMode": "off",
-                "localSpeechModel": "parakeet:v3",
-                "sttLanguage": "",
-                "sttEarly": "auto",
-                "speakReplies": false,
-                "ttsBackend": "windows-offline",
-                "captureScope": "screen",
-                "hidePasswordManagers": true,
-                "excludedApps": [],
-                "appNotesEnabled": true,
-                "memoryEnabled": true,
-                "driveAllowed": false,
-                "confirmations": true,
-                "countdownS": 5,
-                "speed": 0.5,
-                "showBuddy": true,
-                "showFloatingDot": true,
-                "dotX": 0.96,
-                "dotY": 0.78,
-                "followCursor": true,
-                "drawingOn": true,
-                "cursorSpeed": "normal",
-                "pointerTolerance": "normal",
-                "pttShortcut": "Ctrl+Space",
-                "wsServerEnabled": false,
-                "wsPort": 8765,
-                "autoStartBrain": true,
-                "autostart": false,
-                "logSessions": false,
-                "autoUpdateCheck": false,
-                "drawVisible": false,
-                "consentAccepted": false,
-                "onboardingComplete": false
-            }),
+            settings: default_settings(),
             drawings: Vec::new(),
         }
     }
+}
+
+fn default_settings() -> Value {
+    let entries: [(&str, Value); 43] = [
+        ("provider", json!("demo")),
+        ("model", json!("demo")),
+        ("decider", json!("local")),
+        ("liveProvider", json!("gemini-live:gemini-live-1")),
+        ("grounder", json!("")),
+        ("ollamaUrl", json!("http://127.0.0.1:11434/v1")),
+        ("ollamaThink", json!(false)),
+        ("lmstudioUrl", json!("http://127.0.0.1:1234/v1")),
+        ("vllmUrl", json!("http://127.0.0.1:8000/v1")),
+        ("dexterUrl", json!("")),
+        ("sttMode", json!("off")),
+        ("localSpeechModel", json!("parakeet:v3")),
+        ("sttLanguage", json!("")),
+        ("sttEarly", json!("auto")),
+        ("speakReplies", json!(false)),
+        ("ttsBackend", json!("windows-offline")),
+        ("captureScope", json!("screen")),
+        ("hidePasswordManagers", json!(true)),
+        ("excludedApps", json!([])),
+        ("appNotesEnabled", json!(true)),
+        ("memoryEnabled", json!(true)),
+        ("driveAllowed", json!(false)),
+        ("confirmations", json!(true)),
+        ("countdownS", json!(5)),
+        ("speed", json!(0.5)),
+        ("showBuddy", json!(true)),
+        ("showFloatingDot", json!(true)),
+        ("dotX", json!(0.96)),
+        ("dotY", json!(0.78)),
+        ("followCursor", json!(true)),
+        ("drawingOn", json!(true)),
+        ("cursorSpeed", json!("normal")),
+        ("pointerTolerance", json!("normal")),
+        ("pttShortcut", json!("Ctrl+Space")),
+        ("wsServerEnabled", json!(false)),
+        ("wsPort", json!(8765)),
+        ("autoStartBrain", json!(true)),
+        ("autostart", json!(false)),
+        ("logSessions", json!(false)),
+        ("autoUpdateCheck", json!(false)),
+        ("drawVisible", json!(false)),
+        ("consentAccepted", json!(false)),
+        ("onboardingComplete", json!(false)),
+    ];
+    let mut map = serde_json::Map::with_capacity(entries.len());
+    for (k, v) in entries {
+        map.insert(k.to_string(), v);
+    }
+    Value::Object(map)
 }
 
 pub struct DesktopState {
@@ -111,6 +131,7 @@ pub struct DesktopState {
     pub credentials: Arc<dyn CredentialStore>,
     pub redactor: SharedRedactor,
     pub readiness_path: Option<PathBuf>,
+    pub brain_log: Option<BrainLog>,
 }
 
 impl Default for DesktopState {
@@ -125,6 +146,7 @@ impl Default for DesktopState {
             credentials,
             redactor: SharedRedactor::new(PrivacyRedactor::new()),
             readiness_path: default_readiness_path(),
+            brain_log: default_brain_log_path().map(BrainLog::new),
         }
     }
 }
@@ -140,6 +162,14 @@ impl DesktopState {
             credentials,
             redactor: SharedRedactor::new(PrivacyRedactor::new()),
             readiness_path,
+            brain_log: None,
+        }
+    }
+
+    /// Writes a scrubbed diagnostic line to rotating `brain.log` when enabled.
+    pub fn log_event(&self, level: &str, event: &str, detail: &str) {
+        if let Some(ref log) = self.brain_log {
+            let _ = log.append_event(&self.redactor, level, event, detail);
         }
     }
 
@@ -206,19 +236,163 @@ fn is_valid_mode(mode: &str) -> bool {
     matches!(mode, "dry-run" | "background" | "drive" | "guide")
 }
 
-fn is_local_provider(provider: &str) -> bool {
-    matches!(provider, "demo" | "ollama")
+fn is_loopback_host(host: &str) -> bool {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&trimmed);
+    if unbracketed == "localhost" {
+        return true;
+    }
+    if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+        return match ip {
+            IpAddr::V4(v4) => v4.is_loopback(),
+            IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        };
+    }
+    false
+}
+
+fn split_authority_host_port(authority: &str, default_port: u16) -> Result<(&str, u16), String> {
+    let parse_port = |raw: &str| -> Result<u16, String> {
+        if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            return Err("URL port must be numeric".to_string());
+        }
+        let port = raw
+            .parse::<u16>()
+            .map_err(|_| "URL port is out of range".to_string())?;
+        if port == 0 {
+            return Err("URL port must be nonzero".to_string());
+        }
+        Ok(port)
+    };
+    if authority.starts_with('[') {
+        let close = authority
+            .find(']')
+            .ok_or_else(|| "malformed IPv6 host in URL".to_string())?;
+        let host = &authority[..=close];
+        let tail = &authority[close + 1..];
+        if tail.is_empty() {
+            return Ok((host, default_port));
+        }
+        let port_str = tail
+            .strip_prefix(':')
+            .ok_or_else(|| "malformed port in URL".to_string())?;
+        return Ok((host, parse_port(port_str)?));
+    }
+    match authority.split_once(':') {
+        Some((host, port_str)) => Ok((host, parse_port(port_str)?)),
+        None => Ok((authority, default_port)),
+    }
+}
+
+fn validate_endpoint_url(
+    raw: &str,
+    key: &str,
+    allow_empty: bool,
+    ws_mode: bool,
+) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return if allow_empty {
+            Ok(String::new())
+        } else {
+            Err(format!("setting `{key}` cannot be empty"))
+        };
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '\\' | '?' | '#'))
+    {
+        return Err(format!("setting `{key}` contains invalid URL characters"));
+    }
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return Err(format!("setting `{key}` must include a URL scheme"));
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    let (default_port, is_cleartext) = if ws_mode {
+        match scheme_lower.as_str() {
+            "wss" => (443u16, false),
+            "ws" => (80u16, true),
+            _ => return Err(format!("setting `{key}` must use ws:// or wss://")),
+        }
+    } else {
+        match scheme_lower.as_str() {
+            "https" => (443u16, false),
+            "http" => (80u16, true),
+            _ => return Err(format!("setting `{key}` must use http:// or https://")),
+        }
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return Err(format!("setting `{key}` has an invalid authority"));
+    }
+    let (host, _port) =
+        split_authority_host_port(authority, default_port).map_err(|e| format!("`{key}`: {e}"))?;
+    if host.is_empty() {
+        return Err(format!("setting `{key}` is missing a host"));
+    }
+    if is_cleartext && !is_loopback_host(host) {
+        return Err(format!(
+            "setting `{key}` allows cleartext only on loopback hosts"
+        ));
+    }
+    Ok(trimmed.trim_end_matches('/').to_string())
+}
+
+fn url_is_loopback(raw: &str) -> bool {
+    let Some((scheme, rest)) = raw.trim().split_once("://") else {
+        return false;
+    };
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443u16
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80u16
+    } else {
+        return false;
+    };
+    let authority_end = rest.find('/').unwrap_or(rest.len());
+    let Ok((host, _port)) = split_authority_host_port(&rest[..authority_end], default_port) else {
+        return false;
+    };
+    is_loopback_host(host)
+}
+
+fn is_state_provider_local(settings: &Value, provider: &str) -> bool {
+    match provider {
+        "demo" => true,
+        "ollama" => settings
+            .get("ollamaUrl")
+            .and_then(Value::as_str)
+            .is_some_and(url_is_loopback),
+        "lmstudio" => settings
+            .get("lmstudioUrl")
+            .and_then(Value::as_str)
+            .is_some_and(url_is_loopback),
+        "vllm" => settings
+            .get("vllmUrl")
+            .and_then(Value::as_str)
+            .is_some_and(url_is_loopback),
+        _ => false,
+    }
 }
 
 fn is_live_blocked_stt(stt_mode: &str) -> bool {
     matches!(stt_mode, "on-device" | "whisper-local")
 }
 
-fn destination_label_for(provider: &str, target_app: Option<&str>) -> String {
+fn destination_label_for(settings: &Value, provider: &str, target_app: Option<&str>) -> String {
+    let local = is_state_provider_local(settings, provider);
     match target_app {
         Some(exe) => format!("Private ({exe}) -> {provider}"),
         None if provider == "demo" => "Demo (offline)".to_string(),
-        None if provider == "ollama" => "Ollama (local)".to_string(),
+        None if provider == "ollama" && local => "Ollama (local)".to_string(),
+        None if provider == "lmstudio" && local => "LM Studio (local)".to_string(),
+        None if provider == "vllm" && local => "vLLM (local)".to_string(),
         None => format!("Screen -> {provider}"),
     }
 }
@@ -329,8 +503,17 @@ fn validate_settings_patch(patch: &Value) -> Result<serde_json::Map<String, Valu
                 }
                 validated.insert(key.clone(), Value::String(s));
             }
-            "model" | "decider" | "liveProvider" | "grounder" | "ollamaUrl" | "dexterUrl"
-            | "sttLanguage" | "pttShortcut" => {
+            "ollamaUrl" | "lmstudioUrl" | "vllmUrl" => {
+                let s = validate_short_string(value, key, MAX_SETTING_STR_CHARS)?;
+                let clean = validate_endpoint_url(&s, key, false, false)?;
+                validated.insert(key.clone(), Value::String(clean));
+            }
+            "dexterUrl" => {
+                let s = validate_short_string(value, key, MAX_SETTING_STR_CHARS)?;
+                let clean = validate_endpoint_url(&s, key, true, true)?;
+                validated.insert(key.clone(), Value::String(clean));
+            }
+            "model" | "decider" | "liveProvider" | "grounder" | "sttLanguage" | "pttShortcut" => {
                 let s = validate_short_string(value, key, MAX_SETTING_STR_CHARS)?;
                 validated.insert(key.clone(), Value::String(s));
             }
@@ -436,7 +619,7 @@ fn apply_target_update(guard: &mut AppStateSnapshot, exe: Option<String>) -> Res
         .and_then(Value::as_str)
         .unwrap_or("demo")
         .to_string();
-    guard.destination_label = destination_label_for(&provider, clean.as_deref());
+    guard.destination_label = destination_label_for(&guard.settings, &provider, clean.as_deref());
     guard.target_app = clean;
     Ok(())
 }
@@ -492,7 +675,7 @@ fn validate_and_apply_task(
         .get("consentAccepted")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    if !is_local_provider(provider) && !consent {
+    if !is_state_provider_local(&guard.settings, provider) && !consent {
         return Err(
             "accept privacy disclosure before sending data to a cloud provider".to_string(),
         );
@@ -539,7 +722,8 @@ fn apply_settings_patch(
     if !drive_allowed && guard.mode == "drive" {
         guard.mode = "background".to_string();
     }
-    guard.destination_label = destination_label_for(&provider, guard.target_app.as_deref());
+    guard.destination_label =
+        destination_label_for(&guard.settings, &provider, guard.target_app.as_deref());
     Ok((draw_visible_change, autostart_change))
 }
 
@@ -626,6 +810,11 @@ pub fn submit_task(
         validate_and_apply_task(&mut guard, &text, &mode)?
     };
     state.persist_readiness();
+    state.log_event(
+        "INFO",
+        "task_queued",
+        &format!("mode={mode} chars={}", trimmed.chars().count()),
+    );
     let _ = app.emit(
         "helldive://task-queued",
         json!({ "text": trimmed, "mode": mode }),
@@ -635,9 +824,12 @@ pub fn submit_task(
 
 #[tauri::command]
 pub fn stop_active_task(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
-    let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
-    guard.status_label = "Stopped".to_string();
-    guard.status_tone = "paused".to_string();
+    {
+        let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
+        guard.status_label = "Stopped".to_string();
+        guard.status_tone = "paused".to_string();
+    }
+    state.log_event("INFO", "task_stopped", "");
     let _ = app.emit("helldive://stopped", json!({}));
     Ok(())
 }
@@ -649,19 +841,29 @@ pub fn set_mode(state: State<'_, DesktopState>, mode: String) -> Result<(), Stri
         apply_mode_update(&mut guard, &mode)?;
     }
     state.persist_readiness();
+    state.log_event("INFO", "mode_changed", &format!("mode={mode}"));
     Ok(())
 }
 
 #[tauri::command]
 pub fn set_target_app(state: State<'_, DesktopState>, exe: Option<String>) -> Result<(), String> {
-    let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
-    apply_target_update(&mut guard, exe)
+    let label = exe.as_deref().unwrap_or("none").to_string();
+    {
+        let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
+        apply_target_update(&mut guard, exe)?;
+    }
+    state.log_event("INFO", "target_app_changed", &format!("target={label}"));
+    Ok(())
 }
 
 #[tauri::command]
 pub fn set_live_mode(state: State<'_, DesktopState>, on: bool) -> Result<(), String> {
-    let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
-    apply_live_update(&mut guard, on)
+    {
+        let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
+        apply_live_update(&mut guard, on)?;
+    }
+    state.log_event("INFO", "live_changed", &format!("on={on}"));
+    Ok(())
 }
 
 #[tauri::command]
@@ -674,6 +876,16 @@ pub fn update_settings(
         let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
         apply_settings_patch(&mut guard, &patch)?
     };
+    let mut keys: Vec<&str> = patch
+        .as_object()
+        .map(|m| m.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    keys.sort_unstable();
+    state.log_event(
+        "INFO",
+        "settings_updated",
+        &format!("keys={}", keys.join(",")),
+    );
     if let (Some(visible), Some(overlay)) = (draw_visible_change, app.get_webview_window("overlay"))
     {
         win32_windows::apply_capture_exclusion(&overlay, !visible);
@@ -702,13 +914,28 @@ pub fn save_api_key(
     provider: String,
     key: String,
 ) -> Result<(), String> {
-    save_key_with_store(state.inner(), &provider, &key)
+    save_key_with_store(state.inner(), &provider, &key)?;
+    state.log_event(
+        "INFO",
+        "api_key_saved",
+        &format!("provider={}", provider.trim().to_ascii_lowercase()),
+    );
+    Ok(())
 }
 
 /// Deletes a stored API key from Windows Credential Manager (`CredDeleteW`).
 #[tauri::command]
 pub fn delete_api_key(state: State<'_, DesktopState>, provider: String) -> Result<bool, String> {
-    delete_key_with_store(state.inner(), &provider)
+    let removed = delete_key_with_store(state.inner(), &provider)?;
+    state.log_event(
+        "INFO",
+        "api_key_deleted",
+        &format!(
+            "provider={} removed={removed}",
+            provider.trim().to_ascii_lowercase()
+        ),
+    );
+    Ok(removed)
 }
 
 #[tauri::command]
@@ -1040,6 +1267,11 @@ pub fn copy_diagnostic_report(state: State<'_, DesktopState>) -> Result<String, 
                 .to_string(),
         )
     };
+    let recent_logs = state
+        .brain_log
+        .as_ref()
+        .map(|l| l.read_tail_scrubbed(&state.redactor, MAX_DIAGNOSTIC_TAIL_BYTES))
+        .unwrap_or_default();
     let report = json!({
         "app": format!("HellDive/{}", env!("CARGO_PKG_VERSION")),
         "platform": "windows-x86_64",
@@ -1048,7 +1280,8 @@ pub fn copy_diagnostic_report(state: State<'_, DesktopState>) -> Result<String, 
         "keyPresent": state.key_presence_map(),
         "keys": "redacted",
         "typedText": "redacted",
-        "telemetry": "none"
+        "telemetry": "none",
+        "recentLogs": recent_logs
     });
     let raw = serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?;
     Ok(state.redactor.scrub_for_storage(&raw))
@@ -1156,6 +1389,50 @@ mod tests {
             &json!({ "showFloatingDot": true, "dotX": 0.35, "dotY": 0.42 }),
         )
         .expect("dot settings valid");
+    }
+
+    #[test]
+    fn validates_new_providers_endpoint_urls_and_remote_consent() {
+        let mut snap = AppStateSnapshot::default();
+
+        // Vercel requires cloud consent; LM Studio / vLLM on loopback stay local.
+        apply_settings_patch(&mut snap, &json!({ "provider": "vercel" })).expect("vercel ok");
+        assert!(validate_and_apply_task(&mut snap, "hi", "background").is_err());
+
+        apply_settings_patch(&mut snap, &json!({ "provider": "lmstudio" })).expect("lmstudio ok");
+        assert_eq!(snap.destination_label, "LM Studio (local)");
+        assert_eq!(
+            validate_and_apply_task(&mut snap, "hi", "background").expect("local ok"),
+            "hi"
+        );
+
+        // Moving vLLM to a remote HTTPS URL flips it out of local mode and requires consent.
+        apply_settings_patch(
+            &mut snap,
+            &json!({ "provider": "vllm", "vllmUrl": "https://vllm.example.test/v1" }),
+        )
+        .expect("remote https vllm ok");
+        assert_eq!(snap.destination_label, "Screen -> vllm");
+        assert!(validate_and_apply_task(&mut snap, "hi", "background").is_err());
+
+        // Reject cleartext remote, malformed IPv6 suffix, bad port, query, fragment, and ws scheme mismatch.
+        for bad_patch in [
+            json!({ "ollamaUrl": "http://example.com/v1" }),
+            json!({ "lmstudioUrl": "http://[::1]evil.test/v1" }),
+            json!({ "vllmUrl": "http://127.0.0.1:99999/v1" }),
+            json!({ "ollamaUrl": "https://api.example.com?foo=bar" }),
+            json!({ "dexterUrl": "http://127.0.0.1:9000" }),
+            json!({ "dexterUrl": "ws://remote.example.test/ws" }),
+        ] {
+            assert!(
+                apply_settings_patch(&mut snap, &bad_patch).is_err(),
+                "expected rejection for {bad_patch}"
+            );
+        }
+        // Empty dexterUrl and loopback wss/ws URLs remain valid.
+        apply_settings_patch(&mut snap, &json!({ "dexterUrl": "" })).expect("empty dexter");
+        apply_settings_patch(&mut snap, &json!({ "dexterUrl": "ws://127.0.0.1:9000/ws" }))
+            .expect("loopback ws dexter");
     }
 
     #[test]
