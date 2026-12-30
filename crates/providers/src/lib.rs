@@ -8,6 +8,7 @@
 //! - [`gemini::GeminiProvider`] (Gemini `streamGenerateContent` SSE, `"store": false`)
 //! - [`openrouter::OpenRouterProvider`] (OpenRouter Chat Completions SSE, ZDR routing)
 //! - [`ollama::OllamaProvider`] (Ollama `/api/chat` NDJSON, loopback default, no key required)
+//! - [`lmstudio::LmStudioProvider`] (LM Studio `/v1/chat/completions` SSE, loopback default, no key required)
 
 #![forbid(unsafe_code)]
 
@@ -15,6 +16,7 @@ pub mod anthropic;
 pub mod fake;
 pub mod gemini;
 pub mod http;
+pub mod lmstudio;
 pub mod ollama;
 pub mod openai;
 pub mod openai_compat;
@@ -30,6 +32,7 @@ pub use http::{
     DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, KeyOrigin,
     build_http_client, is_loopback_host, validate_base_url, validate_key_origin,
 };
+pub use lmstudio::{LMSTUDIO_DEFAULT_BASE_URL, LmStudioConfig, LmStudioProvider};
 pub use ollama::{OLLAMA_DEFAULT_BASE_URL, OllamaConfig, OllamaProvider};
 pub use openai::{OPENAI_DEFAULT_BASE_URL, OpenAiConfig, OpenAiProvider};
 pub use openai_compat::{DEFAULT_CHAT_COMPLETIONS_PATH, OpenAiCompatConfig, OpenAiCompatProvider};
