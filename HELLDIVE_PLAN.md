@@ -12,11 +12,12 @@
 >
 > **Team execution:** See [TEAM_SPLIT.md](./TEAM_SPLIT.md) for the balanced 4-person ownership split, milestone matrix, integration rules, and starter `CODEOWNERS`.
 >
-> **Current progress (2026-12-30 · `main`):**
-> - **M1 core Rust crates (9 crates, 158 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (30 w/ 14-primitive draw grammar, `DrawLimiter`, and fail-closed `check_guide_command` + `check_guide_instant`), `gate` (16 w/ expanded Hinglish rules), `decide` (3), `privacy` (17 + 1 ignored live CredMan), `providers` (41 w/ `KeyOrigin` binding, `OpenAiCompatProvider`, DeepSeek, Vercel AI Gateway ZDR, LM Studio, vLLM), `storage` (18 w/ bundled WAL SQLite `TaskStore`), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline).
-> - **Desktop shell (`apps/desktop/src-tauri`, 7 unit tests):** Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid` with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, real `autostart` wiring, real `Win32CredentialStore` write-only IPC + `delete_api_key`, strict atomic IPC validation, `readiness.json`, mixed-DPI helper (`dpi.rs`), free-placed floating dot with 420 ms Genie animation & native drag (`FloatingDotShell.tsx` + `set_popover_bounds` / `drag_popover_dot`), matte obsidian/graphite theme, Windows 11 font stack, and WiX MSI + NSIS bundle config.
+> **Current progress (2026-12-31 · `main`):**
+> - **M1 core Rust crates (9 crates, 158 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (30 w/ 14-primitive draw grammar, `DrawLimiter`, and fail-closed `check_guide_command` + `check_guide_instant`), `gate` (16 w/ expanded Hinglish rules), `decide` (3), `privacy` (17 + 1 ignored live CredMan), `providers` (41 w/ `KeyOrigin` binding, `OpenAiCompatProvider`, DeepSeek, Vercel AI Gateway ZDR, LM Studio, vLLM), `storage` (18 w/ bundled WAL SQLite `TaskStore`), and `brain` (5, `StreamGuard` + fail-closed dry-run pipeline, clean workspace rustdoc).
+> - **Desktop shell (`apps/desktop/src-tauri`, 10 unit tests):** Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid` with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, real `autostart` wiring, real `Win32CredentialStore` write-only IPC + `delete_api_key`, strict atomic IPC & endpoint URL validation (URL-aware local consent, `vercel`/`lmstudio`/`vllm` UI), `readiness.json`, rotating scrubbed `brain.log` (`1 MiB × 3`), mixed-DPI helper (`dpi.rs`), free-placed floating dot with 420 ms Genie animation & native drag (`FloatingDotShell.tsx` + `set_popover_bounds` / `drag_popover_dot`), matte obsidian/graphite theme, Windows 11 font stack, and WiX MSI + NSIS bundle config.
+> - **CI & repo hygiene:** `.github/workflows/ci.yml` (`hygiene`, `rust-core`, `desktop`, `deny`), `.github/dependabot.yml`, starter `.github/CODEOWNERS`, and `scripts/ci/repo_checks.py`.
 > - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (`194` root crates, `425` tauri crates, `199` npm packages, `2` asset groups — flagging bundled `JetBrains Mono` OFL-1.1 and `Google Cursor` GPL-3.0 assets).
-> - **Still ahead:** `protocol/helldive-protocol.v1.json`, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, egress/consent guard, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `.github/workflows/`.
+> - **Still ahead:** `protocol/helldive-protocol.v1.json`, `win-backend` (WGC/UIA/`SendInput`/hooks), `audio`, live `brain` loop, egress/consent guard, `server`/`cli`/`mcp`, `fixture`, real installer builds, and `codeql.yml` / `scorecard.yml` / `release.yml`.
 
 ---
 
@@ -214,7 +215,7 @@ helldive/
   - [ ] Document third-party model licenses (NVIDIA Parakeet/Canary CC BY 4.0, OpenAI Whisper weights, optional Dexter-1 Apache-2.0)
 - [ ] **Repository scaffolding & governance:**
   - [ ] Configure `main` branch protection (required CI checks, PR review, no force-push)
-  - [ ] Create `.github/CODEOWNERS`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/` (bug w/ sanitized report, safety false-negative, model request, feature)
+  - [ ] Create `.github/CODEOWNERS`, `.github/pull_request_template.md`, `.github/ISSUE_TEMPLATE/` (bug w/ sanitized report, safety false-negative, model request, feature) *(starter `.github/CODEOWNERS` added; templates pending)*
   - [ ] Create `CONTRIBUTING.md` (include Windows short `CARGO_TARGET_DIR = "C:\ht"` tip for `LNK1104` 260-char path errors!), `CODE_OF_CONDUCT.md`, `SECURITY.md` (private advisory SLA, exact guarantees & Windows limits)
   - [ ] Create `.gitignore`, `.env.example` (var names only), `.gitleaksignore` *(only `.gitignore` created so far)*
   - [x] Create initial brand assets (HellDive light/dark logo SVG/PNG, Windows multi-size `.ico`, tray status icons, companion cursor art) *(`helldive-mark.svg`, `src-tauri/icons/*.png`, `icon.ico`, and 1×/2× cursor PNGs in `apps/desktop/public/cursors/`)*
@@ -614,7 +615,7 @@ Build inside `crates/audio/`:
 - [x] **DPI coordinate mapping helper:** single tested module converting physical frame pixels <-> monitor logical CSS pixels across mixed-DPI multi-monitor setups! *(`apps/desktop/src-tauri/src/dpi.rs`)*
 - [x] **Auto-start toggle** (`tauri-plugin-autostart`, off by default) *(wired to `update_settings`)*
 - [x] **Write `readiness.json`** on launch & every request (permissions/elevation, key present bool, talk shortcut — never keys or request text) for AI-agent install verification *(`apps/desktop/src-tauri/src/readiness.rs`, atomic temp+rename)*
-- [ ] **Rotating `brain.log`** retained across restarts + `"Copy diagnostic report"` (fully scrubbed!)
+- [x] **Rotating `brain.log`** retained across restarts + `"Copy diagnostic report"` (fully scrubbed!) *(`apps/desktop/src-tauri/src/brain_log.rs`, 1 MiB × 3 files, scrubbed on write and tail read)*
 - [ ] **Benchmark WebView2 overlay vs Direct2D fallback** early in M2 (60 fps pen/marker ink + memory + transparency artifacts check!)
 
 ### Frontend UI (`apps/desktop/src/`)
@@ -727,6 +728,7 @@ Build inside `crates/audio/`:
 - [ ] **No** `pull_request_target`, **no** `continue-on-error`
 
 ### `.github/workflows/ci.yml` (Windows-first!)
+*(Initial `ci.yml` landed covering `hygiene` via `scripts/ci/repo_checks.py`, `rust-core`, `desktop`, and `cargo-deny`; remaining checks below pending.)*
 - [ ] `lint` (`cargo fmt --check`, `cargo clippy --locked --workspace --all-targets -- -D warnings`, frontend `eslint` + `tsc --noEmit` + `prettier --check`)
 - [ ] `schema` (validate `helldive-protocol.v1.json`, examples, Rust codec round-trip)
 - [ ] `test-rust` (`windows-latest`: offline workspace tests + `--release` ReDoS backtracking timing guard)
@@ -742,7 +744,7 @@ Build inside `crates/audio/`:
 ### Security & Release Workflows
 - [ ] `.github/workflows/codeql.yml`: Rust, JS/TS, Actions (`security-and-quality`), PR + `main` + weekly
 - [ ] `.github/workflows/scorecard.yml`: OpenSSF Scorecard (`main` + weekly + SARIF upload)
-- [ ] `.github/dependabot.yml`: weekly grouped PRs (14-day cooldown) for `github-actions`, `cargo`, `npm`
+- [ ] `.github/dependabot.yml`: weekly grouped PRs (14-day cooldown) for `github-actions`, `cargo`, `npm` *(`.github/dependabot.yml` added for weekly grouped `cargo`, `npm`, and `github-actions` updates; cooldown optional)*
 - [ ] `.github/workflows/release.yml` (triggered on `v*` tags):
   - [ ] Verify tag matches workspace `Cargo.toml` AND `tauri.conf.json` AND `package.json` versions
   - [ ] Build release **WiX MSI + NSIS** installers + CLI + portable zip (optional Authenticode signing when secrets present — all-or-nothing guard!)
