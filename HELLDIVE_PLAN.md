@@ -13,11 +13,11 @@
 > **Team execution:** See [TEAM_SPLIT.md](./TEAM_SPLIT.md) for the balanced 4-person ownership split, milestone matrix, integration rules, and starter `CODEOWNERS`.
 >
 > **Current progress (2026-12-31 · `main`):**
-> - **Core Rust crates (11 crates, 171 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (30 w/ 14-primitive draw grammar, `DrawLimiter`, and fail-closed `check_guide_command` + `check_guide_instant`), `gate` (16 w/ expanded Hinglish rules), `decide` (3), `privacy` (21 + 1 ignored live CredMan, fail-closed `consent.json` + `OllamaLocality`), `providers` (42 w/ `KeyOrigin` binding, `OpenAiCompatProvider`, DeepSeek, Vercel AI Gateway ZDR, LM Studio, vLLM, Ollama `/api/tags` locality lookup), `storage` (18 w/ bundled WAL SQLite `TaskStore`), `brain` (5, `StreamGuard` + fail-closed dry-run pipeline, clean workspace rustdoc), `win-backend` (7 w/ offline fakes, real Win32 `winlist`, `Esc×2`/PTT/takeover state machines, dedicated-thread `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks, `SendInput` pacing & LIFO release), and `fixture` (1, pure Win32 `helldive-fixture.exe` w/ `--self-test`).
-> - **Desktop shell (`apps/desktop/src-tauri`, 10 unit tests):** Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid` (`HellDive.exe`) with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, tray icon, single-instance lock, real `autostart` wiring, real `Win32CredentialStore` write-only IPC + `delete_api_key`, strict atomic IPC & endpoint URL validation (root-origin local defaults, URL-aware local consent, `vercel`/`lmstudio`/`vllm` UI), `readiness.json`, rotating scrubbed `brain.log` (`1 MiB × 3`), mixed-DPI helper (`dpi.rs`), overlay draw limits & 60 fps benchmark (`drawLimits.ts`), keyboard/ARIA pass, free-placed floating dot with 420 ms Genie animation & native drag (`FloatingDotShell.tsx` + `set_popover_bounds` / `drag_popover_dot`), matte obsidian/graphite theme, Windows 11 font stack, and verified **WiX MSI (5.82 MiB)** + **NSIS (4.55 MiB)** installers bundling `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
-> - **CI, docs & repo hygiene:** `.github/workflows/ci.yml`, `codeql.yml`, `scorecard.yml`, `dependabot.yml`, starter `CODEOWNERS`, PR/issue templates, `scripts/ci/repo_checks.py`, and `docs/` (`index.html`, `what-leaves-your-computer.md`, `llms.txt`, `sitemap.xml`, SHA-256 `install.ps1`).
-> - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (`194` root crates, `425` tauri crates, `199` npm packages, `2` asset groups — flagging bundled `JetBrains Mono` OFL-1.1 and `Google Cursor` GPL-3.0 assets).
-> - **Still ahead:** `protocol/helldive-protocol.v1.json`, WGC/D3D11 capture, UIA tree reader, live `Background`/`Drive` input dispatch, `audio`, live `brain` loop, egress allowlist, `server`/`cli`/`mcp`, `release.yml`, and `tauri-plugin-updater`.
+> - **Core Rust crates (12 crates, 184 passing unit tests + 1 opt-in live test):** `protocol` (21), `config` (7), `lines` (30 w/ 14-primitive draw grammar, `DrawLimiter`, and fail-closed `check_guide_command` + `check_guide_instant`), `gate` (16 w/ expanded Hinglish rules), `decide` (3), `privacy` (21 + 1 ignored live CredMan, fail-closed `consent.json` + `OllamaLocality`), `providers` (42 w/ `KeyOrigin` binding, `OpenAiCompatProvider`, DeepSeek, Vercel AI Gateway ZDR, LM Studio, vLLM, Ollama `/api/tags` locality lookup), `storage` (18 w/ bundled WAL SQLite `TaskStore`), `brain` (5, `StreamGuard` + fail-closed dry-run pipeline, clean workspace rustdoc), `win-backend` (13 w/ offline fakes, Win32 `winlist` + PID-reuse guard, GDI `BitBlt`/`PrintWindow` capture + `helldive_privacy::occlusion` reconciliation + conservative downscale + BMP24 encoding, `EnumChildWindows` UIA snapshots w/ `ES_PASSWORD` & sensitive-window exclusion + layer ordering, `Background` `PostMessageW` + `Drive` tagged `SendInput` 15 ms pacing & LIFO release, `Esc×2`/PTT/takeover state machines, dedicated-thread `WH_KEYBOARD_LL`/`WH_MOUSE_LL` hooks), `audio` (7 w/ pure-Rust PCM16 resampler, energy VAD w/ steady-hum escape & cough rejection, transcript cleanup & multilingual stop/filler classification + ISO 639-1 normalization + `--voice-file` exit codes, dyn-compatible traits, fakes & `SttFallbackChain`), and `fixture` (1, pure Win32 `helldive-fixture.exe` w/ `--self-test`).
+> - **Desktop shell (`apps/desktop/src-tauri`, 12 unit tests · 196 total passing):** Tauri v2 + SolidJS + Tailwind CSS v4 + `@kobalte/core` + `lucide-solid` (`HellDive.exe`) with 5 windows, per-window capabilities, strict CSP, `WDA_EXCLUDEFROMCAPTURE`, overlay/confirm Win32 styles, virtual-screen multi-monitor overlay sizing (`SM_*VIRTUALSCREEN`), live `list_windows`, graceful `Win32HookBackend` startup & `helldive://hook-event` poller (`release_all_win32` on `EmergencyStop`/`HookFailed`, 7-item readiness checks), leak-free SolidJS event subscriptions, tray icon, single-instance lock, real `autostart` wiring, real `Win32CredentialStore` write-only IPC + `delete_api_key`, strict atomic IPC & endpoint URL validation (root-origin local defaults, URL-aware local consent, `vercel`/`lmstudio`/`vllm` UI), `readiness.json`, rotating scrubbed `brain.log` (`1 MiB × 3`), mixed-DPI helper (`dpi.rs`), overlay draw limits & 60 fps benchmark (`drawLimits.ts`), keyboard/ARIA pass, free-placed floating dot with 420 ms Genie animation & native drag (`FloatingDotShell.tsx` + `set_popover_bounds` / `drag_popover_dot`), matte obsidian/graphite theme, Windows 11 font stack, and verified **WiX MSI (5.82 MiB)** + **NSIS (4.55 MiB)** installers bundling `LICENSE`, `NOTICE`, and `THIRD_PARTY_NOTICES.md`.
+> - **CI, docs & repo hygiene:** `.github/workflows/ci.yml`, `codeql.yml`, `scorecard.yml`, `release.yml`, `dependabot.yml`, starter `CODEOWNERS`, PR/issue templates, `scripts/ci/{repo_checks.py,release_checks.py}`, `docs/release-notes/v0.1.0.md`, and `docs/` (`index.html`, `what-leaves-your-computer.md`, `llms.txt`, `sitemap.xml`, SHA-256 `install.ps1`).
+> - **Licensing & inventory:** `LICENSE` (Apache-2.0), `NOTICE`, `deny.toml`, `rust-toolchain.toml`, `scripts/gen_licenses.py`, and `THIRD_PARTY_NOTICES.md` (zero new external third-party crates added for P2/P4↔P2).
+> - **Still ahead:** `protocol/helldive-protocol.v1.json`, live `brain` orchestration & `server`/`cli`/`mcp`, optional `windows` COM WGC/D3D11 + `IUIAutomationCacheRequest` upgrade, optional `cpal`/`ort`/`whisper-rs` live audio drivers, and release-day offline Ed25519 updater key (`tauri-plugin-updater`).
 
 ---
 
@@ -394,57 +394,38 @@ Build `crates/lines/` as pure, zero-I/O, fast Rust code (100% unit-testable in m
 
 Everything in `crates/win-backend/` sits behind trait seams (`CaptureBackend`, `AxBackend`, `InputBackend`, `ProcessBackend`, `HookBackend`) with complete offline `fakes` so **every logic test runs without touching the real screen, mouse, or keyboard**!
 
-- [ ] **Process Identity & Window List (`winlist.rs`):**
-  - [ ] `OpenProcess` + `GetProcessTimes` (reject exited processes; detect PID reuse!)
-  - [ ] `EnumWindows` filtered by `IsWindowVisible`, `!IsIconic`, `!DWMWA_CLOAKED` (skip hidden virtual-desktop/suspended UWP windows!)
-  - [ ] Read `DWMWA_EXTENDED_FRAME_BOUNDS` (accurate bounds without Win10/11 invisible drop-shadow borders!)
+- [x] **Process Identity & Window List (`winlist.rs`):**
+  - [x] `OpenProcess` + `GetProcessTimes` (reject exited processes; detect PID reuse!)
+  - [x] `EnumWindows` filtered by `IsWindowVisible`, `!IsIconic`, `!DWMWA_CLOAKED` (skip hidden virtual-desktop/suspended UWP windows!)
+  - [x] Read `DWMWA_EXTENDED_FRAME_BOUNDS` (accurate bounds without Win10/11 invisible drop-shadow borders!)
   - [ ] **Per-Monitor DPI Awareness v2** (`DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`); refresh monitor layout on `WM_DISPLAYCHANGE` / display switch; handle portrait scaling & negative multi-monitor coordinates
-  - [ ] Refuse `--private WindowsTerminal` (multi-program tabs can leak wrong app!) with helpful guidance (`conhost.exe powershell`)
-  - [ ] Refuse `--private ApplicationFrameHost` (shared Store app frame — resolve actual Store app exe like `Notepad.exe` / `CalculatorApp.exe`!)
+  - [x] Refuse `--private WindowsTerminal` (multi-program tabs can leak wrong app!) with helpful guidance (`conhost.exe powershell`)
+  - [x] Refuse `--private ApplicationFrameHost` (shared Store app frame — resolve actual Store app exe like `Notepad.exe` / `CalculatorApp.exe`!)
   - [ ] When no window matches `--private APP`, print considered visible windows (title, exe, why excluded) with a warning that titles may reveal filenames
-  - [ ] Detect elevated/admin foreground windows (`OpenProcessToken` + `TokenElevation`) to surface clear hook/input warnings
-- [ ] **Screen Capture (`capture.rs`):**
-  - [ ] **Full screen:** `Windows.Graphics.Capture` (`GraphicsCaptureItem` for target monitor) -> D3D11 staging texture readback -> mask password managers & focused password fields -> downscale longer edge (default 1280 / `--max-width` 320–7680) -> WIC or `jpeg-encoder`/`turbojpeg` JPEG encode
-  - [ ] **Private mode:** one WGC capture item per top-level window of bound target (pid + creation time), composited in Z-order on black background; zero valid windows or failed capture = **no frame** (fail closed!)
-  - [ ] **Self-capture prevention:** HellDive's own tray/popover/settings/confirm windows use `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)`; overlay uses it unless user enables `draw.visible`
-  - [ ] **Privacy border decision:** expose Windows 11 `IsBorderRequired` policy clearly (default: keep border visible as honest capture indicator, or document option)
-  - [ ] **Clear error messages:** detect Session 0 / locked screen / disconnected RDP / capture refused instead of blaming Windows version
-  - [ ] **Before/after password-manager grab check:** read window list before AND after frame readback so a vault opening mid-grab is still masked (or frame dropped if ambiguous!)
-  - [ ] **Optional v1.0 video path:** Media Foundation hardware H.264/HEVC encoder wrapper trait right beside JPEG encoder
-- [ ] **UI Automation Accessibility (`uia.rs`):**
-  - [ ] Single `IUIAutomationCacheRequest` per walk on target's windows (control view, subtree) — **fast!**
-  - [ ] Cache `IsPassword`, `ControlType`, `Name`, `AutomationId`, `HelpText`, `BoundingRectangle`, `IsEnabled`, `HasKeyboardFocus`, `IsOffscreen`, patterns availability — **NEVER put `Value` in the cache request!**
-  - [ ] Read `ValuePattern` *afterwards* for **plain non-password fields only** (never password fields or anything under one!)
-  - [ ] Handle **File Explorer** correctly (read open folder items, not desktop icons!)
-  - [ ] Layer prioritization: `menu`, `popover`, `sheet`, `dialog` elements listed first; cap 150 elements; reject duplicate `#N` IDs
-  - [ ] Focused-element reader for `client.state.ax_focus` (`role`, `title`, `context`, `after_cmd`) — never reads value!
-  - [ ] Re-locate & verify element right before acting (`stale_target` if role/name/bounds drifted)
-  - [ ] Focused password field pixel-mask bounds (incl. Chromium/Edge/Firefox AX web focus probe; emit `frames_held` after ~2 s fail-closed if unreadable!)
-- [ ] **Background Mode Executor (`background.rs`):**
-  - [ ] Requires bound `--private APP` target (refuses full-screen Background mode)
-  - [ ] Zero pointer movement, zero focus steal!
-  - [ ] UIA patterns: `InvokePattern`, `TogglePattern`, `SelectionItemPattern`, `ExpandCollapsePattern`, `ValuePattern.SetValue`, `SetFocus` (when safe)
-  - [ ] Raw coordinate lines: `WindowFromPoint` checked strictly against target PID -> `PostMessageW` (`WM_MOUSEMOVE`, `WM_LBUTTONDOWN/UP`, `WM_MOUSEWHEEL`, etc.)
-  - [ ] Keys: target thread's `hwndFocus`, falling back to `hwndCaret`, `hwndActive`, then target's topmost window
-  - [ ] Clear error for modifier chords requiring Drive mode
-  - [ ] `ax_only: true` fast-path enforcement (`ax_focus_failed` if UIA focus fails)
-  - [ ] Refuse acting on password fields without `confirmed: true` (`secure_field`)
-  - [ ] Check `Cmd`/`Ctrl+A` full selection verification before replace
-  - [ ] Handle newly opened app: route subsequent typing to launched app once visible; type nowhere if it never appears
-- [ ] **Drive Mode Executor (`drive.rs`):**
-  - [ ] Requires explicit Drive consent (GUI Settings + confirmation pill; headless CLI requires `--live` + interactive prompt)
-  - [ ] `SendInput` with every `INPUT` tagged with `HELLDIVE_EVENT_TAG` in `dwExtraInfo`
-  - [ ] **Paced typing:** 1 character per `SendInput` call with **15 ms pause** at every length (prevents Win11 Notepad dropped/repeated characters!); cap 1,000 chars per `type` line
-  - [ ] **Pre-character abort checks:** before every character after char 1, verify no user key/button/scroll, hooks still alive, no user-held modifier, and (in Private mode) target still in front — else abort & release all held keys!
-  - [ ] **Modifier guard:** refuse while user holds left/right Shift, Ctrl, Alt, or Win (ignoring keys HellDive itself holds)
-  - [ ] **Keyboard layout fidelity:** `VkKeyScanExW` on foreground window's `HKL` (handles international layouts & `\` paths cleanly!); release held keys using the **layout they were pressed with**
-  - [ ] **Private Drive fence:** every click/press must land inside target window; keys only go out while target is foreground
-  - [ ] **Held state tracker (`plan::Held`):** release everything on Esc×2, takeover, `release all`, short `SendInput`, half-typed char, or exit; list released items in `computer.input.nack`
-- [ ] **Global Low-Level Hooks (`hooks.rs`):**
-  - [ ] Dedicated OS thread with `WH_KEYBOARD_LL` + `WH_MOUSE_LL` (never swallows user input unless optional PTT hotkey configured!)
-  - [ ] Ignore events carrying `HELLDIVE_EVENT_TAG`
-  - [ ] Detects: (1) **Esc twice within 1 s** (stops in *every* mode!), (2) **Hold/release PTT shortcut** (e.g., `Ctrl+Space` — `RegisterHotKey` can't detect release cleanly!), (3) **User takeover** (Drive/Dry-run only, with `Normal` vs `Assistive` pointer drift tolerance!)
-  - [ ] If hook message loop fails (`GetMessageW == -1`) -> immediately trigger Esc×2 emergency stop!
+  - [x] Detect elevated/admin foreground windows (`OpenProcessToken` + `TokenElevation`) to surface clear hook/input warnings
+- [x] **Screen Capture (`capture.rs` — Win32 GDI `BitBlt`/`PrintWindow` + `helldive_privacy::occlusion`; WGC/D3D11 upgrade optional):**
+  - [x] **Masking, conservative downscale & encoding:** `mask_bgra_pixels`, outward-rounded `scale_mask_rects`, nearest-neighbor `downscale_bgra`, valid 24-bit BMP (`encode_bmp_rgb24`) bounded by `MAX_MEDIA_PAYLOAD_LEN` (`16 MiB`)
+  - [x] **Private mode:** `PrintWindow(..., PW_RENDERFULLCONTENT)` with `filter_private_candidate` check and no desktop `BitBlt` fallback (fail closed!)
+  - [x] **Self-capture prevention:** HellDive's own tray/popover/settings/confirm windows use `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)`; overlay uses it unless user enables `draw.visible`
+  - [ ] **Privacy border decision:** expose Windows 11 `IsBorderRequired` policy clearly *(applies once WGC upgrade lands)*
+  - [x] **Clear error messages:** detect Session 0 / locked screen / disconnected desktop / `PrintWindow` failure cleanly
+  - [x] **Before/after password-manager grab check:** `reconcile_before_after` snapshot check before and after readback (drops frame on uncertainty!)
+  - [ ] **Optional v1.0 video path:** Media Foundation hardware H.264/HEVC encoder wrapper trait right beside BMP/JPEG encoder
+- [x] **UI Automation Accessibility (`uia.rs` — Win32 `EnumChildWindows` + `ES_PASSWORD`; `IUIAutomationCacheRequest` COM upgrade optional):**
+  - [x] Never reads text from `ES_PASSWORD` controls or sensitive windows (`is_sensitive_window` fail closed); `sanitize_ax_snapshot` scrubs both `name` and `value` when `is_password == true`
+  - [x] Layer prioritization (`dialog` > `sheet` > `popover` > `menu` > base), `MAX_AX_ELEMENTS = 512`, sequential 1-based IDs, safe `AxFocus`
+  - [ ] Optional COM upgrade: Chromium/WPF `IUIAutomationCacheRequest`, File Explorer folder-item walker, stale-target re-check, web-focus password mask bounds
+- [x] **Input Execution (`executor.rs` + `drive.rs`):**
+  - [x] `DryRun` and `Guide` strictly return no-input results with zero Win32 calls
+  - [x] `Background` mode (`PostMessageW`) checks pinned owner PID + start time via `detect_pid_reuse` before posting clicks, scroll, `WM_CHAR`, or keys
+  - [x] `Drive` mode (`SendInput`) stamps `HELLDIVE_EVENT_TAG`, normalizes across virtual desktop (`MOUSEEVENTF_VIRTUALDESK`), paces typing (`DRIVE_CHAR_PACE_MS = 15 ms`, `DRIVE_MAX_TYPE_CHARS = 1_000`), tracks held inputs in `HeldState`, and releases LIFO via `release_all_win32` (never emits stray mouse-up if mouse-down fails!)
+  - [x] Key chord parser (`parse_key_chord`) & action parser (`parse_executor_action`) with NUL/length validation
+  - [ ] Full UIA pattern invocation (`InvokePattern`/`ValuePattern`), `VkKeyScanExW` per-HKL layout fidelity, and per-char live abort polling
+- [x] **Global Low-Level Hooks (`hooks.rs`):**
+  - [x] Dedicated OS thread with `WH_KEYBOARD_LL` + `WH_MOUSE_LL`, unhooks cleanly on drop/exit, wired into Tauri desktop shell (`helldive://hook-event`)
+  - [x] Ignore events carrying `HELLDIVE_EVENT_TAG`
+  - [x] Detects: (1) **Esc twice within 1 s** (stops + calls `release_all_win32`), (2) **Hold/release PTT shortcut** (`Ctrl+Space`), (3) **User takeover** (Drive/Dry-run only, with `Normal` vs `Assistive` tolerance)
+  - [x] If hook message loop fails (`GetMessageW == -1`) -> emits `HookFailed`, stops, and releases held inputs!
   - [ ] Detect & warn user when active window is elevated (UIPI blocks non-elevated hooks!)
 
 ---
@@ -530,32 +511,24 @@ Build inside `crates/gate/` (single pure-Rust implementation — zero Python/Rus
 
 Build inside `crates/audio/`:
 
-- [ ] **Windows Audio I/O (WASAPI via `cpal` or `windows` crate):**
-  - [ ] Capture mic input & cleanly resample to 16 kHz / 24 kHz mono PCM16 (handle 44.1 kHz / 48 kHz device mismatch!)
-  - [ ] Detect silent/disconnected mic & report plainly to user
-  - [ ] Open mic **only** while PTT held or Live active; accurate companion `"Listening"` indicator
-  - [ ] Output playback (24 kHz PCM16 mono) for Live voice & TTS; immediate barge-in/stop cutoff
-- [ ] **Energy VAD & endpointing:**
-  - [ ] Empty-frame safety, noise-escape logic (steady PC fan / AC hum never stalls endpointing!), cough rejection, pause/trailing-word tuning
+- [x] **Pure-Rust audio seams (`crates/audio/src/fakes.rs` + `resample.rs`):**
+  - [x] Linear mono PCM16 resampler (`44.1 kHz` / `48 kHz` ↔ `16 kHz` / `24 kHz`) + LE byte helpers
+  - [x] Dyn-compatible `AudioInput`, `AudioOutput`, `SttBackend` traits + offline fakes
+  - [ ] Optional live WASAPI `cpal` capture/playback drivers (open mic only on PTT/Live; silent/disconnected mic warning)
+- [x] **Energy VAD & endpointing (`vad.rs`):**
+  - [x] Empty-frame safety, adaptive noise-floor clamp + immediate steady-hum escape (fan/AC hum never re-triggers!), short loud cough/impulse rejection, trailing-word hangover frames
 - [ ] **Early transcription:**
   - [ ] Pre-transcribe in pause before PTT key release / VAD close (`auto` = local only, `on`, `off`)
-- [ ] **Utterance cleanup & language support:**
-  - [ ] Strip noise tags, detect spoken stop words (EN, ES, FR, AR, HI, etc.)
-  - [ ] `--voice-file` exit codes: `0` ok, `1` silence/background speech, `3` STT/decider error
-  - [ ] `stt_language` ISO 639-1 normalization (`pt-BR` -> `pt`, `""` = auto)
+- [x] **Utterance cleanup & language support (`cleanup.rs`):**
+  - [x] Strip `[noise]`/`(cough)`/`*sigh*`/`<blank>` tags (preserving unmatched brackets), classify fillers vs EN/ES/FR/AR/HI stop commands
+  - [x] `VoiceFileExitCode`: `0` ok, `1` silence/filler, `3` STT/decider error
+  - [x] `normalize_stt_language` ISO 639-1 normalization (`pt-BR` -> `pt`, `""` / `"auto"` -> `None`)
 - [ ] **Cloud STT adapters:**
-  - [ ] `openai:gpt-4o-mini-transcribe`, `deepseek:asr` (auto when DeepSeek + no OpenAI key), `gemini:<model>`, Groq/OpenAI-compatible, `off`
-- [ ] **Loopback-only Whisper (`whisper-local`):**
-  - [ ] Literal `127.0.0.1`/`::1` only, refuse redirects, bypass proxies, send no key, disable Live while active
-  - [ ] Document `whisper.cpp` Windows release/build + multilingual model + SHA-256 verification
-- [ ] **On-device local STT (`parakeet:v3`, `canary:180m-flash`, `whisper:small`, `whisper:turbo`):**
-  - [ ] Evaluate **`ort` (ONNX Runtime Rust)** vs **`whisper-rs` (`whisper.cpp`)** — keep optional Cargo feature so base builds stay fast & small!
-  - [ ] Pin Hugging Face revisions + verify SHA-256 on download; handle Windows `"file in use"` cleanly on `speech-model remove`
-  - [ ] Clear error distinguishing moved-upstream 404 vs network failure
-  - [ ] Disable Live mode while on-device STT active
-  - [ ] `helldive speech-model install|check|remove <model>`
-- [ ] **Automatic STT fallback chain:**
-  - [ ] Cloud STT missing key/down -> downloaded on-device model -> optional Windows native `SpeechRecognition` -> resend with `spoken: true`
+  - [ ] `openai:gpt-4o-mini-transcribe`, `deepseek:asr`, `gemini:<model>`, Groq/OpenAI-compatible, `off`
+- [ ] **Loopback-only Whisper (`whisper-local`) & on-device `ort`/`whisper-rs` models:**
+  - [ ] Literal `127.0.0.1`/`::1` Whisper + optional Cargo-feature `ort`/`whisper-rs` runtime, pinned SHA-256 download, `helldive speech-model install|check|remove`
+- [x] **Automatic STT fallback chain (`SttFallbackChain`):**
+  - [x] Ordered fallback skipping failed or empty transcripts behind `Arc<dyn SttBackend>`
 - [ ] **Spoken replies (TTS — OFF by default):**
   - [ ] Default: text-only written answers
   - [ ] Opt-in offline Windows native TTS (`Windows.Media.SpeechSynthesis` WinRT or `SAPI 5`)

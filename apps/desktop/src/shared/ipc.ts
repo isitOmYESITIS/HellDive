@@ -590,7 +590,21 @@ export async function copyDiagnosticReport(): Promise<string> {
   return invoke<string>("copy_diagnostic_report");
 }
 
+export type HookEventPayload =
+  | { kind: "emergency-stop" }
+  | { kind: "ptt-pressed" }
+  | { kind: "ptt-released" }
+  | { kind: "user-takeover"; reason: string }
+  | { kind: "hook-failed"; message: string };
+
 export async function subscribeSnapshot(cb: (snap: UiSnapshot) => void): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   return listen<UiSnapshot>("helldive://snapshot", (event) => cb(event.payload));
+}
+
+export async function subscribeHookEvent(
+  cb: (ev: HookEventPayload) => void,
+): Promise<UnlistenFn> {
+  if (!isTauriRuntime()) return () => {};
+  return listen<HookEventPayload>("helldive://hook-event", (event) => cb(event.payload));
 }

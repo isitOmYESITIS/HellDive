@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(not(windows))]
@@ -22,7 +23,10 @@ use helldive_privacy::{
     CredentialStore, PrivacyRedactor, SharedRedactor, check_private_target_exe,
     normalize_provider_id,
 };
-use helldive_win_backend::{WindowInfo, filter_private_candidate};
+use helldive_protocol::traits::HookEvent;
+#[cfg(windows)]
+use helldive_win_backend::Win32HookBackend;
+use helldive_win_backend::{HeldState, WindowInfo, filter_private_candidate};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -134,6 +138,13 @@ pub struct DesktopState {
     pub redactor: SharedRedactor,
     pub readiness_path: Option<PathBuf>,
     pub brain_log: Option<BrainLog>,
+    pub mic_active: AtomicBool,
+    pub hook_active: AtomicBool,
+    pub hook_stop: Arc<AtomicBool>,
+    pub hook_error: Mutex<Option<String>>,
+    pub held_inputs: Mutex<HeldState>,
+    #[cfg(windows)]
+    pub hook_backend: Mutex<Option<Arc<Win32HookBackend>>>,
 }
 
 impl Default for DesktopState {
@@ -149,6 +160,13 @@ impl Default for DesktopState {
             redactor: SharedRedactor::new(PrivacyRedactor::new()),
             readiness_path: default_readiness_path(),
             brain_log: default_brain_log_path().map(BrainLog::new),
+            mic_active: AtomicBool::new(false),
+            hook_active: AtomicBool::new(false),
+            hook_stop: Arc::new(AtomicBool::new(false)),
+            hook_error: Mutex::new(None),
+            held_inputs: Mutex::new(HeldState::new()),
+            #[cfg(windows)]
+            hook_backend: Mutex::new(None),
         }
     }
 }
@@ -165,7 +183,72 @@ impl DesktopState {
             redactor: SharedRedactor::new(PrivacyRedactor::new()),
             readiness_path,
             brain_log: None,
+            mic_active: AtomicBool::new(false),
+            hook_active: AtomicBool::new(false),
+            hook_stop: Arc::new(AtomicBool::new(false)),
+            hook_error: Mutex::new(None),
+            held_inputs: Mutex::new(HeldState::new()),
+            #[cfg(windows)]
+            hook_backend: Mutex::new(None),
         }
+    }
+
+    /// Releases any tracked held keys or mouse buttons in reverse press order.
+    pub fn release_held_inputs(&self) -> Vec<String> {
+        let Ok(mut held) = self.held_inputs.lock() else {
+            return Vec::new();
+        };
+        #[cfg(windows)]
+        {
+            helldive_win_backend::release_all_win32(&mut held)
+        }
+        #[cfg(not(windows))]
+        {
+            held.drain_reverse()
+                .into_iter()
+                .map(|i| i.label())
+                .collect()
+        }
+    }
+
+    /// Applies one global hook transition to desktop state and returns the
+    /// sanitized IPC payload to emit on `helldive://hook-event`.
+    pub fn handle_hook_event(&self, event: &HookEvent) -> (bool, Value) {
+        if matches!(
+            event,
+            HookEvent::EmergencyStop | HookEvent::HookFailed { .. }
+        ) {
+            let released = self.release_held_inputs();
+            if !released.is_empty() {
+                self.log_event(
+                    "INFO",
+                    "held_inputs_released",
+                    &format!("count={}", released.len()),
+                );
+            }
+        }
+
+        let mut mic = self.mic_active.load(Ordering::Acquire);
+        let mut hook_ok = self.hook_active.load(Ordering::Acquire);
+        let (should_stop, payload, log_info) = if let Ok(mut guard) = self.inner.lock() {
+            apply_hook_event(&mut guard, &mut mic, &mut hook_ok, event)
+        } else {
+            return (
+                false,
+                json!({ "kind": "hook-failed", "message": "state lock poisoned" }),
+            );
+        };
+        self.mic_active.store(mic, Ordering::Release);
+        self.hook_active.store(hook_ok, Ordering::Release);
+        if let HookEvent::HookFailed { message } = event
+            && let Ok(mut err) = self.hook_error.lock()
+        {
+            *err = Some(self.redactor.scrub_for_storage(message));
+        }
+        if let Some((level, tag, detail)) = log_info {
+            self.log_event(level, tag, &detail);
+        }
+        (should_stop, payload)
     }
 
     /// Writes a scrubbed diagnostic line to rotating `brain.log` when enabled.
@@ -807,10 +890,62 @@ fn live_window_entries() -> Vec<Value> {
     }
 }
 
+fn apply_hook_event(
+    guard: &mut AppStateSnapshot,
+    mic_active: &mut bool,
+    hook_active: &mut bool,
+    event: &HookEvent,
+) -> (bool, Value, Option<(&'static str, &'static str, String)>) {
+    match event {
+        HookEvent::EmergencyStop => {
+            *mic_active = false;
+            guard.status_label = "Stopped".to_string();
+            guard.status_tone = "paused".to_string();
+            (
+                true,
+                json!({ "kind": "emergency-stop" }),
+                Some(("WARN", "hook_emergency_stop", "Escx2 pressed".to_string())),
+            )
+        }
+        HookEvent::PttPressed => {
+            *mic_active = true;
+            guard.status_label = "Listening".to_string();
+            guard.status_tone = "active".to_string();
+            (false, json!({ "kind": "ptt-pressed" }), None)
+        }
+        HookEvent::PttReleased => {
+            *mic_active = false;
+            if guard.status_label == "Listening" {
+                guard.status_label = "Ready".to_string();
+                guard.status_tone = "ready".to_string();
+            }
+            (false, json!({ "kind": "ptt-released" }), None)
+        }
+        HookEvent::UserTakeover { reason } => (
+            false,
+            json!({ "kind": "user-takeover", "reason": reason }),
+            Some(("INFO", "hook_user_takeover", reason.clone())),
+        ),
+        HookEvent::HookFailed { message } => {
+            *mic_active = false;
+            *hook_active = false;
+            guard.status_label = "Stopped".to_string();
+            guard.status_tone = "error".to_string();
+            (
+                true,
+                json!({ "kind": "hook-failed", "message": message }),
+                Some(("ERROR", "hook_failed", message.clone())),
+            )
+        }
+    }
+}
+
 fn build_readiness_checks(
     guard: &AppStateSnapshot,
     key_present: &BTreeMap<String, bool>,
     window_count: usize,
+    hook_active: bool,
+    hook_error: Option<&str>,
 ) -> Vec<Value> {
     let provider = guard
         .settings
@@ -856,6 +991,21 @@ fn build_readiness_checks(
         ("warn", "No visible target windows detected.".to_string())
     };
 
+    let (hook_status, hook_detail) = if hook_active {
+        (
+            "ok",
+            "Global Escx2 kill switch and PTT hook active.".to_string(),
+        )
+    } else {
+        (
+            "warn",
+            hook_error
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or("Global low-level hooks are inactive in this session.")
+                .to_string(),
+        )
+    };
+
     vec![
         json!({
             "id": "platform",
@@ -868,6 +1018,12 @@ fn build_readiness_checks(
             "label": "Window discovery",
             "status": win_status,
             "detail": win_detail,
+        }),
+        json!({
+            "id": "hooks",
+            "label": "Kill switch & PTT hooks",
+            "status": hook_status,
+            "detail": hook_detail,
         }),
         json!({
             "id": "credman",
@@ -917,7 +1073,16 @@ pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<Value, String> {
     let key_map = state.key_presence_map();
     let has_keys: HashMap<String, bool> = key_map.iter().map(|(k, v)| (k.clone(), *v)).collect();
     let windows = live_window_entries();
-    let readiness = build_readiness_checks(&guard, &key_map, windows.len());
+    let hook_active = state.hook_active.load(Ordering::Acquire);
+    let hook_error = state.hook_error.lock().ok().and_then(|g| g.clone());
+    let readiness = build_readiness_checks(
+        &guard,
+        &key_map,
+        windows.len(),
+        hook_active,
+        hook_error.as_deref(),
+    );
+    let mic_active = state.mic_active.load(Ordering::Acquire);
     Ok(json!({
         "statusLabel": guard.status_label,
         "statusTone": guard.status_tone,
@@ -926,7 +1091,7 @@ pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<Value, String> {
         "targetApp": guard.target_app,
         "liveOn": guard.live_on,
         "liveDisabledReason": live_disabled_reason,
-        "micActive": false,
+        "micActive": mic_active,
         "micLevel": 0.0,
         "activeTask": Value::Null,
         "answer": Value::Null,
@@ -975,12 +1140,18 @@ pub fn submit_task(
 
 #[tauri::command]
 pub fn stop_active_task(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
+    let released = state.release_held_inputs();
+    state.mic_active.store(false, Ordering::Release);
     {
         let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
         guard.status_label = "Stopped".to_string();
         guard.status_tone = "paused".to_string();
     }
-    state.log_event("INFO", "task_stopped", "");
+    state.log_event(
+        "INFO",
+        "task_stopped",
+        &format!("released={}", released.len()),
+    );
     let _ = app.emit("helldive://stopped", json!({}));
     Ok(())
 }
@@ -1695,17 +1866,77 @@ mod tests {
         let mut keys = BTreeMap::new();
         keys.insert("demo".to_string(), true);
         keys.insert("openai".to_string(), false);
-        let local_checks = build_readiness_checks(&snap, &keys, 3);
-        assert_eq!(local_checks.len(), 6);
+        let local_checks = build_readiness_checks(&snap, &keys, 3, true, None);
+        assert_eq!(local_checks.len(), 7);
         assert!(local_checks.iter().all(|c| c["status"] == "ok"));
 
         apply_settings_patch(&mut snap, &json!({ "provider": "openai" })).expect("openai");
-        let cloud_checks = build_readiness_checks(&snap, &keys, 0);
+        let cloud_checks = build_readiness_checks(&snap, &keys, 0, false, Some("hook unavailable"));
         let warn_ids: Vec<&str> = cloud_checks
             .iter()
             .filter(|c| c["status"] == "warn")
             .filter_map(|c| c["id"].as_str())
             .collect();
-        assert_eq!(warn_ids, vec!["windows", "provider_key", "consent"]);
+        assert_eq!(
+            warn_ids,
+            vec!["windows", "hooks", "provider_key", "consent"]
+        );
+    }
+
+    #[test]
+    fn hook_events_update_status_mic_and_hook_health() {
+        use helldive_protocol::traits::HookEvent;
+
+        use super::apply_hook_event;
+
+        let mut snap = AppStateSnapshot::default();
+        let mut mic = false;
+        let mut hook_ok = true;
+
+        let (stop, ptt_on, _) =
+            apply_hook_event(&mut snap, &mut mic, &mut hook_ok, &HookEvent::PttPressed);
+        assert!(!stop);
+        assert!(mic);
+        assert_eq!(ptt_on["kind"], "ptt-pressed");
+        assert_eq!(snap.status_label, "Listening");
+
+        let (stop, ptt_off, _) =
+            apply_hook_event(&mut snap, &mut mic, &mut hook_ok, &HookEvent::PttReleased);
+        assert!(!stop);
+        assert!(!mic);
+        assert_eq!(ptt_off["kind"], "ptt-released");
+        assert_eq!(snap.status_label, "Ready");
+
+        let (stop, em, _) =
+            apply_hook_event(&mut snap, &mut mic, &mut hook_ok, &HookEvent::EmergencyStop);
+        assert!(stop);
+        assert!(!mic);
+        assert_eq!(em["kind"], "emergency-stop");
+        assert_eq!(snap.status_label, "Stopped");
+        assert_eq!(snap.status_tone, "paused");
+
+        let (stop, takeover, _) = apply_hook_event(
+            &mut snap,
+            &mut mic,
+            &mut hook_ok,
+            &HookEvent::UserTakeover {
+                reason: "pointer moved".to_string(),
+            },
+        );
+        assert!(!stop);
+        assert_eq!(takeover["kind"], "user-takeover");
+
+        let (stop, failed, _) = apply_hook_event(
+            &mut snap,
+            &mut mic,
+            &mut hook_ok,
+            &HookEvent::HookFailed {
+                message: "GetMessageW failed".to_string(),
+            },
+        );
+        assert!(stop);
+        assert!(!hook_ok);
+        assert_eq!(failed["kind"], "hook-failed");
+        assert_eq!(snap.status_tone, "error");
     }
 }
