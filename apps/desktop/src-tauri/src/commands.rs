@@ -80,10 +80,10 @@ fn default_settings() -> Value {
         ("decider", json!("local")),
         ("liveProvider", json!("gemini-live:gemini-live-1")),
         ("grounder", json!("")),
-        ("ollamaUrl", json!("http://127.0.0.1:11434/v1")),
+        ("ollamaUrl", json!("http://127.0.0.1:11434")),
         ("ollamaThink", json!(false)),
-        ("lmstudioUrl", json!("http://127.0.0.1:1234/v1")),
-        ("vllmUrl", json!("http://127.0.0.1:8000/v1")),
+        ("lmstudioUrl", json!("http://127.0.0.1:1234")),
+        ("vllmUrl", json!("http://127.0.0.1:8000")),
         ("dexterUrl", json!("")),
         ("sttMode", json!("off")),
         ("localSpeechModel", json!("parakeet:v3")),
@@ -1394,6 +1394,11 @@ mod tests {
     #[test]
     fn validates_new_providers_endpoint_urls_and_remote_consent() {
         let mut snap = AppStateSnapshot::default();
+
+        // Default local base URLs must omit `/v1` because adapters append `/api/*` or `/v1/chat/completions`.
+        assert_eq!(snap.settings["ollamaUrl"], "http://127.0.0.1:11434");
+        assert_eq!(snap.settings["lmstudioUrl"], "http://127.0.0.1:1234");
+        assert_eq!(snap.settings["vllmUrl"], "http://127.0.0.1:8000");
 
         // Vercel requires cloud consent; LM Studio / vLLM on loopback stay local.
         apply_settings_patch(&mut snap, &json!({ "provider": "vercel" })).expect("vercel ok");
