@@ -1,5 +1,6 @@
 //! HellDive Tauri v2 desktop shell entry point.
 
+mod brain_log;
 mod commands;
 pub mod dpi;
 mod readiness;
@@ -28,6 +29,11 @@ pub fn run() {
         ))
         .setup(|app| {
             app.state::<DesktopState>().persist_readiness();
+            app.state::<DesktopState>().log_event(
+                "INFO",
+                "app_started",
+                &format!("version={}", env!("CARGO_PKG_VERSION")),
+            );
 
             // Apply WDA_EXCLUDEFROMCAPTURE to every HellDive window so screen
             // capture never sees our own UI or confirmation pill.
