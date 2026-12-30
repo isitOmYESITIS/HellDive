@@ -4,6 +4,7 @@
 //! - [`fake::FakeProvider`] (`fake:demo`, `fake:fixture`, scripted streams)
 //! - [`openai::OpenAiProvider`] (OpenAI Responses API streaming SSE, `"store": false`)
 //! - [`openai_compat::OpenAiCompatProvider`] (reusable Chat Completions SSE with origin-bound keys)
+//! - [`deepseek::DeepSeekProvider`] (DeepSeek `/chat/completions` SSE, fixed origin binding, vision off by default)
 //! - [`anthropic::AnthropicProvider`] (Anthropic Messages API streaming SSE)
 //! - [`gemini::GeminiProvider`] (Gemini `streamGenerateContent` SSE, `"store": false`)
 //! - [`openrouter::OpenRouterProvider`] (OpenRouter Chat Completions SSE, ZDR routing)
@@ -14,6 +15,7 @@
 #![forbid(unsafe_code)]
 
 pub mod anthropic;
+pub mod deepseek;
 pub mod fake;
 pub mod gemini;
 pub mod http;
@@ -27,6 +29,9 @@ pub mod vllm;
 
 pub use anthropic::{
     ANTHROPIC_DEFAULT_BASE_URL, ANTHROPIC_DEFAULT_VERSION, AnthropicConfig, AnthropicProvider,
+};
+pub use deepseek::{
+    DEEPSEEK_CHAT_COMPLETIONS_PATH, DEEPSEEK_DEFAULT_BASE_URL, DeepSeekConfig, DeepSeekProvider,
 };
 pub use fake::{FakeAttempt, FakeProvider};
 pub use gemini::{GEMINI_DEFAULT_BASE_URL, GeminiConfig, GeminiProvider};
