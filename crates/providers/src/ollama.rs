@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use futures_util::StreamExt as _;
-use helldive_privacy::SharedRedactor;
+use helldive_privacy::{OllamaLocality, SharedRedactor};
 use helldive_protocol::media::MediaKind;
 use helldive_protocol::traits::{
     BoxFuture, DeclaredCoordSpace, Provider, ProviderError, ProviderErrorKind, ProviderRequest,
@@ -36,13 +36,17 @@ use helldive_protocol::traits::{
 use serde_json::{Value, json};
 
 use crate::http::{
-    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, build_http_client,
-    finish_timing, scrub_error, send_checked_request, validate_base_url,
+    DEFAULT_BLIP_DELAY, DEFAULT_IDLE_TIMEOUT, DEFAULT_REQUEST_TIMEOUT, KeyOrigin,
+    build_http_client, finish_timing, scrub_error, send_checked_request, validate_base_url,
+    validate_key_origin,
 };
 use crate::sse::MAX_SSE_EVENT_BYTES;
 
 /// Default local Ollama loopback origin.
 pub const OLLAMA_DEFAULT_BASE_URL: &str = "http://127.0.0.1:11434";
+
+/// Maximum bytes read from `GET /api/tags` during locality verification.
+pub const MAX_OLLAMA_TAGS_BYTES: usize = 2 * 1024 * 1024;
 
 /// Configuration for [`OllamaProvider`]. `Debug` redacts `api_key`.
 #[derive(Clone)]
@@ -580,6 +584,159 @@ impl Provider for OllamaProvider {
     }
 }
 
+/// Queries `GET {base_url}/api/tags` to determine whether `model` is backed
+/// locally or proxies to a `remote_host` (catching `ollama cp` / `Modelfile`
+/// aliases that omit `:cloud` / `-cloud`).
+///
+/// Safety guarantees:
+/// - Disables HTTP redirects (`Policy::none()` via [`build_http_client`]).
+/// - Trims and registers any supplied `api_key` with `redactor` immediately,
+///   sends it only in `Authorization: Bearer`, and enforces `bound_origin`
+///   matching `(scheme, host, port)` when a key is present.
+/// - Matches `model` **exactly** after appending the default `:latest` tag when
+///   the segment after the last `/` has no `:`.
+/// - Fails closed to [`OllamaLocality::Unknown`] on any error, redirect,
+///   timeout, oversized body, invalid JSON, missing model, `remote_model`
+///   without `remote_host`, or conflicting duplicate entries.
+/// - **Known limit:** a malicious or misconfigured local proxy on loopback can
+///   misreport `/api/tags` or forward requests elsewhere undetected.
+pub async fn lookup_ollama_locality(
+    base_url: &str,
+    model: &str,
+    api_key: Option<&str>,
+    bound_origin: Option<&KeyOrigin>,
+    allow_cleartext_remote: bool,
+    timeout: Duration,
+    redactor: &SharedRedactor,
+) -> OllamaLocality {
+    let trimmed_key = api_key.and_then(|raw| {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            None
+        } else {
+            redactor.remember_secret(trimmed);
+            Some(trimmed.to_owned())
+        }
+    });
+
+    let Some(target_canon) = canonicalize_ollama_model_name(model) else {
+        return OllamaLocality::Unknown;
+    };
+    let Ok(validated_url) = validate_base_url(base_url, allow_cleartext_remote) else {
+        return OllamaLocality::Unknown;
+    };
+    if validate_key_origin(&validated_url, trimmed_key.is_some(), bound_origin).is_err() {
+        return OllamaLocality::Unknown;
+    }
+    let Ok(client) = build_http_client(&validated_url, timeout) else {
+        return OllamaLocality::Unknown;
+    };
+
+    let mut req = client
+        .get(format!("{validated_url}/api/tags"))
+        .header("accept", "application/json");
+    if let Some(ref key) = trimmed_key {
+        req = req.bearer_auth(key);
+    }
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    let Ok(response) = tokio::time::timeout_at(deadline, req.send()).await else {
+        return OllamaLocality::Unknown;
+    };
+    let Ok(response) = response else {
+        return OllamaLocality::Unknown;
+    };
+    if !response.status().is_success() {
+        return OllamaLocality::Unknown;
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut buf = Vec::new();
+    loop {
+        let next = match tokio::time::timeout_at(deadline, stream.next()).await {
+            Ok(Some(Ok(chunk))) => chunk,
+            Ok(None) => break,
+            Ok(Some(Err(_))) | Err(_) => return OllamaLocality::Unknown,
+        };
+        if buf.len().saturating_add(next.len()) > MAX_OLLAMA_TAGS_BYTES {
+            return OllamaLocality::Unknown;
+        }
+        buf.extend_from_slice(&next);
+    }
+
+    resolve_locality_from_tags_json(&buf, &target_canon)
+}
+
+fn canonicalize_ollama_model_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    let last_segment = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if last_segment.is_empty() || last_segment.starts_with(':') || last_segment.ends_with(':') {
+        return None;
+    }
+    if last_segment.contains(':') {
+        Some(trimmed.to_owned())
+    } else {
+        Some(format!("{trimmed}:latest"))
+    }
+}
+
+fn resolve_locality_from_tags_json(body: &[u8], target_canon: &str) -> OllamaLocality {
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return OllamaLocality::Unknown;
+    };
+    let Some(models) = parsed.get("models").and_then(Value::as_array) else {
+        return OllamaLocality::Unknown;
+    };
+
+    let mut matched: Option<OllamaLocality> = None;
+    for entry in models {
+        let name_matches = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(canonicalize_ollama_model_name)
+            .is_some_and(|c| c == target_canon);
+        let model_matches = entry
+            .get("model")
+            .and_then(Value::as_str)
+            .and_then(canonicalize_ollama_model_name)
+            .is_some_and(|c| c == target_canon);
+        if !name_matches && !model_matches {
+            continue;
+        }
+
+        let remote_host = match entry.get("remote_host") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_owned())
+            }
+            Some(_) => return OllamaLocality::Unknown,
+        };
+        let has_remote_model = match entry.get("remote_model") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(s)) => !s.trim().is_empty(),
+            Some(_) => return OllamaLocality::Unknown,
+        };
+
+        let entry_locality = match remote_host {
+            Some(host) => OllamaLocality::Remote(host),
+            None if has_remote_model => return OllamaLocality::Unknown,
+            None => OllamaLocality::Local,
+        };
+
+        match &matched {
+            None => matched = Some(entry_locality),
+            Some(prev) if prev == &entry_locality => {}
+            Some(_) => return OllamaLocality::Unknown,
+        }
+    }
+
+    matched.unwrap_or(OllamaLocality::Unknown)
+}
+
 #[cfg(test)]
 mod tests {
     use std::ops::ControlFlow;
@@ -877,5 +1034,282 @@ mod tests {
             "authorization: bearer {}",
             fake_key.to_ascii_lowercase()
         )));
+    }
+
+    #[tokio::test]
+    async fn lookup_ollama_locality_detects_aliased_cloud_matches_latest_and_fails_closed() {
+        use std::time::Duration;
+
+        use helldive_privacy::{
+            ConsentDecision, ConsentDenyReason, MemoryConsentStore, OllamaLocality, check_consent,
+            record_consent,
+        };
+
+        use super::lookup_ollama_locality;
+        use crate::http::KeyOrigin;
+
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        let tags_body = concat!(
+            r#"{"models":["#,
+            r#"{"name":"my-alias:latest","model":"my-alias:latest","remote_host":"https://ollama.com","remote_model":"gemma4:31b"},"#,
+            r#"{"name":"llama3.2:latest","model":"llama3.2:latest"},"#,
+            r#"{"name":"plain-local","model":"plain-local"},"#,
+            r#"{"name":"localhost:5000/org/m:latest","model":"localhost:5000/org/m:latest"},"#,
+            r#"{"name":"only-8b:8b","model":"only-8b:8b"},"#,
+            r#"{"name":"sus-remote-model:latest","remote_model":"gemma4:31b"},"#,
+            r#"{"name":"dup:latest","model":"dup:latest"},"#,
+            r#"{"name":"dup:latest","model":"dup:latest","remote_host":"https://ollama.com"}"#,
+            r#"]}"#,
+        );
+        let tags_url = spawn_server(move |mut sock| async move {
+            let req = read_req(&mut sock).await;
+            assert!(req.starts_with("GET /api/tags HTTP/1.1"));
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{tags_body}",
+                tags_body.len()
+            );
+            let _ = sock.write_all(resp.as_bytes()).await;
+        })
+        .await;
+        let timeout = Duration::from_secs(5);
+
+        // Aliased cloud model with no :cloud / -cloud suffix reports Remote(host).
+        let alias_loc =
+            lookup_ollama_locality(&tags_url, "my-alias", None, None, false, timeout, &redactor)
+                .await;
+        assert_eq!(
+            alias_loc,
+            OllamaLocality::Remote("https://ollama.com".to_owned())
+        );
+
+        // End-to-end: loopback consent does NOT cover the aliased cloud model;
+        // only consent recorded for https://ollama.com allows it.
+        let store = MemoryConsentStore::new();
+        assert_eq!(
+            check_consent(
+                &store,
+                "ollama",
+                &tags_url,
+                "my-alias",
+                &alias_loc,
+                &["ollama"]
+            ),
+            ConsentDecision::NotConsented {
+                reason: ConsentDenyReason::MissingFile
+            }
+        );
+        record_consent(&store, "ollama", &tags_url, &["ollama"], 1_798_620_000).expect("local");
+        assert_eq!(
+            check_consent(
+                &store,
+                "ollama",
+                &tags_url,
+                "my-alias",
+                &alias_loc,
+                &["ollama"]
+            ),
+            ConsentDecision::NotConsented {
+                reason: ConsentDenyReason::HostChanged
+            }
+        );
+        record_consent(
+            &store,
+            "ollama",
+            "https://ollama.com",
+            &["ollama"],
+            1_798_620_010,
+        )
+        .expect("cloud");
+        assert!(
+            check_consent(
+                &store,
+                "ollama",
+                &tags_url,
+                "my-alias",
+                &alias_loc,
+                &["ollama"]
+            )
+            .is_allowed()
+        );
+
+        // Exact matching with default :latest tag (both directions + registry port).
+        assert_eq!(
+            lookup_ollama_locality(&tags_url, "llama3.2", None, None, false, timeout, &redactor)
+                .await,
+            OllamaLocality::Local
+        );
+        assert_eq!(
+            lookup_ollama_locality(
+                &tags_url,
+                "plain-local:latest",
+                None,
+                None,
+                false,
+                timeout,
+                &redactor
+            )
+            .await,
+            OllamaLocality::Local
+        );
+        assert_eq!(
+            lookup_ollama_locality(
+                &tags_url,
+                "localhost:5000/org/m",
+                None,
+                None,
+                false,
+                timeout,
+                &redactor
+            )
+            .await,
+            OllamaLocality::Local
+        );
+
+        // Missing model, mismatched tag, remote_model without host, and conflicting duplicates -> Unknown.
+        for model in [
+            "missing-model",
+            "only-8b",
+            "llama3.2:8b",
+            "sus-remote-model",
+            "dup",
+        ] {
+            assert_eq!(
+                lookup_ollama_locality(&tags_url, model, None, None, false, timeout, &redactor)
+                    .await,
+                OllamaLocality::Unknown,
+                "expected Unknown for {model}"
+            );
+        }
+
+        // Failed lookups (500, invalid JSON) -> Unknown.
+        for (status, body) in [
+            ("500 Internal Server Error", "boom"),
+            ("200 OK", "not valid json"),
+        ] {
+            let url = spawn_server(move |mut sock| async move {
+                let _ = read_req(&mut sock).await;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            })
+            .await;
+            assert_eq!(
+                lookup_ollama_locality(&url, "llama3.2", None, None, false, timeout, &redactor)
+                    .await,
+                OllamaLocality::Unknown,
+                "expected Unknown for {status}"
+            );
+        }
+
+        // 302 redirect is never followed and yields Unknown.
+        let evil_hits = Arc::new(AtomicUsize::new(0));
+        let eh = Arc::clone(&evil_hits);
+        let evil = spawn_server(move |mut sock| {
+            let eh = Arc::clone(&eh);
+            async move {
+                eh.fetch_add(1, Ordering::SeqCst);
+                let _ = read_req(&mut sock).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            }
+        })
+        .await;
+        let redir = spawn_server(move |mut sock| {
+            let evil = evil.clone();
+            async move {
+                let _ = read_req(&mut sock).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: {evil}/api/tags\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        })
+        .await;
+        assert_eq!(
+            lookup_ollama_locality(&redir, "llama3.2", None, None, false, timeout, &redactor).await,
+            OllamaLocality::Unknown
+        );
+        assert_eq!(evil_hits.load(Ordering::SeqCst), 0);
+
+        // Unbound key fails closed without contacting server.
+        let key_hits = Arc::new(AtomicUsize::new(0));
+        let kh = Arc::clone(&key_hits);
+        let guarded = spawn_server(move |mut sock| {
+            let kh = Arc::clone(&kh);
+            async move {
+                kh.fetch_add(1, Ordering::SeqCst);
+                let _ = read_req(&mut sock).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 13\r\n\r\n{\"models\":[]}")
+                    .await;
+            }
+        })
+        .await;
+        assert_eq!(
+            lookup_ollama_locality(
+                &guarded,
+                "llama3.2",
+                Some("fake-ollama-unbound-000"),
+                None,
+                false,
+                timeout,
+                &redactor,
+            )
+            .await,
+            OllamaLocality::Unknown
+        );
+        assert_eq!(key_hits.load(Ordering::SeqCst), 0);
+        // With matching bound_origin it contacts the server (missing model -> Unknown).
+        let orig = KeyOrigin::parse(&guarded).expect("orig");
+        assert_eq!(
+            lookup_ollama_locality(
+                &guarded,
+                "llama3.2",
+                Some("fake-ollama-bound-001"),
+                Some(&orig),
+                false,
+                timeout,
+                &redactor,
+            )
+            .await,
+            OllamaLocality::Unknown
+        );
+        assert_eq!(key_hits.load(Ordering::SeqCst), 1);
+
+        // Malformed empty tag/name rejected fail-closed.
+        assert_eq!(super::canonicalize_ollama_model_name("llama3.2:"), None);
+        assert_eq!(super::canonicalize_ollama_model_name(":latest"), None);
+        assert_eq!(super::canonicalize_ollama_model_name("repo/"), None);
+
+        // Slow-drip server exceeding total deadline fails closed to Unknown.
+        let drip = spawn_server(|mut sock| async move {
+            let _ = read_req(&mut sock).await;
+            let _ = sock
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{")
+                .await;
+            for _ in 0..8 {
+                tokio::time::sleep(Duration::from_millis(35)).await;
+                if sock.write_all(b" ").await.is_err() {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert_eq!(
+            lookup_ollama_locality(
+                &drip,
+                "llama3.2",
+                None,
+                None,
+                false,
+                Duration::from_millis(120),
+                &redactor,
+            )
+            .await,
+            OllamaLocality::Unknown
+        );
     }
 }

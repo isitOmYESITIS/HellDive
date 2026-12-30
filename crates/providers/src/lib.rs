@@ -42,7 +42,10 @@ pub use http::{
     build_http_client, is_loopback_host, validate_base_url, validate_key_origin,
 };
 pub use lmstudio::{LMSTUDIO_DEFAULT_BASE_URL, LmStudioConfig, LmStudioProvider};
-pub use ollama::{OLLAMA_DEFAULT_BASE_URL, OllamaConfig, OllamaProvider};
+pub use ollama::{
+    MAX_OLLAMA_TAGS_BYTES, OLLAMA_DEFAULT_BASE_URL, OllamaConfig, OllamaProvider,
+    lookup_ollama_locality,
+};
 pub use openai::{OPENAI_DEFAULT_BASE_URL, OpenAiConfig, OpenAiProvider};
 pub use openai_compat::{DEFAULT_CHAT_COMPLETIONS_PATH, OpenAiCompatConfig, OpenAiCompatProvider};
 pub use openrouter::{OPENROUTER_DEFAULT_BASE_URL, OpenRouterConfig, OpenRouterProvider};
