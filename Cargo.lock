@@ -407,6 +407,7 @@ name = "helldive-gate"
 version = "0.1.0"
 dependencies = [
  "fancy-regex",
+ "helldive-lines",
  "regex",
 ]
 

@@ -40,6 +40,10 @@
 //!   depends on consistent destination normalization and hashing; fast-path
 //!   safety relies on accurate caller-supplied `ax_only`, `element_kind`,
 //!   `in_dialog`, and `has_held_modifier_or_button`.
+//! - **Data in `open` URL paths and subdomains:** [`ActionKind::Open`] allows
+//!   plain `https://` URLs without queries, fragments, or user info (outside
+//!   Private mode or in the verified shared browser), so data can still be
+//!   hidden in a URL path or subdomain.
 
 #![forbid(unsafe_code)]
 
@@ -1327,5 +1331,223 @@ mod tests {
         send_inp.element = Some(base_el);
         send_inp.config.risk_fast_path = true;
         assert!(evaluate_fast_path(&send_inp, &base_ctx).requires_confirmation());
+    }
+
+    #[test]
+    fn click_and_hold_require_non_empty_element_even_with_confirmations_off_and_fast_path() {
+        use crate::{EvalContext, Verdict, evaluate_fast_path};
+
+        let cfg = GateConfig {
+            confirmations: false,
+            risk_fast_path: true,
+            ..GateConfig::default()
+        };
+        let empty_el = ElementContext {
+            title: "   ".to_owned(),
+            label: "\t".to_owned(),
+            dialog: Some("   ".to_owned()),
+            ..ElementContext::default()
+        };
+
+        for action in [
+            ActionKind::Click,
+            ActionKind::MouseHoldOrDrag {
+                in_signature_task: false,
+            },
+        ] {
+            for element in [
+                None,
+                Some(ElementContext::default()),
+                Some(empty_el.clone()),
+            ] {
+                let inp = GateInput {
+                    action: action.clone(),
+                    element,
+                    risk: RiskInput::Score(0.0),
+                    parse_failed: false,
+                    is_run_box: false,
+                    window_title: None,
+                    config: cfg,
+                };
+                assert!(
+                    matches!(
+                        evaluate(&inp),
+                        Verdict::Ask { reason } if reason.rule_id == "gate.missing_element_context"
+                    ),
+                    "expected Ask for missing/empty element on {action:?}"
+                );
+                assert!(
+                    evaluate_fast_path(&inp, &EvalContext::default()).requires_confirmation(),
+                    "fast path must never allow missing/empty element on {action:?}"
+                );
+            }
+
+            // Never downgrades a Deny.
+            let deny_inp = GateInput {
+                action,
+                element: None,
+                risk: RiskInput::Score(0.0),
+                parse_failed: true,
+                is_run_box: false,
+                window_title: None,
+                config: cfg,
+            };
+            assert!(evaluate(&deny_inp).is_denied());
+        }
+
+        // Safe named non-empty element allows Click.
+        let safe_click = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "Next".to_owned(),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&safe_click).is_allowed());
+    }
+
+    #[test]
+    fn hold_key_mirrors_key_chord_and_asks_on_bare_modifiers() {
+        use crate::{EvalContext, Verdict, evaluate_fast_path};
+
+        let cfg = GateConfig {
+            confirmations: false,
+            risk_fast_path: true,
+            ..GateConfig::default()
+        };
+        let hold = |exe: Option<&str>, key: &str, focus: bool| GateInput {
+            action: ActionKind::HoldKey {
+                key: key.to_owned(),
+                ax_focus_is_text_input: focus,
+                frontmost_exe: exe.map(str::to_owned),
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+
+        // Bare modifiers always Ask everywhere.
+        for modifier in [
+            "ctrl", "shift", "alt", "win", "super", "meta", "cmd", "lshift",
+        ] {
+            assert!(
+                matches!(
+                    evaluate(&hold(Some("notepad.exe"), modifier, false)),
+                    Verdict::Ask { reason } if reason.rule_id == "gate.hold_modifier_key"
+                ),
+                "expected Ask when holding bare modifier {modifier}"
+            );
+        }
+
+        // Mirrors KeyChord rules for Enter and Delete.
+        assert!(evaluate(&hold(Some("cmd.exe"), "enter", false)).requires_confirmation());
+        assert!(evaluate(&hold(Some("chrome.exe"), "numpadenter", true)).requires_confirmation());
+        assert!(evaluate(&hold(Some("notepad.exe"), "enter", true)).is_allowed());
+        assert!(evaluate(&hold(Some("notepad.exe"), "delete", true)).is_allowed());
+        assert!(evaluate(&hold(Some("chrome.exe"), "delete", true)).requires_confirmation());
+        assert!(evaluate(&hold(Some("cmd.exe"), "up", false)).requires_confirmation());
+
+        // Never fast-path eligible.
+        assert!(
+            evaluate_fast_path(
+                &hold(Some("notepad.exe"), "a", true),
+                &EvalContext::default()
+            )
+            .requires_confirmation()
+        );
+    }
+
+    #[test]
+    fn open_follows_plan_rules_and_asks_on_uncertainty() {
+        use crate::{EvalContext, Verdict, evaluate_fast_path};
+
+        let open_in = |target: &str, private_mode: bool, in_shared_browser: bool| GateInput {
+            action: ActionKind::Open {
+                target: target.to_owned(),
+                private_mode,
+                in_shared_browser,
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: GateConfig {
+                confirmations: false,
+                risk_fast_path: true,
+                ..GateConfig::default()
+            },
+        };
+
+        // Plain https URLs (including promoted IANA bare domains & `/format` path) Allow
+        // outside Private mode or inside the verified shared browser.
+        assert!(evaluate(&open_in("https://github.com/trending", false, false)).is_allowed());
+        assert!(evaluate(&open_in("github.com/trending", false, false)).is_allowed());
+        assert!(evaluate(&open_in("https://example.com/format", false, false)).is_allowed());
+        assert!(evaluate(&open_in("https://github.com/trending", true, true)).is_allowed());
+
+        // Private mode without shared browser -> Deny!
+        assert!(matches!(
+            evaluate(&open_in("https://github.com/trending", true, false)),
+            Verdict::Deny { reason } if reason.rule_id == "gate.open_private_mode_off_browser"
+        ));
+
+        // Query strings, fragments, cleartext http://, mailto, and unverified apps/folders -> Ask!
+        for target in [
+            "https://example.com/search?q=hi",
+            "https://example.com/page#section",
+            "http://example.com",
+            "mailto:user@example.com?subject=Hi",
+            "Notepad",
+            "Downloads",
+            "notes.md",
+            "https://bank.example/checkout",
+            "https://example.com/login",
+        ] {
+            let v = evaluate(&open_in(target, false, false));
+            assert!(
+                v.requires_confirmation(),
+                "expected Ask for open target {target:?}, got {v:?}"
+            );
+        }
+
+        // Disallowed schemes, mailto in Private mode, user info, and shell apps -> Deny!
+        for target in [
+            "file:///C:/Windows/System32/cmd.exe",
+            "javascript:alert(1)",
+            "ms-settings:privacy",
+            "shell:startup",
+            "cmd:foo",
+            "https://user:pass@example.com",
+            "cmd",
+            "powershell.exe",
+            "pwsh",
+            "regedit",
+            "wsl",
+        ] {
+            let v = evaluate(&open_in(target, false, false));
+            assert!(
+                v.is_denied(),
+                "expected Deny for open target {target:?}, got {v:?}"
+            );
+        }
+        assert!(evaluate(&open_in("mailto:user@example.com", true, true)).is_denied());
+
+        // Never fast-path eligible.
+        assert!(
+            evaluate_fast_path(
+                &open_in("https://github.com/trending", false, false),
+                &EvalContext::default()
+            )
+            .requires_confirmation()
+        );
     }
 }
