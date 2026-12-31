@@ -10,6 +10,7 @@
 //! - All routing logic lives in pure [`HookRouter`] for 100% offline testing.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use helldive_protocol::traits::{BackendError, BoxFuture, HookBackend, HookEvent};
@@ -128,10 +129,24 @@ struct SharedHookState {
     stopped: bool,
 }
 
+/// Returns a plain warning when the active foreground window is elevated
+/// (Windows UIPI blocks non-elevated hooks and input injection).
+#[must_use]
+pub const fn uipi_warning(foreground_elevated: bool) -> Option<&'static str> {
+    if foreground_elevated {
+        Some(
+            "Active window is elevated (admin). Non-elevated Esc×2 hooks and input cannot control it until focus leaves or HellDive matches elevation.",
+        )
+    } else {
+        None
+    }
+}
+
 /// Real Windows low-level hook monitor backed by a dedicated Win32 thread.
 #[cfg(windows)]
 pub struct Win32HookBackend {
     shared: Arc<Mutex<SharedHookState>>,
+    alive: Arc<AtomicBool>,
     thread_id: u32,
     join: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
@@ -148,6 +163,18 @@ impl Win32HookBackend {
         if let Ok(mut guard) = self.shared.lock() {
             guard.router.set_takeover_enabled(enabled);
         }
+    }
+
+    /// Returns `true` while the dedicated low-level hook loop is actively running.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Acquire)
+    }
+
+    /// Returns a shared liveness flag suitable for per-character Drive abort checks.
+    #[must_use]
+    pub fn alive_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.alive)
     }
 }
 
@@ -166,7 +193,7 @@ impl HookBackend for Win32HookBackend {
     }
 
     fn stop(&self) -> BoxFuture<'_, Result<(), BackendError>> {
-        sys::stop_impl(&self.shared, self.thread_id, &self.join);
+        sys::stop_impl(&self.shared, &self.alive, self.thread_id, &self.join);
         Box::pin(async { Ok(()) })
     }
 }
@@ -174,7 +201,7 @@ impl HookBackend for Win32HookBackend {
 #[cfg(windows)]
 impl Drop for Win32HookBackend {
     fn drop(&mut self) {
-        sys::stop_impl(&self.shared, self.thread_id, &self.join);
+        sys::stop_impl(&self.shared, &self.alive, self.thread_id, &self.join);
     }
 }
 
@@ -182,6 +209,7 @@ impl Drop for Win32HookBackend {
 #[allow(unsafe_code)]
 mod sys {
     use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, OnceLock, mpsc};
     use std::thread::{self, JoinHandle};
     use std::time::Instant;
@@ -267,6 +295,7 @@ mod sys {
             events: VecDeque::new(),
             stopped: false,
         }));
+        let alive = Arc::new(AtomicBool::new(false));
         {
             let mut slot = ctx_slot().lock().map_err(|_| BackendError {
                 code: "lock_poisoned".to_owned(),
@@ -286,6 +315,7 @@ mod sys {
 
         let (tx, rx) = mpsc::channel::<Result<u32, BackendError>>();
         let shared_thread = Arc::clone(&shared);
+        let alive_thread = Arc::clone(&alive);
         let handle = thread::Builder::new()
             .name("helldive-ll-hooks".to_owned())
             .spawn(move || {
@@ -317,6 +347,7 @@ mod sys {
                     return;
                 }
 
+                alive_thread.store(true, Ordering::Release);
                 let _ = tx.send(Ok(tid));
 
                 let mut msg = MSG {
@@ -334,6 +365,7 @@ mod sys {
                         break;
                     }
                     if ret == -1 {
+                        alive_thread.store(false, Ordering::Release);
                         push_event(
                             &shared_thread,
                             HookEvent::HookFailed {
@@ -344,6 +376,7 @@ mod sys {
                     }
                 }
 
+                alive_thread.store(false, Ordering::Release);
                 // SAFETY: unhooks both handles installed on this thread.
                 unsafe {
                     let _ = UnhookWindowsHookEx(kb_hook);
@@ -366,6 +399,7 @@ mod sys {
         match rx.recv() {
             Ok(Ok(thread_id)) => Ok(Win32HookBackend {
                 shared,
+                alive,
                 thread_id,
                 join: Mutex::new(Some(handle)),
             }),
@@ -388,9 +422,11 @@ mod sys {
 
     pub(super) fn stop_impl(
         shared: &Arc<Mutex<SharedHookState>>,
+        alive: &Arc<AtomicBool>,
         thread_id: u32,
         join: &Mutex<Option<JoinHandle<()>>>,
     ) {
+        alive.store(false, Ordering::Release);
         if let Ok(mut guard) = shared.lock() {
             guard.stopped = true;
             guard.events.clear();
@@ -464,5 +500,7 @@ mod tests {
         ));
         // Auto-disables after firing once.
         assert_eq!(r.on_mouse_move(300, 300, 0), None);
+        assert!(super::uipi_warning(true).is_some());
+        assert!(super::uipi_warning(false).is_none());
     }
 }

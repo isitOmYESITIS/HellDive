@@ -2,6 +2,7 @@
 //! `DryRun`, `Guide`, `Background` (`PostMessageW`), and `Drive` (tagged
 //! `SendInput` with pacing & LIFO [`HeldState`] cleanup).
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use helldive_protocol::commands::{CommandResult, WireCommand};
@@ -303,11 +304,20 @@ pub struct TargetIdentity {
     pub start_time_100ns: Option<u64>,
 }
 
+/// Optional runtime abort guards consulted before every Drive-mode character.
+#[derive(Debug, Clone, Default)]
+pub struct DriveAbortGuards {
+    pub hooks_alive: Option<Arc<AtomicBool>>,
+    pub user_interrupted: Option<Arc<AtomicBool>>,
+    pub require_foreground_hwnd: Option<isize>,
+}
+
 /// Real Windows input executor supporting `DryRun`, `Guide`, `Background`, and `Drive`.
 #[derive(Debug, Default)]
 pub struct Win32InputBackend {
     held: Arc<Mutex<HeldState>>,
     target: Mutex<Option<TargetIdentity>>,
+    abort_guards: Mutex<DriveAbortGuards>,
 }
 
 impl Win32InputBackend {
@@ -319,6 +329,12 @@ impl Win32InputBackend {
     pub fn set_target(&self, target: Option<TargetIdentity>) {
         if let Ok(mut g) = self.target.lock() {
             *g = target;
+        }
+    }
+
+    pub fn set_abort_guards(&self, guards: DriveAbortGuards) {
+        if let Ok(mut g) = self.abort_guards.lock() {
+            *g = guards;
         }
     }
 }
@@ -390,7 +406,12 @@ impl InputBackend for Win32InputBackend {
                             };
                         }
                     };
-                    match sys::exec_drive(&parsed, &held) {
+                    let guards = self
+                        .abort_guards
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    match sys::exec_drive(&parsed, &held, &guards) {
                         Ok(via) => CommandResult {
                             id,
                             ok: true,
@@ -425,6 +446,7 @@ impl InputBackend for Win32InputBackend {
 #[allow(unsafe_code)]
 mod sys {
     use std::mem::size_of;
+    use std::sync::atomic::Ordering;
     use std::sync::{Arc, Mutex};
     use std::thread;
     use std::time::Duration;
@@ -435,10 +457,11 @@ mod sys {
         GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
-        KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
-        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+        GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+        KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+        MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+        MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+        MOUSEINPUT, SendInput, VK_CONTROL, VK_MENU, VK_SHIFT, VkKeyScanExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW,
@@ -447,11 +470,11 @@ mod sys {
         WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
     };
 
-    use super::{ExecutorAction, TargetIdentity};
+    use super::{DriveAbortGuards, ExecutorAction, TargetIdentity};
     use crate::HELLDIVE_EVENT_TAG;
     use crate::drive::{
-        DRIVE_CHAR_PACE_MS, HeldInput, HeldMouseButton, HeldState, encode_utf16_units,
-        release_all_win32,
+        DRIVE_CHAR_PACE_MS, HeldInput, HeldMouseButton, HeldState, check_type_abort,
+        decode_vk_key_scan, encode_utf16_units, release_all_win32,
     };
     use crate::winlist::detect_pid_reuse;
 
@@ -673,6 +696,7 @@ mod sys {
     pub(super) fn exec_drive(
         action: &ExecutorAction,
         held: &Arc<Mutex<HeldState>>,
+        guards: &DriveAbortGuards,
     ) -> Result<&'static str, BackendError> {
         match action {
             ExecutorAction::Wait { ms } => {
@@ -755,9 +779,76 @@ mod sys {
                 Ok("win32-sendinput")
             }
             ExecutorAction::Type { text } => {
+                // SAFETY: reads active foreground window and its keyboard layout (HKL).
+                let fg = unsafe { GetForegroundWindow() };
+                let fg_tid = if fg.is_null() {
+                    0
+                } else {
+                    unsafe { GetWindowThreadProcessId(fg, std::ptr::null_mut()) }
+                };
+                let hkl = unsafe { GetKeyboardLayout(fg_tid) };
+
                 for ch in text.chars() {
-                    for unit in encode_utf16_units(ch) {
-                        send_inputs(&[unicode_input(unit, false), unicode_input(unit, true)])?;
+                    let hooks_alive = guards
+                        .hooks_alive
+                        .as_ref()
+                        .is_none_or(|f| f.load(Ordering::Acquire));
+                    let interrupted = guards
+                        .user_interrupted
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Acquire));
+                    let focus_ok = guards.require_foreground_hwnd.is_none_or(|req_hwnd| {
+                        // SAFETY: pure read-only foreground HWND check.
+                        unsafe { GetForegroundWindow() as isize == req_hwnd }
+                    });
+                    if let Some(reason) = check_type_abort(hooks_alive, interrupted, focus_ok) {
+                        if let Ok(mut g) = held.lock() {
+                            let _ = release_all_win32(&mut g);
+                        }
+                        return Err(BackendError {
+                            code: "drive_type_aborted".to_owned(),
+                            message: reason.message().to_owned(),
+                        });
+                    }
+
+                    let mapped = if ch.is_ascii() && !matches!(ch, '\n' | '\r' | '\t') {
+                        // SAFETY: queries virtual-key mapping for the foreground HKL.
+                        let packed = unsafe { VkKeyScanExW(ch as u16, hkl) };
+                        decode_vk_key_scan(packed)
+                    } else {
+                        None
+                    };
+
+                    if let Some(scan) = mapped {
+                        let mut seq_vks = Vec::with_capacity(4);
+                        if scan.ctrl {
+                            seq_vks.push(VK_CONTROL);
+                        }
+                        if scan.alt {
+                            seq_vks.push(VK_MENU);
+                        }
+                        if scan.shift {
+                            seq_vks.push(VK_SHIFT);
+                        }
+                        seq_vks.push(u16::from(scan.vk));
+                        for vk in seq_vks {
+                            if let Ok(mut g) = held.lock() {
+                                g.press(HeldInput::Key(vk));
+                            }
+                            if let Err(err) = send_inputs(&[key_input(vk, false)]) {
+                                if let Ok(mut g) = held.lock() {
+                                    let _ = release_all_win32(&mut g);
+                                }
+                                return Err(err);
+                            }
+                        }
+                        if let Ok(mut g) = held.lock() {
+                            let _ = release_all_win32(&mut g);
+                        }
+                    } else {
+                        for unit in encode_utf16_units(ch) {
+                            send_inputs(&[unicode_input(unit, false), unicode_input(unit, true)])?;
+                        }
                     }
                     thread::sleep(Duration::from_millis(DRIVE_CHAR_PACE_MS));
                 }
