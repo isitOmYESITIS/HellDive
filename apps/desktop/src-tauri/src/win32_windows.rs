@@ -88,23 +88,11 @@ pub fn configure_no_activate(_window: &WebviewWindow) {}
 #[cfg(windows)]
 pub fn size_overlay_to_virtual_screen(window: &WebviewWindow) {
     use tauri::{PhysicalPosition, PhysicalSize};
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN,
-    };
 
-    // SAFETY: `GetSystemMetrics` is a pure read-only Win32 query.
-    let (vx, vy, vw, vh) = unsafe {
-        (
-            GetSystemMetrics(SM_XVIRTUALSCREEN),
-            GetSystemMetrics(SM_YVIRTUALSCREEN),
-            GetSystemMetrics(SM_CXVIRTUALSCREEN),
-            GetSystemMetrics(SM_CYVIRTUALSCREEN),
-        )
-    };
-    if vw > 0 && vh > 0 {
-        let _ = window.set_position(PhysicalPosition::new(vx, vy));
-        let _ = window.set_size(PhysicalSize::new(vw as u32, vh as u32));
+    let bounds = helldive_win_backend::query_virtual_screen();
+    if bounds.width > 0 && bounds.height > 0 {
+        let _ = window.set_position(PhysicalPosition::new(bounds.x, bounds.y));
+        let _ = window.set_size(PhysicalSize::new(bounds.width as u32, bounds.height as u32));
     }
 }
 
