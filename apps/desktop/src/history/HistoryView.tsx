@@ -16,6 +16,7 @@ const CLOCK_COLORS = [
 export function HistoryView(props: {
   snapshot: UiSnapshot;
   onReplay: (item: HistoryItem) => void;
+  fullWindow?: boolean;
 }) {
   const [query, setQuery] = createSignal("");
   const [selectedId, setSelectedId] = createSignal<string | null>(
@@ -48,7 +49,13 @@ export function HistoryView(props: {
   };
 
   return (
-    <div class="hd-popover-shell flex h-[520px] w-full max-w-[800px] overflow-hidden rounded-[12px] text-hd-ink">
+    <div
+      class={
+        props.fullWindow
+          ? "hd-popover-shell flex h-full w-full overflow-hidden text-hd-ink shadow-none"
+          : "hd-popover-shell flex h-[520px] w-full max-w-[800px] overflow-hidden rounded-[20px] text-hd-ink"
+      }
+    >
       {/* Sidebar */}
       <aside class="flex w-[228px] shrink-0 flex-col border-r border-[var(--hd-hairline)] bg-hd-sunken">
         <div class="p-[10px]">

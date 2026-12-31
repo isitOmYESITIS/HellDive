@@ -9,65 +9,22 @@ type GeniePhase = "closed" | "expanding" | "open" | "closing";
 
 export const GENIE_DURATION_MS = 420;
 const DOT_SIZE_PX = 52;
+const LOGO_SIZE_PX = 44;
 const STAGE_EDGE_MARGIN = 14;
 const PANEL_GAP_PX = 14;
+const PANEL_WIDTH_PX = 372;
 const DRAG_THRESHOLD_PX = 5;
-/** Distance from the panel's near edge to the exact center of the dot. */
-const DOT_CENTER_PULL_PX = PANEL_GAP_PX + DOT_SIZE_PX / 2;
-
-const EXPAND_BEZIER: readonly [number, number, number, number] = [0.22, 1, 0.36, 1];
-const CLOSE_BEZIER: readonly [number, number, number, number] = [0.55, 0.06, 0.68, 0.19];
-
-function bezierCss(b: readonly [number, number, number, number]): string {
-  return `cubic-bezier(${b[0]}, ${b[1]}, ${b[2]}, ${b[3]})`;
-}
-
-function cubicBezierSample(t: number, p1: number, p2: number): number {
-  const u = 1 - t;
-  return 3 * u * u * t * p1 + 3 * u * t * t * p2 + t * t * t;
-}
-
-/** Evaluates y(x) for a monotonic CSS `cubic-bezier(x1, y1, x2, y2)` curve. */
-function evalCubicBezier(x: number, b: readonly [number, number, number, number]): number {
-  const target = clamp(x, 0, 1);
-  if (target === 0 || target === 1) return target;
-  let lo = 0;
-  let hi = 1;
-  let t = target;
-  for (let i = 0; i < 12; i++) {
-    t = (lo + hi) * 0.5;
-    if (cubicBezierSample(t, b[0], b[2]) < target) lo = t;
-    else hi = t;
-  }
-  return cubicBezierSample(t, b[1], b[3]);
-}
-
-/** Inverts a monotonic CSS `cubic-bezier(x1, y1, x2, y2)` curve to find x for target y. */
-function invertCubicBezierY(y: number, b: readonly [number, number, number, number]): number {
-  const target = clamp(y, 0, 1);
-  if (target === 0 || target === 1) return target;
-  let lo = 0;
-  let hi = 1;
-  let t = target;
-  for (let i = 0; i < 12; i++) {
-    t = (lo + hi) * 0.5;
-    if (cubicBezierSample(t, b[1], b[3]) < target) lo = t;
-    else hi = t;
-  }
-  return cubicBezierSample(t, b[0], b[2]);
-}
+const GENIE_SLICE_COUNT = 22;
+const GENIE_SIPHON_LAG = 0.44;
+const GENIE_MIN_NECK_SCALE = 0.03;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function easeOutCubic(t: number): number {
-  return 1 - Math.pow(1 - t, 3);
-}
-
-function smoothstep(t: number): number {
+function smootherstep(t: number): number {
   const c = clamp(t, 0, 1);
-  return c * c * (3 - 2 * c);
+  return c * c * c * (c * (c * 6 - 15) + 10);
 }
 
 function prefersReducedMotion(): boolean {
@@ -78,83 +35,16 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-/**
- * Generates a curved macOS-style Genie funnel `clip-path: polygon(...)`.
- * Near full open (`p >= 0.99`), expands past the border box so the panel's
- * outer drop shadow never pops when `clip-path` is cleared at rest.
- */
-function genieClipPolygon(genieEdge: GenieSide, progress: number, anchor: number): string {
-  const p = clamp(progress, 0, 1);
-  const a = clamp(anchor, 0.14, 0.86);
-  const neckHalf = 0.04;
-  // Smoothly widen margin past the box near completion to avoid shadow popping.
-  const shadowBleed = p > 0.72 ? smoothstep((p - 0.72) / 0.28) * 18 : 0;
-
-  const lengthReach = easeOutCubic(Math.min(1, p * 1.15));
-  const farHalf = neckHalf + (0.5 - neckHalf) * smoothstep(Math.min(1, p * 1.35));
-  const nearHalf = neckHalf + (0.5 - neckHalf) * smoothstep(Math.max(0, (p - 0.18) / 0.82));
-  const samples = 7;
-
-  const sideA: string[] = [];
-  const sideB: string[] = [];
-
-  for (let i = 0; i <= samples; i++) {
-    const u = i / samples; // 0 = near dot, 1 = far edge
-    const halfWidth = nearHalf + (farHalf - nearHalf) * smoothstep(u);
-    const center = a + (0.5 - a) * smoothstep(u * Math.max(0.25, p));
-    const low = clamp(center - halfWidth, 0, 1) * 100 - shadowBleed;
-    const high = clamp(center + halfWidth, 0, 1) * 100 + shadowBleed;
-    const depth = u * (lengthReach * 100 + shadowBleed);
-    const x = genieEdge === "right" ? 100 + (i === 0 ? shadowBleed : 0) - depth : depth - (i === 0 ? shadowBleed : 0);
-    sideA.push(`${x.toFixed(2)}% ${low.toFixed(2)}%`);
-    sideB.push(`${x.toFixed(2)}% ${high.toFixed(2)}%`);
+function stripIds(root: HTMLElement): void {
+  root.removeAttribute("id");
+  const all = root.querySelectorAll("[id]");
+  for (let i = 0; i < all.length; i++) {
+    all[i].removeAttribute("id");
   }
-
-  sideB.reverse();
-  return `polygon(${[...sideA, ...sideB].join(", ")})`;
-}
-
-/**
- * Separate curves for expand vs collapse:
- * - Expand uses ease-out + a subtle `1.012` elastic settle.
- * - Collapse uses ease-in with **zero overshoot**, pouring cleanly into the
- *   exact center of the floating dot (`DOT_CENTER_PULL_PX`).
- */
-function buildGenieKeyframes(genieEdge: GenieSide, anchor: number, expanding: boolean): Keyframe[] {
-  const dir = genieEdge === "right" ? 1 : -1;
-  const origin =
-    genieEdge === "right"
-      ? `100% ${(anchor * 100).toFixed(1)}%`
-      : `0% ${(anchor * 100).toFixed(1)}%`;
-
-  const rawSteps = expanding
-    ? [
-        { offset: 0, p: 0.01, sx: 0.12, sy: 0.12, opacity: 0 },
-        { offset: 0.2, p: 0.22, sx: 0.42, sy: 0.34, opacity: 0.8 },
-        { offset: 0.45, p: 0.52, sx: 0.74, sy: 0.7, opacity: 0.98 },
-        { offset: 0.7, p: 0.82, sx: 0.96, sy: 0.97, opacity: 1 },
-        { offset: 0.86, p: 0.97, sx: 1.012, sy: 1.01, opacity: 1 },
-        { offset: 1, p: 1, sx: 1, sy: 1, opacity: 1 },
-      ]
-    : [
-        { offset: 0, p: 1, sx: 1, sy: 1, opacity: 1 },
-        { offset: 0.24, p: 0.76, sx: 0.92, sy: 0.9, opacity: 1 },
-        { offset: 0.5, p: 0.46, sx: 0.68, sy: 0.58, opacity: 0.94 },
-        { offset: 0.76, p: 0.18, sx: 0.34, sy: 0.26, opacity: 0.62 },
-        { offset: 1, p: 0.01, sx: 0.1, sy: 0.1, opacity: 0 },
-      ];
-
-  return rawSteps.map((s) => {
-    const pullX = DOT_CENTER_PULL_PX * (1 - s.p) * dir;
-    const sx = Math.max(s.sx, s.p * 0.88 + 0.1);
-    return {
-      offset: s.offset,
-      transformOrigin: origin,
-      transform: `translate3d(${pullX.toFixed(1)}px, 0, 0) scale(${sx.toFixed(3)}, ${s.sy.toFixed(3)})`,
-      clipPath: genieClipPolygon(genieEdge, s.p, anchor),
-      opacity: s.opacity,
-    };
-  });
+  const grads = root.querySelectorAll("linearGradient[id], radialGradient[id]");
+  for (let i = 0; i < grads.length; i++) {
+    grads[i].removeAttribute("id");
+  }
 }
 
 function companionStateForSnapshot(snapshot: UiSnapshot): CompanionState {
@@ -164,21 +54,6 @@ function companionStateForSnapshot(snapshot: UiSnapshot): CompanionState {
   if (snapshot.statusTone === "active") return "working";
   if (snapshot.statusTone === "waiting") return "thinking";
   return "idle";
-}
-
-function dotStatusRingColor(state: CompanionState): string {
-  switch (state) {
-    case "paused":
-      return "rgba(181, 214, 69, 0.55)";
-    case "error":
-      return "rgba(229, 72, 77, 0.65)";
-    case "listening":
-    case "working":
-    case "thinking":
-      return "rgba(34, 197, 94, 0.55)";
-    default:
-      return "rgba(255, 255, 255, 0.16)";
-  }
 }
 
 export interface FloatingDotShellProps {
@@ -196,7 +71,9 @@ export interface FloatingDotShellProps {
     deltaX: number,
     deltaY: number,
   ) => Promise<DragPopoverDotResult | null>;
-  onExpandedChange?: (open: boolean) => Promise<PopoverBoundsResult | null | void> | PopoverBoundsResult | null | void;
+  onExpandedChange?: (
+    open: boolean,
+  ) => Promise<PopoverBoundsResult | null | void> | PopoverBoundsResult | null | void;
   onSubmit: (text: string, mode: AgentMode) => void;
   onStop: () => void;
   onModeChange: (mode: AgentMode) => void;
@@ -226,8 +103,9 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
 
   let stageRef: HTMLDivElement | null = null;
   let panelRef: HTMLDivElement | null = null;
-  let activeAnim: Animation | null = null;
-  let activeAnimExpanding: boolean | null = null;
+  let meshHostRef: HTMLDivElement | null = null;
+  let meshRaf = 0;
+  let activeGenieG = props.initialOpen ? 1 : 0;
   let animToken = 0;
   let transitionToken = 0;
   let pendingRaf = 0;
@@ -257,6 +135,17 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     }
   };
 
+  const clearMesh = () => {
+    if (meshRaf) {
+      cancelAnimationFrame(meshRaf);
+      meshRaf = 0;
+    }
+    if (meshHostRef) {
+      meshHostRef.remove();
+      meshHostRef = null;
+    }
+  };
+
   onMount(() => {
     measureStage();
     const ro = new ResizeObserver(measureStage);
@@ -277,7 +166,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
       if (dragRaf) cancelAnimationFrame(dragRaf);
       if (dotPopRaf) cancelAnimationFrame(dotPopRaf);
       if (dotPopTimer) clearTimeout(dotPopTimer);
-      activeAnim?.cancel();
+      clearMesh();
     });
   });
 
@@ -312,12 +201,14 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
   const panelGeometry = (): {
     left: number;
     top: number;
-    anchor: number;
+    panelW: number;
+    panelH: number;
     genieEdge: GenieSide;
   } => {
     const { w, h } = stageSize();
-    const panelW = Math.min(368, Math.max(240, w - 24));
-    const panelH = Math.min(560, Math.max(300, h - 24));
+    const panelW = Math.min(PANEL_WIDTH_PX, Math.max(240, w - 24));
+    const measuredH = panelRef?.offsetHeight ?? 0;
+    const panelH = measuredH > 0 ? Math.min(measuredH, Math.max(260, h - 24)) : Math.min(440, Math.max(260, h - 24));
     const d = dotCoords();
     const dotCy = d.y + DOT_SIZE_PX / 2;
 
@@ -329,10 +220,9 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     const left = openLeft
       ? clamp(d.x - PANEL_GAP_PX - panelW, 8, Math.max(8, w - panelW - 8))
       : clamp(d.x + DOT_SIZE_PX + PANEL_GAP_PX, 8, Math.max(8, w - panelW - 8));
-    const top = clamp(dotCy - panelH / 2, 8, Math.max(8, h - panelH - 8));
-    const anchor = clamp((dotCy - top) / panelH, 0.14, 0.86);
+    const top = clamp(dotCy - panelH / 2, 12, Math.max(12, h - panelH - 12));
 
-    return { left, top, anchor, genieEdge };
+    return { left, top, panelW, panelH, genieEdge };
   };
 
   const triggerDotPop = () => {
@@ -350,68 +240,165 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
   };
 
   /**
-   * Computes the mirrored start time fraction `[0..1]` on the target curve
-   * so interrupting an asymmetric ease-out/ease-in mid-flight preserves visual progress.
+   * True 22-slice liquid-funnel macOS Genie animation:
+   * Captures a one-shot visual clone of the entire popped-out window, splits
+   * it into seamless vertical strips sharing exact curved edge vertices, and
+   * pours the whole UI into/out of the exact center of the bare logo dot.
    */
-  const mirroredResumeFraction = (targetExpanding: boolean): number | undefined => {
-    if (!activeAnim || activeAnimExpanding === null) return undefined;
-    const dur = prefersReducedMotion() ? 100 : GENIE_DURATION_MS;
-    const ct = Number(activeAnim.currentTime ?? 0);
-    if (!Number.isFinite(ct) || dur <= 0) return undefined;
-    const rawFrac = clamp(ct / dur, 0, 1);
-    if (prefersReducedMotion()) return 1 - rawFrac;
-
-    const srcBezier = activeAnimExpanding ? EXPAND_BEZIER : CLOSE_BEZIER;
-    const dstBezier = targetExpanding ? EXPAND_BEZIER : CLOSE_BEZIER;
-    const srcEased = evalCubicBezier(rawFrac, srcBezier);
-    return invertCubicBezierY(1 - srcEased, dstBezier);
-  };
-
-  /**
-   * Plays Genie expand or collapse. If reversing a live mid-flight animation,
-   * resumes from the curve-inverted timestamp so it never snaps back to 0/1.
-   */
-  const runGenie = (expanding: boolean, resumeFromFraction?: number): Promise<boolean> => {
+  const playGenieMesh = (expanding: boolean): Promise<boolean> => {
     const el = panelRef;
-    if (!el) return Promise.resolve(true);
+    const stage = stageRef;
+    if (!el || !stage) return Promise.resolve(true);
 
-    activeAnim?.cancel();
     const token = ++animToken;
-    const { anchor, genieEdge } = panelGeometry();
     const reduced = prefersReducedMotion();
-    const duration = reduced ? 100 : GENIE_DURATION_MS;
 
-    const keyframes: Keyframe[] = reduced
-      ? [{ opacity: expanding ? 0 : 1 }, { opacity: expanding ? 1 : 0 }]
-      : buildGenieKeyframes(genieEdge, anchor, expanding);
-
-    el.style.visibility = "visible";
-    const anim = el.animate(keyframes, {
-      duration,
-      easing: reduced ? "ease-out" : bezierCss(expanding ? EXPAND_BEZIER : CLOSE_BEZIER),
-      fill: "forwards",
-    });
-
-    if (resumeFromFraction !== undefined) {
-      anim.currentTime = clamp(resumeFromFraction, 0, 1) * duration;
-    }
-    activeAnim = anim;
-    activeAnimExpanding = expanding;
-
-    return anim.finished
-      .then(() => {
-        if (token !== animToken) return false;
-        if (expanding) {
-          el.style.clipPath = "none";
-          el.style.transform = "none";
-          el.style.opacity = "1";
+    // Reduced-motion fallback: crisp 100 ms opacity fade.
+    if (reduced) {
+      clearMesh();
+      el.style.visibility = "visible";
+      const anim = el.animate(
+        [{ opacity: expanding ? 0 : 1 }, { opacity: expanding ? 1 : 0 }],
+        { duration: 100, easing: "ease-out", fill: "forwards" },
+      );
+      return anim.finished
+        .then(() => {
+          if (token !== animToken) return false;
+          el.style.opacity = expanding ? "1" : "0";
+          el.style.visibility = expanding ? "visible" : "hidden";
+          activeGenieG = expanding ? 1 : 0;
           anim.cancel();
+          return true;
+        })
+        .catch(() => false);
+    }
+
+    const startG = clamp(activeGenieG, 0, 1);
+    const targetG = expanding ? 1 : 0;
+    const span = Math.abs(targetG - startG);
+    const duration = Math.max(90, Math.round(GENIE_DURATION_MS * Math.max(0.22, span)));
+
+    clearMesh();
+
+    const geom = panelGeometry();
+    const d = dotCoords();
+    const dotCx = d.x + DOT_SIZE_PX / 2;
+    const dotCy = d.y + DOT_SIZE_PX / 2;
+    const rectW = Math.max(1, el.offsetWidth || geom.panelW);
+    const rectH = Math.max(1, el.offsetHeight || geom.panelH);
+    const panelLeft = geom.left;
+    const panelTop = geom.top;
+    const panelCy = panelTop + rectH / 2;
+    const sliceW = rectW / GENIE_SLICE_COUNT;
+
+    const host = document.createElement("div");
+    host.style.position = "absolute";
+    host.style.inset = "0";
+    host.style.pointerEvents = "none";
+    host.style.zIndex = "25";
+    host.style.filter = "drop-shadow(0 18px 34px rgba(0, 0, 0, 0.55))";
+    host.setAttribute("aria-hidden", "true");
+
+    const sourceNode = el.firstElementChild as HTMLElement | null;
+    if (!sourceNode) return Promise.resolve(true);
+
+    const slices: HTMLDivElement[] = [];
+    for (let i = 0; i < GENIE_SLICE_COUNT; i++) {
+      const slice = document.createElement("div");
+      slice.className = "hd-genie-mesh-slice";
+      slice.style.left = `${panelLeft}px`;
+      slice.style.top = `${panelTop}px`;
+      slice.style.width = `${rectW}px`;
+      slice.style.height = `${rectH}px`;
+
+      const x0 = Math.max(0, i * sliceW - 1.2);
+      const x1 = Math.min(rectW, (i + 1) * sliceW + 1.2);
+      slice.style.clipPath = `inset(0px ${(rectW - x1).toFixed(2)}px 0px ${x0.toFixed(2)}px)`;
+      const midX = (i + 0.5) * sliceW;
+      slice.style.transformOrigin = `${midX.toFixed(2)}px ${(rectH / 2).toFixed(2)}px`;
+
+      const copy = sourceNode.cloneNode(true) as HTMLElement;
+      stripIds(copy);
+      // Flatten per-slice box-shadow so the host's single shadow wraps the funnel silhouette cleanly.
+      copy.style.boxShadow = "0 0 0 1px rgba(255, 255, 255, 0.08)";
+      copy.style.pointerEvents = "none";
+      slice.appendChild(copy);
+      host.appendChild(slice);
+      slices.push(slice);
+    }
+
+    el.style.visibility = "hidden";
+    el.style.opacity = "0";
+    stage.appendChild(host);
+    meshHostRef = host;
+
+    const applyMeshFrame = (g: number) => {
+      const edgeE: number[] = new Array(GENIE_SLICE_COUNT + 1);
+      const edgeX: number[] = new Array(GENIE_SLICE_COUNT + 1);
+
+      for (let k = 0; k <= GENIE_SLICE_COUNT; k++) {
+        const edgeU = geom.genieEdge === "right" ? 1 - k / GENIE_SLICE_COUNT : k / GENIE_SLICE_COUNT;
+        // Near edge (u=0) leads into the dot on collapse and trails out on expand.
+        const delay = (1 - edgeU) * GENIE_SIPHON_LAG;
+        const s = clamp((g - delay) / (1 - GENIE_SIPHON_LAG), 0, 1);
+        const e = smootherstep(s);
+        edgeE[k] = e;
+        const restEdgeX = panelLeft + k * sliceW;
+        edgeX[k] = dotCx + (restEdgeX - dotCx) * e;
+      }
+
+      for (let i = 0; i < GENIE_SLICE_COUNT; i++) {
+        const eAvg = (edgeE[i] + edgeE[i + 1]) * 0.5;
+        const xA = Math.min(edgeX[i], edgeX[i + 1]);
+        const xB = Math.max(edgeX[i], edgeX[i + 1]);
+        const midX = (i + 0.5) * sliceW;
+        const curMidX = (xA + xB) * 0.5;
+        const restMidX = panelLeft + midX;
+        const tx = curMidX - restMidX;
+        const ty = (dotCy - panelCy) * (1 - eAvg);
+        const sx = Math.max(0.01, (xB - xA) / sliceW + 0.05);
+        const sy = GENIE_MIN_NECK_SCALE + (1 - GENIE_MIN_NECK_SCALE) * eAvg;
+        const opacity = clamp(eAvg / 0.14, 0, 1);
+
+        const sl = slices[i];
+        sl.style.transform = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${sx.toFixed(4)}, ${sy.toFixed(4)})`;
+        sl.style.opacity = opacity.toFixed(3);
+      }
+    };
+
+    applyMeshFrame(startG);
+
+    return new Promise<boolean>((resolve) => {
+      const startTime = performance.now();
+      const step = (now: number) => {
+        if (token !== animToken) {
+          resolve(false);
+          return;
         }
-        activeAnim = null;
-        activeAnimExpanding = null;
-        return true;
-      })
-      .catch(() => false);
+        const t = clamp((now - startTime) / duration, 0, 1);
+        const easedT = expanding ? 1 - Math.pow(1 - t, 2.2) : Math.pow(t, 1.55);
+        const g = startG + (targetG - startG) * easedT;
+        activeGenieG = g;
+        applyMeshFrame(g);
+
+        if (t < 1) {
+          meshRaf = requestAnimationFrame(step);
+        } else {
+          meshRaf = 0;
+          activeGenieG = targetG;
+          clearMesh();
+          if (expanding) {
+            el.style.visibility = "visible";
+            el.style.opacity = "1";
+          } else {
+            el.style.visibility = "hidden";
+            el.style.opacity = "0";
+          }
+          resolve(true);
+        }
+      };
+      meshRaf = requestAnimationFrame(step);
+    });
   };
 
   const expand = async () => {
@@ -426,16 +413,16 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
 
     triggerDotPop();
     const reversing = cur === "closing";
-    const resumeFrac = reversing ? mirroredResumeFraction(true) : undefined;
     setPhase("expanding");
 
     if (reversing && panelMounted()) {
       measureStage();
-      const finished = await runGenie(true, resumeFrac);
+      const finished = await playGenieMesh(true);
       if (finished && myTransition === transitionToken) setPhase("open");
       return;
     }
 
+    activeGenieG = 0;
     const res = await props.onExpandedChange?.(true);
     if (myTransition !== transitionToken) {
       if (res) void props.onExpandedChange?.(false);
@@ -446,12 +433,13 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     }
     setPanelMounted(true);
 
-    pendingRaf = requestAnimationFrame(async () => {
+    pendingRaf = requestAnimationFrame(() => {
       pendingRaf = 0;
       if (myTransition !== transitionToken) return;
       measureStage();
-      const finished = await runGenie(true, resumeFrac);
-      if (finished && myTransition === transitionToken) setPhase("open");
+      void playGenieMesh(true).then((finished) => {
+        if (finished && myTransition === transitionToken) setPhase("open");
+      });
     });
   };
 
@@ -466,7 +454,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     }
 
     triggerDotPop();
-    const resumeFrac = cur === "expanding" && panelMounted() ? mirroredResumeFraction(false) : undefined;
+    if (cur === "open") activeGenieG = 1;
     setPhase("closing");
 
     if (!panelMounted()) {
@@ -476,7 +464,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
       return;
     }
 
-    const finished = await runGenie(false, resumeFrac);
+    const finished = await playGenieMesh(false);
     if (!finished || myTransition !== transitionToken) return;
 
     setPhase("closed");
@@ -494,7 +482,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
     }
   };
 
-  // Free drag-and-drop placement: dot stays strictly where released.
+  // Free drag-and-drop placement: logo stays strictly where released.
   let pointerStart: {
     px: number;
     py: number;
@@ -688,7 +676,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
           class="pointer-events-none absolute inset-0"
           style={{
             "background-image":
-              "radial-gradient(ellipse 40% 35% at 50% 48%, rgba(34, 197, 94, 0.05), transparent 70%), radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px)",
+              "radial-gradient(ellipse 40% 35% at 50% 48%, rgba(34, 197, 94, 0.06), transparent 70%), radial-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px)",
             "background-size": "100% 100%, 22px 22px",
           }}
         />
@@ -696,17 +684,17 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
           <span class="rounded-[5px] border border-[var(--hd-hairline)] bg-hd-void/80 px-2 py-0.5 font-medium tabular-nums text-hd-ink2">
             {Math.round(dotX() * 100)}%, {Math.round(dotY() * 100)}%
           </span>
-          <span>Click dot to Genie ({GENIE_DURATION_MS} ms) · Drag anywhere · Esc to collapse</span>
+          <span>Click logo for Genie funnel ({GENIE_DURATION_MS} ms) · Drag anywhere · Esc</span>
         </div>
       </Show>
 
-      {/* Starts hidden until WAAPI attaches on the next rAF (prevents 1-frame flash). */}
+      {/* Live popover mounts invisibly until the 22-slice Genie mesh finishes expanding. */}
       <Show when={panelMounted()}>
         <div
           ref={(el) => {
             panelRef = el;
           }}
-          class="absolute will-change-[transform,clip-path,opacity]"
+          class="absolute"
           style={{
             left: `${geom().left}px`,
             top: `${geom().top}px`,
@@ -730,10 +718,10 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
         </div>
       </Show>
 
-      {/* Floating Persistent Dot */}
+      {/* Bare Floating Logo (zero circle border, zero backdrop box, zero square artifact) */}
       <button
         type="button"
-        aria-label={isExpanded() ? "Collapse HellDive to dot" : "Open HellDive"}
+        aria-label={isExpanded() ? "Collapse HellDive to logo" : "Open HellDive"}
         aria-expanded={isExpanded()}
         title={isExpanded() ? "Collapse HellDive (Esc)" : `Open HellDive (${props.snapshot.statusLabel})`}
         onPointerDown={onDotPointerDown}
@@ -746,19 +734,23 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
             toggleOpen();
           }
         }}
-        class={`hd-floating-surface absolute flex items-center justify-center rounded-full border transition-[box-shadow,border-color] select-none touch-none ${
-          dragging() ? "cursor-grabbing" : "cursor-pointer"
-        } ${dotPop() ? "animate-hd-dot-pop" : ""} hover:border-hd-canopy/60`}
+        class={`hd-bare-logo-dot absolute flex items-center justify-center select-none touch-none transition-transform duration-150 ${
+          dragging() ? "cursor-grabbing scale-95" : "cursor-pointer hover:scale-105"
+        } ${dotPop() ? "animate-hd-dot-pop" : ""}`}
         style={{
           width: `${DOT_SIZE_PX}px`,
           height: `${DOT_SIZE_PX}px`,
           left: `${pos().x}px`,
           top: `${pos().y}px`,
-          "border-color": isExpanded() ? "rgba(34, 197, 94, 0.55)" : dotStatusRingColor(dotState()),
           "z-index": 30,
         }}
       >
-        <HellDiveMark size={28} state={dotState()} micLevel={props.snapshot.micLevel} />
+        <HellDiveMark
+          size={LOGO_SIZE_PX}
+          state={dotState()}
+          micLevel={props.snapshot.micLevel}
+          floating
+        />
       </button>
     </div>
   );
