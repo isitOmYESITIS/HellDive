@@ -17,6 +17,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "=2.8.1", features = [] }
 
 [dependencies]
+helldive-audio = { version = "0.1.0", path = "../../../crates/audio", features = ["wasapi"] }
 helldive-brain = { version = "0.1.0", path = "../../../crates/brain" }
 helldive-decide = { version = "0.1.0", path = "../../../crates/decide" }
 helldive-privacy = { version = "0.1.0", path = "../../../crates/privacy" }

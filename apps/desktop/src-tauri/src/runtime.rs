@@ -30,7 +30,10 @@ use helldive_privacy::consent::{
     list_consent_records, record_consent, revoke_consent,
 };
 use helldive_privacy::occlusion::OcclusionConfig;
-use helldive_privacy::{CredentialStore, SharedRedactor};
+use helldive_privacy::{
+    CredentialStore, EgressDecision, EgressDenyReason, EgressEndpoint, EgressPolicy, EgressRequest,
+    EgressRole, PlannerLocality, RequestSource, SharedRedactor, check_egress,
+};
 use helldive_protocol::session::{Capture, Mode};
 use helldive_protocol::traits::{
     BackendError, BoxFuture, CaptureBackend, CaptureRequest, CapturedFrame, CompanionState,
@@ -612,7 +615,12 @@ impl MediaSource for ValidatedMediaSource<'_> {
         let req = req.clone();
         let require_jpeg = self.require_jpeg;
         Box::pin(async move {
-            let captured = self.inner.capture(&req).await?;
+            let mut captured = self.inner.capture(&req).await?;
+            #[cfg(windows)]
+            if !captured.frames_held && helldive_win_backend::is_browser_password_focused() {
+                captured.frames_held = true;
+                return Ok(captured);
+            }
             if captured.frames_held || !require_jpeg {
                 return Ok(captured);
             }
@@ -1348,25 +1356,48 @@ pub fn spawn_task_session(
                 };
                 let recipients = consent_recipients(&provider_id, &model)?;
                 let rec_refs: Vec<&str> = recipients.iter().map(String::as_str).collect();
-                match check_consent(
+                let egress_policy = EgressPolicy {
+                    source: RequestSource::Interactive,
+                    allowed_providers: Vec::new(),
+                    allowed_deciders: Vec::new(),
+                    keep_local: true,
+                    planner_locality: PlannerLocality::Unknown,
+                    only_named_hosted: false,
+                    named_hosted_planners: Vec::new(),
+                    named_hosted_deciders: Vec::new(),
+                    named_hosted_speech: Vec::new(),
+                };
+                match check_egress(
                     rt.consent_store.as_ref(),
-                    &provider_id,
-                    &base_url,
-                    &model,
-                    &locality,
-                    &rec_refs,
+                    &egress_policy,
+                    &EgressRequest {
+                        role: EgressRole::Planner,
+                        provider: &provider_id,
+                        model: &model,
+                        endpoint: EgressEndpoint::Network {
+                            base_url: &base_url,
+                            locality: &locality,
+                        },
+                        recipients: &rec_refs,
+                    },
                 ) {
-                    ConsentDecision::NotNeededLocal | ConsentDecision::Consented { .. } => {}
-                    ConsentDecision::NotConsented { reason } => {
+                    EgressDecision::Allowed { .. } => {}
+                    EgressDecision::Blocked { reason } => {
                         let extra = match (&locality, &reason) {
-                            (OllamaLocality::Remote(host), _) => format!(" Ollama model forwards to remote host {host}."),
-                            (OllamaLocality::Unknown, ConsentDenyReason::OllamaLocalityUnknown) => {
-                                " Could not verify Ollama locality via /api/tags (failing closed)."
-                                    .to_owned()
+                            (OllamaLocality::Remote(host), _) => {
+                                format!(" Ollama model forwards to remote host {host}.")
                             }
+                            (
+                                OllamaLocality::Unknown,
+                                EgressDenyReason::UnknownLocality
+                                | EgressDenyReason::ConsentDenied(
+                                    ConsentDenyReason::OllamaLocalityUnknown,
+                                ),
+                            ) => " Could not verify Ollama locality via /api/tags (failing closed)."
+                                .to_owned(),
                             _ => String::new(),
                         };
-                        return Err(format!("Privacy consent blocked request: {reason}.{extra}"));
+                        return Err(format!("Egress policy blocked request: {reason}.{extra}"));
                     }
                 }
 

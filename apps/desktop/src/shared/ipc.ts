@@ -605,6 +605,11 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
   return invoke<UpdateCheckResult>("check_for_updates");
 }
 
+export async function installUpdate(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("install_update");
+}
+
 export type HookEventPayload =
   | { kind: "emergency-stop" }
   | { kind: "ptt-pressed" }

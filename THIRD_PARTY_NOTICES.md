@@ -13,7 +13,7 @@ python scripts/gen_licenses.py
 Sources:
 
 - Root Rust workspace (`Cargo.lock`): **204** third-party crate entries
-- Tauri desktop Rust workspace (`apps/desktop/src-tauri/Cargo.lock`): **508** third-party crate entries
+- Tauri desktop Rust workspace (`apps/desktop/src-tauri/Cargo.lock`): **520** third-party crate entries
 - Desktop npm dependencies (`apps/desktop/package-lock.json`): **199** package entries
 - Bundled third-party assets (`apps/desktop/public/cursors/`, `apps/desktop/public/fonts/`): **2** entries
 
@@ -33,21 +33,21 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 
 | License Expression | Entry Count |
 | --- | ---: |
-| MIT OR Apache-2.0 | 352 |
-| MIT | 301 |
+| MIT OR Apache-2.0 | 355 |
+| MIT | 302 |
 | Apache-2.0 OR MIT | 80 |
 | Unicode-3.0 | 36 |
-| Zlib OR Apache-2.0 OR MIT | 20 |
-| MIT/Apache-2.0 | 19 |
+| Zlib OR Apache-2.0 OR MIT | 24 |
+| MIT/Apache-2.0 | 20 |
 | MPL-2.0 | 17 |
 | ISC | 11 |
-| Apache-2.0 | 8 |
+| Apache-2.0 | 9 |
 | Apache-2.0 OR ISC OR MIT | 6 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 6 |
 | Unlicense OR MIT | 6 |
 | BSD-3-Clause | 5 |
+| Apache-2.0/MIT | 4 |
 | MIT OR Apache-2.0 OR Zlib | 4 |
-| Apache-2.0/MIT | 3 |
 | CC0-1.0 OR MIT-0 OR Apache-2.0 | 3 |
 | MIT OR Apache-2.0 OR LGPL-2.1-or-later | 3 |
 | (Apache-2.0 OR MIT) AND BSD-3-Clause | 2 |
@@ -67,6 +67,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | Apache-2.0 WITH LLVM-exception | 1 |
 | BlueOak-1.0.0 | 1 |
 | BSD-2-Clause | 1 |
+| BSD-2-Clause OR MIT OR Apache-2.0 | 1 |
 | BSD-3-Clause AND MIT | 1 |
 | BSD-3-Clause/MIT | 1 |
 | CC-BY-4.0 | 1 |
@@ -290,6 +291,8 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `aho-corasick` | `1.1.5` | Unlicense OR MIT | https://github.com/BurntSushi/aho-corasick |
 | `alloc-no-stdlib` | `3.0.0` | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib |
 | `alloc-stdlib` | `0.3.0` | BSD-3-Clause | https://github.com/dropbox/rust-alloc-no-stdlib |
+| `alsa` | `0.11.0` | Apache-2.0/MIT | https://github.com/diwic/alsa-rs |
+| `alsa-sys` | `0.4.0` | MIT | https://github.com/diwic/alsa-sys |
 | `android_system_properties` | `0.1.7` | MIT OR Apache-2.0 | https://github.com/nical/android_system_properties |
 | `anyhow` | `1.0.105` | MIT OR Apache-2.0 | https://github.com/dtolnay/anyhow |
 | `async-broadcast` | `0.7.2` | MIT OR Apache-2.0 | https://github.com/smol-rs/async-broadcast |
@@ -348,6 +351,8 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `core-graphics` | `0.25.0` | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | `core-graphics-types` | `0.2.0` | MIT OR Apache-2.0 | https://github.com/servo/core-foundation-rs |
 | `core_detect` | `1.0.0` | MIT/Apache-2.0 | https://github.com/thomcc/core_detect |
+| `coreaudio-rs` | `0.14.2` | MIT/Apache-2.0 | https://github.com/RustAudio/coreaudio-rs.git |
+| `cpal` | `0.18.2` | Apache-2.0 | https://github.com/RustAudio/cpal |
 | `cpufeatures` | `0.3.2` | MIT OR Apache-2.0 | https://github.com/RustCrypto/utils |
 | `crc32fast` | `1.5.6` | MIT OR Apache-2.0 | https://github.com/srijs/rust-crc32fast |
 | `crossbeam-channel` | `0.5.17` | MIT OR Apache-2.0 | https://github.com/crossbeam-rs/crossbeam |
@@ -359,6 +364,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `darling` | `0.24.1` | MIT | https://github.com/TedDriggs/darling |
 | `darling_core` | `0.24.1` | MIT | https://github.com/TedDriggs/darling |
 | `darling_macro` | `0.24.1` | MIT | https://github.com/TedDriggs/darling |
+| `dasp_sample` | `0.11.0` | MIT OR Apache-2.0 | https://github.com/rustaudio/sample.git |
 | `dbus` | `0.9.12` | Apache-2.0/MIT | https://github.com/diwic/dbus-rs |
 | `deranged` | `0.5.9` | MIT OR Apache-2.0 | https://github.com/jhpratt/deranged |
 | `derive_more` | `2.1.1` | MIT | https://github.com/JelteF/derive_more |
@@ -489,6 +495,7 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `lock_api` | `0.4.14` | MIT OR Apache-2.0 | https://github.com/Amanieu/parking_lot |
 | `log` | `0.4.35` | MIT OR Apache-2.0 | https://github.com/rust-lang/log |
 | `lru-slab` | `0.1.3` | MIT OR Apache-2.0 OR Zlib | https://github.com/Ralith/lru-slab |
+| `mach2` | `0.6.0` | BSD-2-Clause OR MIT OR Apache-2.0 | https://github.com/JohnTitor/mach2 |
 | `markup5ever` | `0.40.0` | MIT OR Apache-2.0 | https://github.com/servo/html5ever |
 | `memchr` | `2.8.4` | Unlicense OR MIT | https://github.com/BurntSushi/memchr |
 | `memoffset` | `0.9.1` | MIT | https://github.com/Gilnaa/memoffset |
@@ -505,11 +512,17 @@ Internal workspace packages (`helldive-*`) are omitted from the third-party tabl
 | `new_debug_unreachable` | `1.0.6` | MIT | https://github.com/mbrubeck/rust-debug-unreachable |
 | `nix` | `0.31.4` | MIT | https://github.com/nix-rust/nix |
 | `num-conv` | `0.2.2` | MIT OR Apache-2.0 | https://github.com/jhpratt/num-conv |
+| `num-derive` | `0.4.2` | MIT OR Apache-2.0 | https://github.com/rust-num/num-derive |
+| `num-traits` | `0.2.19` | MIT OR Apache-2.0 | https://github.com/rust-num/num-traits |
 | `num_enum` | `0.7.6` | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicitonion/num_enum |
 | `num_enum_derive` | `0.7.6` | BSD-3-Clause OR MIT OR Apache-2.0 | https://github.com/illicitonion/num_enum |
 | `objc2` | `0.6.5` | MIT | https://github.com/madsmtm/objc2 |
 | `objc2-app-kit` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| `objc2-audio-toolbox` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| `objc2-avf-audio` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | `objc2-cloud-kit` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| `objc2-core-audio` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
+| `objc2-core-audio-types` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | `objc2-core-data` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | `objc2-core-foundation` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
 | `objc2-core-graphics` | `0.3.2` | Zlib OR Apache-2.0 OR MIT | https://github.com/madsmtm/objc2 |
