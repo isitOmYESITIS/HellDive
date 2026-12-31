@@ -18,6 +18,8 @@
 //! Severity is strictly monotonic (`Deny > Ask > Allow`): no layer may ever
 //! downgrade a `Deny` or an `Ask`, and parse failures never allow.
 
+use helldive_lines::{OpenTarget, validate_open_target};
+
 use crate::normalize::{NormalizedText, normalize_for_gate};
 use crate::patterns::{
     CREDENTIAL_TERM_RE, DEFENDER_FLAG_RE, DELETE_TERM_RE, DIALOG_DELETE_TERM_RE, FETCH_EXEC_RE,
@@ -124,6 +126,52 @@ const HELLDIVE_UNSAFE_FLAGS: &[&str] = &[
 ];
 
 const LAUNCH_CUES: &[&str] = &["run", "execute", "exec", "invoke", "launch"];
+
+const BLOCKED_OPEN_APPS: &[&str] = &[
+    "bash",
+    "bitsadmin",
+    "certutil",
+    "cmd",
+    "conhost",
+    "control",
+    "cscript",
+    "forfiles",
+    "gpedit",
+    "mmc",
+    "msconfig",
+    "mshta",
+    "msiexec",
+    "node",
+    "pcalua",
+    "perl",
+    "powershell",
+    "pwsh",
+    "python",
+    "python3",
+    "regedit",
+    "regsvr32",
+    "ruby",
+    "rundll32",
+    "schtasks",
+    "services",
+    "sh",
+    "taskmgr",
+    "windowsterminal",
+    "wscript",
+    "wsl",
+    "wt",
+    "zsh",
+];
+
+const MODIFIER_KEYS: &[&str] = &[
+    "ctrl", "control", "lctrl", "rctrl", "shift", "lshift", "rshift", "alt", "menu", "lalt",
+    "ralt", "win", "lwin", "rwin", "super", "meta", "windows", "cmd", "command",
+];
+
+const OPEN_EXEC_EXTENSIONS: &[&str] = &[
+    ".exe", ".com", ".bat", ".cmd", ".ps1", ".msc", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+    ".hta", ".cpl", ".scr", ".lnk", ".pif", ".msi", ".msp",
+];
 
 /// Classification of the destination window/action driving Layer-1 and
 /// key-chord policy.
@@ -332,6 +380,21 @@ pub enum ActionKind {
         ax_focus_is_text_input: bool,
         frontmost_exe: Option<String>,
     },
+    /// Hold a key (`hold KEY`). Follows the same rules as
+    /// [`ActionKind::KeyChord`], and holding a bare modifier key always asks.
+    HoldKey {
+        key: String,
+        ax_focus_is_text_input: bool,
+        frontmost_exe: Option<String>,
+    },
+    /// Open an app, folder, or link (`open "..."`).
+    Open {
+        target: String,
+        private_mode: bool,
+        /// `true` only when opening a web link inside a verified shared
+        /// browser during Private mode.
+        in_shared_browser: bool,
+    },
     /// Mouse click on the target element/coordinates.
     Click,
     /// Mouse button hold or drag gesture.
@@ -366,11 +429,12 @@ pub fn classify_target(input: &GateInput) -> TargetKind {
     }
 
     let exe = match &input.action {
-        ActionKind::TypeText { frontmost_exe, .. } | ActionKind::KeyChord { frontmost_exe, .. } => {
-            frontmost_exe.as_deref()
-        }
+        ActionKind::TypeText { frontmost_exe, .. }
+        | ActionKind::KeyChord { frontmost_exe, .. }
+        | ActionKind::HoldKey { frontmost_exe, .. } => frontmost_exe.as_deref(),
         ActionKind::CommandText { .. }
         | ActionKind::RawText { .. }
+        | ActionKind::Open { .. }
         | ActionKind::Click
         | ActionKind::MouseHoldOrDrag { .. } => return TargetKind::CommandContext,
     };
@@ -516,12 +580,14 @@ fn evaluate_non_layer3(
         ActionKind::CommandText { text }
         | ActionKind::TypeText { text, .. }
         | ActionKind::RawText { text } => Some(text.as_str()),
-        ActionKind::KeyChord { .. } | ActionKind::Click | ActionKind::MouseHoldOrDrag { .. } => {
-            None
-        }
+        ActionKind::KeyChord { .. }
+        | ActionKind::HoldKey { .. }
+        | ActionKind::Open { .. }
+        | ActionKind::Click
+        | ActionKind::MouseHoldOrDrag { .. } => None,
     };
 
-    let norm_opt = if let Some(text) = text_opt {
+    let mut norm_opt = if let Some(text) = text_opt {
         if text.len() > MAX_GATE_INPUT_BYTES {
             return (
                 deny(
@@ -544,8 +610,46 @@ fn evaluate_non_layer3(
         None
     };
 
-    // Layer 1 (target-aware).
-    if let Some(norm) = &norm_opt {
+    // ActionKind::Open follows HELLDIVE_PLAN.md (http/https/mailto only;
+    // unverified apps/folders, mailto, http://, and query/fragment URLs ask;
+    // disallowed schemes, userinfo, and Private-mode non-browser links deny).
+    if let ActionKind::Open {
+        target: open_target,
+        private_mode,
+        in_shared_browser,
+    } = &input.action
+    {
+        if open_target.len() > MAX_GATE_INPUT_BYTES {
+            return (
+                deny(
+                    "gate.input_too_large",
+                    "Open target exceeded safety-gate size limit.",
+                ),
+                None,
+                false,
+            );
+        }
+        if open_target.contains('\0') {
+            return (
+                deny("win.nul_byte", "Open target contained a NUL byte."),
+                None,
+                false,
+            );
+        }
+        let (open_verdict, url_norm) =
+            check_open_action(open_target, *private_mode, *in_shared_browser);
+        verdict = combine(verdict, open_verdict);
+        if verdict.is_denied() {
+            return (verdict, url_norm, false);
+        }
+        norm_opt = url_norm;
+    }
+
+    // Layer 1 (target-aware; skipped for validated ActionKind::Open URLs so
+    // path segments like `/format` are not treated as shell commands).
+    if !matches!(input.action, ActionKind::Open { .. })
+        && let Some(norm) = &norm_opt
+    {
         let l1 = check_layer1(norm);
         let scoped_l1 = match target {
             TargetKind::CommandContext => {
@@ -601,9 +705,30 @@ fn evaluate_non_layer3(
     }
 
     // Layer 4: Target element & enclosing dialog floor (holds even when
-    // `config.confirmations == false`).
+    // `config.confirmations == false`). A missing or all-empty element on
+    // `Click` or `MouseHoldOrDrag` always asks (never downgrading a `Deny`).
+    let has_non_empty_element = input
+        .element
+        .as_ref()
+        .is_some_and(|el| !is_element_empty(el));
+    if matches!(
+        input.action,
+        ActionKind::Click | ActionKind::MouseHoldOrDrag { .. }
+    ) && !has_non_empty_element
+    {
+        verdict = combine(
+            verdict,
+            ask(
+                "gate.missing_element_context",
+                "Click or mouse hold has no target element context; confirmation required.",
+            ),
+        );
+    }
+
     let is_safe_backout = input.element.as_ref().is_some_and(is_safe_backout_element);
-    if let Some(element) = &input.element {
+    if let Some(element) = &input.element
+        && !is_element_empty(element)
+    {
         verdict = combine(verdict, check_layer4(element, is_safe_backout));
         if verdict.is_denied() {
             return (verdict, norm_opt, is_safe_backout);
@@ -1227,136 +1352,53 @@ fn check_layer2(
             ax_focus_is_text_input,
             frontmost_exe,
         } => {
-            let lower: Vec<String> = keys.iter().map(|k| k.to_ascii_lowercase()).collect();
-            let has = |name: &str| lower.iter().any(|k| k == name);
-            let has_any = |names: &[&str]| names.iter().any(|n| has(n));
-
-            let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl"]);
-            let has_shift = has_any(&["shift", "lshift", "rshift"]);
-            let has_alt = has_any(&["alt", "menu", "lalt", "ralt"]);
-            let has_win = has_any(&["win", "lwin", "rwin", "super", "meta", "windows"]);
-            let has_cmd = has_any(&["cmd", "command"]);
-            let has_del = has_any(&["del", "delete"]);
-            let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
-
-            if has_ctrl && has_alt && has_del {
-                return deny("win.system_chord_blocked", "Blocked Ctrl+Alt+Del chord.");
+            let chord_v = check_key_chord(
+                keys,
+                *ax_focus_is_text_input,
+                frontmost_exe.as_deref(),
+                target,
+                config,
+            );
+            if chord_v.is_denied() {
+                return chord_v;
             }
-
-            if has_shift && has_del {
+            verdict = combine(verdict, chord_v);
+        }
+        ActionKind::HoldKey {
+            key,
+            ax_focus_is_text_input,
+            frontmost_exe,
+        } => {
+            let expanded = expand_hold_keys(key);
+            if expanded.is_empty() || expanded.iter().any(String::is_empty) {
                 verdict = combine(
                     verdict,
                     ask(
-                        "gate.permanent_delete_chord",
-                        "Shift+Delete permanently deletes without Recycle Bin and always requires confirmation.",
+                        "gate.hold_empty_key",
+                        "Holding an empty or malformed key target requires confirmation.",
                     ),
                 );
-            } else if has_del && lower.len() == 1 && target != TargetKind::PlainTextEditor {
-                verdict = combine(
-                    verdict,
-                    ask(
-                        "gate.delete_key",
-                        "Delete key outside plain-text editors requires confirmation.",
-                    ),
+            } else {
+                let chord_v = check_key_chord(
+                    &expanded,
+                    *ax_focus_is_text_input,
+                    frontmost_exe.as_deref(),
+                    target,
+                    config,
                 );
-            }
-
-            if (has_ctrl || has_cmd) && has_enter {
-                verdict = combine(
-                    verdict,
-                    ask(
-                        "gate.ctrl_enter_send",
-                        "Ctrl+Enter commonly sends or submits and always requires confirmation.",
-                    ),
-                );
-            }
-
-            if (has_alt && has("f4"))
-                || (has_ctrl && has("f4"))
-                || ((has_ctrl || has_cmd || has_win) && has_any(&["w", "q"]))
-            {
-                verdict = combine(
-                    verdict,
-                    ask(
-                        "gate.quit_or_close_chord",
-                        "Quit or close shortcut always requires confirmation.",
-                    ),
-                );
-            }
-
-            if has_win && has_any(&["l", "r"]) {
-                verdict = combine(
-                    verdict,
-                    ask(
-                        "win.lock_or_run_chord",
-                        "Win+L (Lock) and Win+R (Run) always require confirmation.",
-                    ),
-                );
-            }
-
-            if has_win && has("x") {
-                verdict = combine(
-                    verdict,
-                    ask(
-                        "win.power_user_chord",
-                        "Win+X opens the power-user menu and always requires confirmation.",
-                    ),
-                );
-            }
-
-            let is_single_enter = lower.len() == 1 && has_enter;
-            let is_ctrl_m_or_j = lower.len() == 2 && (has_ctrl || has_cmd) && has_any(&["m", "j"]);
-            let is_enter_equiv = is_single_enter || is_ctrl_m_or_j;
-
-            if target == TargetKind::CommandContext {
-                if has_enter || is_ctrl_m_or_j {
+                if chord_v.is_denied() {
+                    return chord_v;
+                }
+                verdict = combine(verdict, chord_v);
+                if expanded.iter().any(|k| MODIFIER_KEYS.contains(&k.as_str())) {
                     verdict = combine(
                         verdict,
                         ask(
-                            "gate.command_context_enter",
-                            "Enter (including Shift+Enter / Alt+Enter / numpadenter / Ctrl+M / Ctrl+J) always requires confirmation in a command context.",
+                            "gate.hold_modifier_key",
+                            "Holding a bare modifier key always requires confirmation.",
                         ),
                     );
                 }
-
-                let is_paste = (lower.len() == 2 && (has_ctrl || has_cmd) && has("v"))
-                    || (lower.len() == 3 && (has_ctrl || has_cmd) && has_shift && has("v"))
-                    || (lower.len() == 2 && has_shift && has_any(&["insert", "ins"]));
-                if is_paste {
-                    verdict = combine(
-                        verdict,
-                        ask(
-                            "gate.command_context_paste",
-                            "Paste chords in a command context always require confirmation.",
-                        ),
-                    );
-                }
-
-                let is_history = (lower.len() == 1
-                    && has_any(&["up", "arrowup", "down", "arrowdown", "f7", "f8"]))
-                    || (lower.len() == 2 && (has_ctrl || has_cmd) && has("r"));
-                if is_history {
-                    verdict = combine(
-                        verdict,
-                        ask(
-                            "gate.command_context_history",
-                            "History recall shortcuts in a command context always require confirmation.",
-                        ),
-                    );
-                }
-            } else if is_enter_equiv
-                && *ax_focus_is_text_input
-                && !frontmost_exe
-                    .as_deref()
-                    .is_some_and(|exe| is_allowlisted_editor(exe, config.allowlisted_editor_exes))
-            {
-                verdict = combine(
-                    verdict,
-                    ask(
-                        "gate.chat_enter",
-                        "Enter/Return (or numpadenter / Ctrl+M / Ctrl+J) in focused text field outside allowlisted editors requires confirmation.",
-                    ),
-                );
             }
         }
         ActionKind::MouseHoldOrDrag { in_signature_task } => {
@@ -1370,7 +1412,10 @@ fn check_layer2(
                 );
             }
         }
-        ActionKind::CommandText { .. } | ActionKind::Click | ActionKind::RawText { .. } => {}
+        ActionKind::CommandText { .. }
+        | ActionKind::Open { .. }
+        | ActionKind::Click
+        | ActionKind::RawText { .. } => {}
     }
 
     // Payment / signing / credential terms on text payloads (excluding
@@ -1426,6 +1471,318 @@ fn check_layer2(
     }
 
     verdict
+}
+
+fn check_key_chord(
+    keys: &[String],
+    ax_focus_is_text_input: bool,
+    frontmost_exe: Option<&str>,
+    target: TargetKind,
+    config: &GateConfig,
+) -> Verdict {
+    let mut verdict = Verdict::Allow;
+    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
+    let has = |name: &str| lower.iter().any(|k| k == name);
+    let has_any = |names: &[&str]| names.iter().any(|n| has(n));
+
+    let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl"]);
+    let has_shift = has_any(&["shift", "lshift", "rshift"]);
+    let has_alt = has_any(&["alt", "menu", "lalt", "ralt"]);
+    let has_win = has_any(&["win", "lwin", "rwin", "super", "meta", "windows"]);
+    let has_cmd = has_any(&["cmd", "command"]);
+    let has_del = has_any(&["del", "delete"]);
+    let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
+
+    if has_ctrl && has_alt && has_del {
+        return deny("win.system_chord_blocked", "Blocked Ctrl+Alt+Del chord.");
+    }
+
+    if has_shift && has_del {
+        verdict = combine(
+            verdict,
+            ask(
+                "gate.permanent_delete_chord",
+                "Shift+Delete permanently deletes without Recycle Bin and always requires confirmation.",
+            ),
+        );
+    } else if has_del && lower.len() == 1 && target != TargetKind::PlainTextEditor {
+        verdict = combine(
+            verdict,
+            ask(
+                "gate.delete_key",
+                "Delete key outside plain-text editors requires confirmation.",
+            ),
+        );
+    }
+
+    if (has_ctrl || has_cmd) && has_enter {
+        verdict = combine(
+            verdict,
+            ask(
+                "gate.ctrl_enter_send",
+                "Ctrl+Enter commonly sends or submits and always requires confirmation.",
+            ),
+        );
+    }
+
+    if (has_alt && has("f4"))
+        || (has_ctrl && has("f4"))
+        || ((has_ctrl || has_cmd || has_win) && has_any(&["w", "q"]))
+    {
+        verdict = combine(
+            verdict,
+            ask(
+                "gate.quit_or_close_chord",
+                "Quit or close shortcut always requires confirmation.",
+            ),
+        );
+    }
+
+    if has_win && has_any(&["l", "r"]) {
+        verdict = combine(
+            verdict,
+            ask(
+                "win.lock_or_run_chord",
+                "Win+L (Lock) and Win+R (Run) always require confirmation.",
+            ),
+        );
+    }
+
+    if has_win && has("x") {
+        verdict = combine(
+            verdict,
+            ask(
+                "win.power_user_chord",
+                "Win+X opens the power-user menu and always requires confirmation.",
+            ),
+        );
+    }
+
+    let is_single_enter = lower.len() == 1 && has_enter;
+    let is_ctrl_m_or_j = lower.len() == 2 && (has_ctrl || has_cmd) && has_any(&["m", "j"]);
+    let is_enter_equiv = is_single_enter || is_ctrl_m_or_j;
+
+    if target == TargetKind::CommandContext {
+        if has_enter || is_ctrl_m_or_j {
+            verdict = combine(
+                verdict,
+                ask(
+                    "gate.command_context_enter",
+                    "Enter (including Shift+Enter / Alt+Enter / numpadenter / Ctrl+M / Ctrl+J) always requires confirmation in a command context.",
+                ),
+            );
+        }
+
+        let is_paste = (lower.len() == 2 && (has_ctrl || has_cmd) && has("v"))
+            || (lower.len() == 3 && (has_ctrl || has_cmd) && has_shift && has("v"))
+            || (lower.len() == 2 && has_shift && has_any(&["insert", "ins"]));
+        if is_paste {
+            verdict = combine(
+                verdict,
+                ask(
+                    "gate.command_context_paste",
+                    "Paste chords in a command context always require confirmation.",
+                ),
+            );
+        }
+
+        let is_history = (lower.len() == 1
+            && has_any(&["up", "arrowup", "down", "arrowdown", "f7", "f8"]))
+            || (lower.len() == 2 && (has_ctrl || has_cmd) && has("r"));
+        if is_history {
+            verdict = combine(
+                verdict,
+                ask(
+                    "gate.command_context_history",
+                    "History recall shortcuts in a command context always require confirmation.",
+                ),
+            );
+        }
+    } else if is_enter_equiv
+        && ax_focus_is_text_input
+        && !frontmost_exe
+            .is_some_and(|exe| is_allowlisted_editor(exe, config.allowlisted_editor_exes))
+    {
+        verdict = combine(
+            verdict,
+            ask(
+                "gate.chat_enter",
+                "Enter/Return (or numpadenter / Ctrl+M / Ctrl+J) in focused text field outside allowlisted editors requires confirmation.",
+            ),
+        );
+    }
+
+    verdict
+}
+
+fn check_open_action(
+    raw_target: &str,
+    private_mode: bool,
+    in_shared_browser: bool,
+) -> (Verdict, Option<NormalizedText>) {
+    if raw_target.chars().any(is_unicode_format_char) {
+        return (
+            deny(
+                "gate.open_blocked",
+                "Open target contained invisible Unicode format characters.",
+            ),
+            None,
+        );
+    }
+    match validate_open_target(raw_target, private_mode) {
+        Err(_) => (
+            deny(
+                "gate.open_blocked",
+                "Open target failed URL/URI validation or uses a disallowed scheme.",
+            ),
+            None,
+        ),
+        Ok(OpenTarget::Mailto(mailto)) => (
+            ask(
+                "gate.open_mailto",
+                "Opening a mailto draft always requires confirmation.",
+            ),
+            Some(normalize_for_gate(&mailto)),
+        ),
+        Ok(OpenTarget::AppOrFolder(name)) => {
+            let base = normalize_open_app_base(&name);
+            if BLOCKED_OPEN_APPS.contains(&base.as_str()) || DENY_COMMANDS.contains(&base.as_str())
+            {
+                return (
+                    deny(
+                        "gate.open_blocked_app",
+                        "Blocked opening a shell or destructive system tool.",
+                    ),
+                    None,
+                );
+            }
+            if AGENT_EXES.contains(&base.as_str()) {
+                return (
+                    ask(
+                        "gate.agent_launch",
+                        "Opening another agent requires confirmation.",
+                    ),
+                    None,
+                );
+            }
+            (
+                ask(
+                    "gate.open_app_or_folder_unverified",
+                    "App or folder target cannot be verified without resolving its path; confirmation required.",
+                ),
+                None,
+            )
+        }
+        Ok(OpenTarget::Url(url)) => {
+            let url_norm = Some(normalize_for_gate(&url));
+            let Some((scheme, rest)) = url.split_once("://") else {
+                return (
+                    deny("gate.open_blocked", "Open URL is missing a scheme."),
+                    url_norm,
+                );
+            };
+            let auth_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+            if rest[..auth_end].contains('@') {
+                return (
+                    deny(
+                        "gate.open_url_userinfo",
+                        "Blocked URL containing embedded user info (`user:pass@`).",
+                    ),
+                    url_norm,
+                );
+            }
+            if private_mode && !in_shared_browser {
+                return (
+                    deny(
+                        "gate.open_private_mode_off_browser",
+                        "Web links in Private mode are only allowed in the verified shared browser.",
+                    ),
+                    url_norm,
+                );
+            }
+            let mut verdict = Verdict::Allow;
+            if scheme.eq_ignore_ascii_case("http") {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "gate.open_cleartext_url",
+                        "Opening a cleartext http:// URL requires confirmation.",
+                    ),
+                );
+            }
+            if url.contains('?') || url.contains('#') {
+                verdict = combine(
+                    verdict,
+                    ask(
+                        "gate.open_url_query_or_fragment",
+                        "Opening a URL with a query string or fragment requires confirmation.",
+                    ),
+                );
+            }
+            (verdict, url_norm)
+        }
+    }
+}
+
+fn normalize_key_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| !is_unicode_format_char(c))
+        .collect::<String>()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn expand_hold_keys(raw: &str) -> Vec<String> {
+    let cleaned = normalize_key_token(raw);
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    if cleaned.len() > 1 && cleaned.contains('+') && cleaned != "numpad+" {
+        return cleaned.split('+').map(normalize_key_token).collect();
+    }
+    vec![cleaned]
+}
+
+fn normalize_open_app_base(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| !is_unicode_format_char(c))
+        .collect();
+    let mut base = exe_basename_lower(&cleaned);
+    loop {
+        let trimmed = base.trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+        if trimmed.len() != base.len() {
+            base.truncate(trimmed.len());
+            continue;
+        }
+        if let Some(ext) = OPEN_EXEC_EXTENSIONS
+            .iter()
+            .find(|&&ext| base.ends_with(ext))
+        {
+            base.truncate(base.len() - ext.len());
+            continue;
+        }
+        break;
+    }
+    base
+}
+
+fn is_blank_or_invisible(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_whitespace() || is_unicode_format_char(c))
+}
+
+fn is_element_empty(el: &ElementContext) -> bool {
+    is_blank_or_invisible(&el.title)
+        && is_blank_or_invisible(&el.label)
+        && is_blank_or_invisible(&el.placeholder)
+        && is_blank_or_invisible(&el.help)
+        && is_blank_or_invisible(&el.id)
+        && is_blank_or_invisible(&el.ancestor)
+        && el.dialog.as_deref().is_none_or(is_blank_or_invisible)
+        && !el.is_password_field
+        && !el.is_card_or_otp_field
+        && !el.is_username_field
 }
 
 fn matches_hinglish_or_negation(text: &str) -> bool {
@@ -1488,31 +1845,46 @@ fn is_send_candidate(
         }
     }
 
-    if let ActionKind::KeyChord {
-        keys,
-        ax_focus_is_text_input,
-        ..
-    } = action
-    {
-        let lower: Vec<String> = keys.iter().map(|k| k.to_ascii_lowercase()).collect();
-        let has = |name: &str| lower.iter().any(|k| k == name);
-        let has_any = |names: &[&str]| names.iter().any(|n| has(n));
-        let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl", "cmd", "command"]);
-        let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
-        let is_ctrl_m_or_j = lower.len() == 2 && has_ctrl && has_any(&["m", "j"]);
-
-        if has_ctrl && has_enter {
-            return true;
-        }
-        if target == TargetKind::TextApp
-            && *ax_focus_is_text_input
-            && ((lower.len() == 1 && has_enter) || is_ctrl_m_or_j)
+    match action {
+        ActionKind::KeyChord {
+            keys,
+            ax_focus_is_text_input,
+            ..
+        } if is_key_chord_send_candidate(keys, *ax_focus_is_text_input, target) => true,
+        ActionKind::HoldKey {
+            key,
+            ax_focus_is_text_input,
+            ..
+        } if is_key_chord_send_candidate(
+            &expand_hold_keys(key),
+            *ax_focus_is_text_input,
+            target,
+        ) =>
         {
-            return true;
+            true
         }
+        _ => false,
     }
+}
 
-    false
+fn is_key_chord_send_candidate(
+    keys: &[String],
+    ax_focus_is_text_input: bool,
+    target: TargetKind,
+) -> bool {
+    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
+    let has = |name: &str| lower.iter().any(|k| k == name);
+    let has_any = |names: &[&str]| names.iter().any(|n| has(n));
+    let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl", "cmd", "command"]);
+    let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
+    let is_ctrl_m_or_j = lower.len() == 2 && has_ctrl && has_any(&["m", "j"]);
+
+    if has_ctrl && has_enter {
+        return true;
+    }
+    target == TargetKind::TextApp
+        && ax_focus_is_text_input
+        && ((lower.len() == 1 && has_enter) || is_ctrl_m_or_j)
 }
 
 fn check_repeat_send(ctx: &EvalContext, window_ms: Option<u64>) -> Verdict {
