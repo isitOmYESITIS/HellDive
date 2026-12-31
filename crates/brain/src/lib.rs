@@ -10,6 +10,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod async_planner;
+pub mod frame_ring;
+pub mod guards;
+pub mod planner;
+pub mod session_state;
 pub mod stream_guard;
 
 use std::future::Future;
@@ -27,6 +32,26 @@ use helldive_protocol::traits::{
 };
 use helldive_storage::clock::{ClockReport, CommandClock};
 
+pub use async_planner::{AsyncPlannerDeps, run_session_async};
+pub use frame_ring::{
+    DEFAULT_CHANGE_THRESHOLD, DEFAULT_HEARTBEAT_MS, DEFAULT_RING_SIZE, FrameEntry, FrameRing,
+    POST_ACTION_BURST_MS, PushOutcome,
+};
+pub use guards::{
+    ADOPT_NEVER, ActingLock, DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS, LET_GO_TIMEOUT_MS, LoopGuards,
+    REFUSED_TURNS_LIMIT, REPEATED_STEP_LIMIT, StopReason, TAKEOVER_IDLE_MS, is_adopt_never,
+};
+pub use planner::{
+    PlannerConfig, PlannerDeps, SessionReport, TurnRecord, TurnStep, build_fenced_prompt,
+    run_session,
+};
+pub use session_state::{
+    CaptureMediaSource, ConfirmHandler, ConfirmRequest, DEFAULT_CONFIRM_COUNTDOWN_S,
+    DEFAULT_MAX_SECONDS, DEFAULT_MAX_TOKENS, DEFAULT_RISK_TIMEOUT_MS, FollowUpHistory,
+    GUIDE_HISTORY_LIMIT, HeadlessDenyConfirm, LiveModeError, MediaSource, SpeculativeEvent,
+    SpeculativeSink, TASK_HISTORY_LIMIT, TASK_HISTORY_TTL_MS, check_live_stt_allowed,
+    planner_config_from,
+};
 pub use stream_guard::{GuardDecision, StreamGuard};
 
 /// Redacting sink passed to `LineParser` so typed text counts are tracked
@@ -115,7 +140,7 @@ pub struct DryRunReport {
 ///
 /// Only intended for offline fake/local dry runs where `Provider`, `Decider`,
 /// and `InputBackend` resolve synchronously.
-fn poll_ready<F: Future>(fut: F) -> Result<F::Output, String> {
+pub(crate) fn poll_ready<F: Future>(fut: F) -> Result<F::Output, String> {
     let mut cx = Context::from_waker(Waker::noop());
     let mut fut = std::pin::pin!(fut);
     match fut.as_mut().poll(&mut cx) {
@@ -282,28 +307,56 @@ pub fn run_dry_turn(
     })
 }
 
-fn evaluate_command(
+pub(crate) fn safe_command_label(command: &Command, source: &str) -> String {
+    match command {
+        Command::Type { text } => format!("type [typed {} chars]", text.as_str().chars().count()),
+        Command::ElType { id, text } => {
+            format!("type #{id} [typed {} chars]", text.as_str().chars().count())
+        }
+        _ => source.to_owned(),
+    }
+}
+
+pub(crate) fn evaluate_command(
     command: &Command,
     redacted_source: &str,
     decider: &dyn Decider,
     frontmost_exe: Option<&str>,
 ) -> (Option<f64>, Verdict) {
+    evaluate_command_with_config(
+        command,
+        redacted_source,
+        decider,
+        frontmost_exe,
+        &GateConfig::default(),
+        false,
+    )
+}
+
+pub(crate) fn evaluate_command_with_config(
+    command: &Command,
+    redacted_source: &str,
+    decider: &dyn Decider,
+    target_exe: Option<&str>,
+    gate_config: &GateConfig,
+    in_drive_mode: bool,
+) -> (Option<f64>, Verdict) {
     let (action, decision_context) = match command {
         Command::Type { text } => (
             ActionKind::TypeText {
                 text: text.as_str().to_owned(),
-                in_drive_mode: false,
+                in_drive_mode,
                 ax_focus_is_text_input: true,
-                frontmost_exe: frontmost_exe.map(str::to_owned),
+                frontmost_exe: target_exe.map(str::to_owned),
             },
             text.as_str().to_owned(),
         ),
         Command::ElType { text, .. } => (
             ActionKind::TypeText {
                 text: text.as_str().to_owned(),
-                in_drive_mode: false,
+                in_drive_mode,
                 ax_focus_is_text_input: true,
-                frontmost_exe: frontmost_exe.map(str::to_owned),
+                frontmost_exe: target_exe.map(str::to_owned),
             },
             text.as_str().to_owned(),
         ),
@@ -316,7 +369,7 @@ fn evaluate_command(
                     // Without a live UIA focus probe in dry-run, fail closed so
                     // Enter in browser/chat apps asks rather than sending.
                     ax_focus_is_text_input: true,
-                    frontmost_exe: frontmost_exe.map(str::to_owned),
+                    frontmost_exe: target_exe.map(str::to_owned),
                 },
                 format!("press {joined}"),
             )
@@ -346,7 +399,7 @@ fn evaluate_command(
 
     // Meta commands (`say`, `done`, `note`, `task`, `wait`) are safe read/report
     // steps only when the decider returns a valid finite score below threshold.
-    let threshold = GateConfig::default().risk_threshold;
+    let threshold = gate_config.risk_threshold;
     let verdict = if matches!(
         command,
         Command::Say { .. }
@@ -370,7 +423,7 @@ fn evaluate_command(
             parse_failed: false,
             is_run_box: false,
             window_title: None,
-            config: GateConfig::default(),
+            config: *gate_config,
         })
     };
 
@@ -395,7 +448,7 @@ fn evaluate_command(
     (risk_score, verdict)
 }
 
-fn to_wire_command(id: u32, command: &Command, redacted_source: &str) -> WireCommand {
+pub(crate) fn to_wire_command(id: u32, command: &Command, redacted_source: &str) -> WireCommand {
     let element = match command {
         Command::ElPress { id: n }
         | Command::ElClick { id: n }

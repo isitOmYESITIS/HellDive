@@ -366,12 +366,16 @@ dependencies = [
 name = "helldive-brain"
 version = "0.1.0"
 dependencies = [
+ "helldive-config",
  "helldive-decide",
  "helldive-gate",
  "helldive-lines",
+ "helldive-privacy",
  "helldive-protocol",
  "helldive-providers",
  "helldive-storage",
+ "helldive-win-backend",
+ "tokio",
 ]
 
 [[package]]
