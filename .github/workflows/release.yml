@@ -59,7 +59,7 @@ jobs:
           python scripts/ci/release_checks.py --verify-sums release-dist
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: "release-dist/*"
 
