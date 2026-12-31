@@ -9,4 +9,5 @@ publish.workspace = true
 
 [dependencies]
 fancy-regex.workspace = true
+helldive-lines = { version = "0.1.0", path = "../lines" }
 regex.workspace = true
