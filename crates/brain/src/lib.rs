@@ -297,28 +297,56 @@ pub fn run_dry_turn(
     })
 }
 
+pub(crate) fn safe_command_label(command: &Command, source: &str) -> String {
+    match command {
+        Command::Type { text } => format!("type [typed {} chars]", text.as_str().chars().count()),
+        Command::ElType { id, text } => {
+            format!("type #{id} [typed {} chars]", text.as_str().chars().count())
+        }
+        _ => source.to_owned(),
+    }
+}
+
 pub(crate) fn evaluate_command(
     command: &Command,
     redacted_source: &str,
     decider: &dyn Decider,
     frontmost_exe: Option<&str>,
 ) -> (Option<f64>, Verdict) {
+    evaluate_command_with_config(
+        command,
+        redacted_source,
+        decider,
+        frontmost_exe,
+        &GateConfig::default(),
+        false,
+    )
+}
+
+pub(crate) fn evaluate_command_with_config(
+    command: &Command,
+    redacted_source: &str,
+    decider: &dyn Decider,
+    target_exe: Option<&str>,
+    gate_config: &GateConfig,
+    in_drive_mode: bool,
+) -> (Option<f64>, Verdict) {
     let (action, decision_context) = match command {
         Command::Type { text } => (
             ActionKind::TypeText {
                 text: text.as_str().to_owned(),
-                in_drive_mode: false,
+                in_drive_mode,
                 ax_focus_is_text_input: true,
-                frontmost_exe: frontmost_exe.map(str::to_owned),
+                frontmost_exe: target_exe.map(str::to_owned),
             },
             text.as_str().to_owned(),
         ),
         Command::ElType { text, .. } => (
             ActionKind::TypeText {
                 text: text.as_str().to_owned(),
-                in_drive_mode: false,
+                in_drive_mode,
                 ax_focus_is_text_input: true,
-                frontmost_exe: frontmost_exe.map(str::to_owned),
+                frontmost_exe: target_exe.map(str::to_owned),
             },
             text.as_str().to_owned(),
         ),
@@ -331,7 +359,7 @@ pub(crate) fn evaluate_command(
                     // Without a live UIA focus probe in dry-run, fail closed so
                     // Enter in browser/chat apps asks rather than sending.
                     ax_focus_is_text_input: true,
-                    frontmost_exe: frontmost_exe.map(str::to_owned),
+                    frontmost_exe: target_exe.map(str::to_owned),
                 },
                 format!("press {joined}"),
             )
@@ -361,7 +389,7 @@ pub(crate) fn evaluate_command(
 
     // Meta commands (`say`, `done`, `note`, `task`, `wait`) are safe read/report
     // steps only when the decider returns a valid finite score below threshold.
-    let threshold = GateConfig::default().risk_threshold;
+    let threshold = gate_config.risk_threshold;
     let verdict = if matches!(
         command,
         Command::Say { .. }
@@ -385,7 +413,7 @@ pub(crate) fn evaluate_command(
             parse_failed: false,
             is_run_box: false,
             window_title: None,
-            config: GateConfig::default(),
+            config: *gate_config,
         })
     };
 
