@@ -10,6 +10,9 @@
 
 #![forbid(unsafe_code)]
 
+pub mod frame_ring;
+pub mod guards;
+pub mod planner;
 pub mod stream_guard;
 
 use std::future::Future;
@@ -27,6 +30,18 @@ use helldive_protocol::traits::{
 };
 use helldive_storage::clock::{ClockReport, CommandClock};
 
+pub use frame_ring::{
+    DEFAULT_CHANGE_THRESHOLD, DEFAULT_HEARTBEAT_MS, DEFAULT_RING_SIZE, FrameEntry, FrameRing,
+    POST_ACTION_BURST_MS, PushOutcome,
+};
+pub use guards::{
+    ADOPT_NEVER, ActingLock, DEFAULT_MAX_TURNS, DRIVE_MAX_TURNS, LET_GO_TIMEOUT_MS, LoopGuards,
+    REFUSED_TURNS_LIMIT, REPEATED_STEP_LIMIT, StopReason, TAKEOVER_IDLE_MS, is_adopt_never,
+};
+pub use planner::{
+    PlannerConfig, PlannerDeps, SessionReport, TurnRecord, TurnStep, build_fenced_prompt,
+    run_session,
+};
 pub use stream_guard::{GuardDecision, StreamGuard};
 
 /// Redacting sink passed to `LineParser` so typed text counts are tracked
@@ -115,7 +130,7 @@ pub struct DryRunReport {
 ///
 /// Only intended for offline fake/local dry runs where `Provider`, `Decider`,
 /// and `InputBackend` resolve synchronously.
-fn poll_ready<F: Future>(fut: F) -> Result<F::Output, String> {
+pub(crate) fn poll_ready<F: Future>(fut: F) -> Result<F::Output, String> {
     let mut cx = Context::from_waker(Waker::noop());
     let mut fut = std::pin::pin!(fut);
     match fut.as_mut().poll(&mut cx) {
@@ -282,7 +297,7 @@ pub fn run_dry_turn(
     })
 }
 
-fn evaluate_command(
+pub(crate) fn evaluate_command(
     command: &Command,
     redacted_source: &str,
     decider: &dyn Decider,
@@ -395,7 +410,7 @@ fn evaluate_command(
     (risk_score, verdict)
 }
 
-fn to_wire_command(id: u32, command: &Command, redacted_source: &str) -> WireCommand {
+pub(crate) fn to_wire_command(id: u32, command: &Command, redacted_source: &str) -> WireCommand {
     let element = match command {
         Command::ElPress { id: n }
         | Command::ElClick { id: n }

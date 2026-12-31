@@ -10,9 +10,11 @@ publish.workspace = true
 [dependencies]
 helldive-gate = { version = "0.1.0", path = "../gate" }
 helldive-lines = { version = "0.1.0", path = "../lines" }
+helldive-privacy = { version = "0.1.0", path = "../privacy" }
 helldive-protocol = { version = "0.1.0", path = "../protocol" }
 helldive-storage = { version = "0.1.0", path = "../storage" }
 
 [dev-dependencies]
 helldive-decide = { version = "0.1.0", path = "../decide" }
 helldive-providers = { version = "0.1.0", path = "../providers" }
+helldive-win-backend = { version = "0.1.0", path = "../win-backend" }

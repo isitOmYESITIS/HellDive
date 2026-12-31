@@ -369,9 +369,11 @@ dependencies = [
  "helldive-decide",
  "helldive-gate",
  "helldive-lines",
+ "helldive-privacy",
  "helldive-protocol",
  "helldive-providers",
  "helldive-storage",
+ "helldive-win-backend",
 ]
 
 [[package]]
