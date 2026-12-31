@@ -25,6 +25,12 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    # Stay on Solid 1.x until lucide-solid supports Solid 2 peer dependencies.
+    ignore:
+      - dependency-name: solid-js
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@kobalte/core"
+        update-types: ["version-update:semver-major"]
     groups:
       desktop-npm:
         patterns:
