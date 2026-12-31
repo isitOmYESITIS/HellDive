@@ -861,7 +861,14 @@ mod tests {
                 reason: EgressDenyReason::UnknownLocality
             }
         );
-        for cloud_model in ["gemma4:cloud", "qwen3:480b-cloud", "my-cloud:latest"] {
+        for cloud_model in [
+            "gemma4:cloud",
+            "qwen3:480b-cloud",
+            "my-cloud:latest",
+            "gemma4:cloud\u{200b}",
+            "qwen3:480b-cloud\u{feff}",
+            "my-cloud\u{202e}:latest",
+        ] {
             assert_eq!(
                 check_egress(
                     &store,

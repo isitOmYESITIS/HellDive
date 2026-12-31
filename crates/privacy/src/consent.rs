@@ -472,13 +472,29 @@ pub fn default_consent_path() -> Option<PathBuf> {
 }
 
 /// Returns `true` when `model` carries Ollama's documented `:cloud` or `-cloud`
-/// suffix (case-insensitive after trimming, stripping a trailing `:latest` tag
-/// first so names like `foo-cloud:latest` are caught). Note: aliases created
-/// with `ollama cp` or `Modelfile` omit these suffixes, so callers must also
-/// pass [`OllamaLocality`] from `helldive-providers`'s `/api/tags` lookup.
+/// suffix (case-insensitive after trimming and stripping control or invisible
+/// format characters, and stripping a trailing `:latest` tag first so names
+/// like `foo-cloud:latest` or `foo:cloud\u{200b}` are caught). Note: aliases
+/// created with `ollama cp` or `Modelfile` omit these suffixes, so callers must
+/// also pass [`OllamaLocality`] from `helldive-providers`'s `/api/tags` lookup.
 #[must_use]
 pub fn is_ollama_cloud_model_name(model: &str) -> bool {
-    let norm = model.trim().to_ascii_lowercase();
+    let norm: String = model
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    *c,
+                    '\u{00AD}'
+                        | '\u{200B}'..='\u{200F}'
+                        | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{206F}'
+                        | '\u{FEFF}'
+                )
+        })
+        .collect::<String>()
+        .trim()
+        .to_ascii_lowercase();
     let base = norm.strip_suffix(":latest").unwrap_or(&norm);
     base.ends_with(":cloud") || base.ends_with("-cloud")
 }
