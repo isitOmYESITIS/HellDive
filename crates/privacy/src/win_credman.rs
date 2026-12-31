@@ -7,7 +7,7 @@
 //! Security limit: any process running as the same Windows user can read
 //! generic credentials stored in Windows Credential Manager.
 
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::sync::atomic::{Ordering, compiler_fence};
 
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
@@ -41,19 +41,16 @@ pub(crate) fn wipe_bytes(bytes: &mut [u8]) {
     compiler_fence(Ordering::SeqCst);
 }
 
-struct OwnedCred(*mut CREDENTIALW);
+struct OwnedCred(NonNull<CREDENTIALW>);
 
 impl Drop for OwnedCred {
     fn drop(&mut self) {
-        if self.0.is_null() {
-            return;
-        }
-        // SAFETY: `self.0` was allocated by `CredReadW` and has not yet been
-        // freed. If `CredentialBlob` is non-null and its reported length is
-        // within the Win32 cap, we wipe it in place before releasing the OS
-        // buffer exactly once with `CredFree`.
+        // SAFETY: `self.0` is a valid non-null pointer allocated by `CredReadW`
+        // and has not yet been freed. If `CredentialBlob` is non-null and its
+        // reported length is within the Win32 cap, we wipe it in place before
+        // releasing the OS buffer exactly once with `CredFree`.
         unsafe {
-            let cred = &*self.0;
+            let cred = self.0.as_ref();
             if !cred.CredentialBlob.is_null()
                 && cred.CredentialBlobSize > 0
                 && cred.CredentialBlobSize <= CRED_MAX_CREDENTIAL_BLOB_SIZE
@@ -64,7 +61,7 @@ impl Drop for OwnedCred {
                 );
                 wipe_bytes(blob);
             }
-            CredFree(self.0.cast());
+            CredFree(self.0.as_ptr().cast());
         }
     }
 }
@@ -147,16 +144,16 @@ impl CredentialStore for Win32CredentialStore {
                 context: "CredReadW failed",
             });
         }
-        if raw_ptr.is_null() {
+        let Some(non_null) = NonNull::new(raw_ptr) else {
             return Err(CredError::BackendError {
                 code: None,
                 context: "CredReadW returned null pointer on success",
             });
-        }
+        };
 
-        let owned = OwnedCred(raw_ptr);
-        // SAFETY: `owned.0` is non-null and initialized by `CredReadW`.
-        let cred = unsafe { &*owned.0 };
+        let owned = OwnedCred(non_null);
+        // SAFETY: `owned.0` is guaranteed non-null and initialized by `CredReadW`.
+        let cred = unsafe { owned.0.as_ref() };
         let blob_len = cred.CredentialBlobSize as usize;
         if cred.CredentialBlobSize > CRED_MAX_CREDENTIAL_BLOB_SIZE {
             return Err(CredError::KeyTooLong {
@@ -223,13 +220,13 @@ impl CredentialStore for Win32CredentialStore {
                 context: "CredReadW failed",
             });
         }
-        if raw_ptr.is_null() {
+        let Some(non_null) = NonNull::new(raw_ptr) else {
             return Err(CredError::BackendError {
                 code: None,
                 context: "CredReadW returned null pointer on success",
             });
-        }
-        let _owned = OwnedCred(raw_ptr);
+        };
+        let _owned = OwnedCred(non_null);
         Ok(true)
     }
 }
