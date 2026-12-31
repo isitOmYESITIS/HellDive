@@ -162,6 +162,26 @@ pub fn enumerate_windows() -> Result<Vec<WindowInfo>, BackendError> {
     sys::enumerate_windows_impl()
 }
 
+/// Returns `true` when `hwnd` no longer exists or belongs to a different
+/// `(pid, start_time_100ns)` than previously pinned (stale target / PID reuse).
+#[cfg(windows)]
+#[must_use]
+pub fn check_stale_target(
+    hwnd: isize,
+    expected_pid: u32,
+    expected_start_100ns: Option<u64>,
+) -> bool {
+    sys::check_stale_target_impl(hwnd, expected_pid, expected_start_100ns)
+}
+
+/// Resolves `(root_hwnd, pid, start_time_100ns)` for the window directly under
+/// screen coordinates `(x, y)` using `WindowFromPoint` + `GetAncestor(GA_ROOT)`.
+#[cfg(windows)]
+#[must_use]
+pub fn window_owner_at_point(x: i32, y: i32) -> Option<(isize, u32, Option<u64>)> {
+    sys::window_owner_at_point_impl(x, y)
+}
+
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod sys {
@@ -170,7 +190,9 @@ mod sys {
     use std::ptr;
 
     use helldive_protocol::traits::BackendError;
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, HANDLE, HWND, LPARAM, POINT, RECT,
+    };
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
     };
@@ -183,9 +205,10 @@ mod sys {
     };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW,
-        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SM_CXVIRTUALSCREEN,
-        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        EnumWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+        GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+        WindowFromPoint,
     };
 
     use super::{VirtualDisplayBounds, WindowInfo};
@@ -385,6 +408,43 @@ mod sys {
         }
         let (_, _, elevated) = read_process_metadata(pid);
         elevated
+    }
+
+    pub(super) fn check_stale_target_impl(
+        raw_hwnd: isize,
+        expected_pid: u32,
+        expected_start_100ns: Option<u64>,
+    ) -> bool {
+        let hwnd = raw_hwnd as HWND;
+        // SAFETY: read-only validity and owner metadata checks.
+        if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+            return true;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        let (_, start, _) = read_process_metadata(pid);
+        super::detect_pid_reuse(expected_pid, expected_start_100ns, pid, start)
+    }
+
+    pub(super) fn window_owner_at_point_impl(x: i32, y: i32) -> Option<(isize, u32, Option<u64>)> {
+        // SAFETY: read-only hit-test against top-level window owning `(x, y)`.
+        let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+        if hit.is_null() {
+            return None;
+        }
+        let root = unsafe { GetAncestor(hit, GA_ROOT) };
+        let target = if root.is_null() { hit } else { root };
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(target, &mut pid);
+        }
+        if pid == 0 {
+            return None;
+        }
+        let (_, start, _) = read_process_metadata(pid);
+        Some((target as isize, pid, start))
     }
 
     pub(super) fn enumerate_windows_impl() -> Result<Vec<WindowInfo>, BackendError> {

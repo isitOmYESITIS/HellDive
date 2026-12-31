@@ -9,12 +9,16 @@
 
 pub mod cleanup;
 pub mod fakes;
+pub mod models;
 #[cfg(feature = "onnx")]
 pub mod onnx_stt;
 pub mod resample;
+pub mod tts;
 pub mod vad;
 #[cfg(feature = "wasapi")]
 pub mod wasapi;
+pub mod watchdog;
+pub mod whisper_local;
 #[cfg(feature = "whisper")]
 pub mod whisper_stt;
 
@@ -26,11 +30,18 @@ pub use fakes::{
     AudioError, AudioInput, AudioOutput, FakeAudioInput, FakeAudioOutput, FakeSttBackend,
     SttBackend, SttFallbackChain, SttResult,
 };
+pub use models::{
+    SPEECH_MODEL_CATALOG, SpeechModelEntry, SpeechModelSpec, default_models_dir, find_speech_model,
+    list_local_speech_models, remove_local_speech_model, sha256_hex, verify_file_sha256,
+};
 #[cfg(feature = "onnx")]
 pub use onnx_stt::{OrtSttBackend, decode_ctc_greedy, load_tokens_file};
 pub use resample::{le_bytes_to_pcm16, pcm16_to_le_bytes, resample_pcm16};
+pub use tts::{FakeTtsBackend, TtsBackend, UnavailableTtsBackend};
 pub use vad::{EnergyVad, VadConfig, VadEvent, compute_rms_pcm16};
 #[cfg(feature = "wasapi")]
 pub use wasapi::{CpalAudioInput, CpalAudioOutput};
+pub use watchdog::{MicHealth, SilentMicWatchdog};
+pub use whisper_local::{encode_wav_pcm16, validate_whisper_local_url};
 #[cfg(feature = "whisper")]
 pub use whisper_stt::WhisperSttBackend;
