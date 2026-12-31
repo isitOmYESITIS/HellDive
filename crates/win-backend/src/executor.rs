@@ -312,6 +312,25 @@ pub struct DriveAbortGuards {
     pub require_foreground_hwnd: Option<isize>,
 }
 
+/// Normalizes physical desktop pixel coordinates `(x, y)` into the
+/// `[0, 65_535]` virtual-desktop range expected by `SendInput`
+/// (`MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_ABSOLUTE`), properly handling
+/// negative secondary-monitor origins and mixed-DPI layouts.
+#[must_use]
+pub fn normalize_virtual_desktop_coord(
+    x: i32,
+    y: i32,
+    vs: crate::winlist::VirtualDisplayBounds,
+) -> (i32, i32) {
+    let vw = vs.width.max(2);
+    let vh = vs.height.max(2);
+    let nx =
+        ((i64::from(x.saturating_sub(vs.x)) * 65_535) / i64::from(vw - 1)).clamp(0, 65_535) as i32;
+    let ny =
+        ((i64::from(y.saturating_sub(vs.y)) * 65_535) / i64::from(vh - 1)).clamp(0, 65_535) as i32;
+    (nx, ny)
+}
+
 /// Real Windows input executor supporting `DryRun`, `Guide`, `Background`, and `Drive`.
 #[derive(Debug, Default)]
 pub struct Win32InputBackend {
@@ -344,6 +363,8 @@ impl InputBackend for Win32InputBackend {
     fn execute<'a>(&'a self, mode: Mode, cmd: &'a WireCommand) -> BoxFuture<'a, CommandResult> {
         let id = cmd.id;
         let action_str = cmd.action.clone();
+        let element_id = cmd.element.as_ref().map(|e| e.n);
+        let ax_only = cmd.ax_only;
         let target = self.target.lock().ok().and_then(|g| *g);
         let held = Arc::clone(&self.held);
 
@@ -376,6 +397,41 @@ impl InputBackend for Win32InputBackend {
                             };
                         }
                     };
+                    if let Some(el_id) = element_id {
+                        match sys::try_background_uia_pattern(&parsed, target, el_id) {
+                            Ok(true) => {
+                                return CommandResult {
+                                    id,
+                                    ok: true,
+                                    at: None,
+                                    error: None,
+                                    via: Some("uia-pattern".to_owned()),
+                                };
+                            }
+                            Ok(false) if !ax_only => {}
+                            Ok(false) => {
+                                return CommandResult {
+                                    id,
+                                    ok: false,
+                                    at: None,
+                                    error: Some(
+                                        "ax_only command has no matching UIA pattern".to_owned(),
+                                    ),
+                                    via: Some("uia-pattern".to_owned()),
+                                };
+                            }
+                            Err(err) if ax_only => {
+                                return CommandResult {
+                                    id,
+                                    ok: false,
+                                    at: None,
+                                    error: Some(err.to_string()),
+                                    via: Some("uia-pattern".to_owned()),
+                                };
+                            }
+                            Err(_) => {}
+                        }
+                    }
                     match sys::exec_background(&parsed, target) {
                         Ok(via) => CommandResult {
                             id,
@@ -452,10 +508,7 @@ mod sys {
     use std::time::Duration;
 
     use helldive_protocol::traits::BackendError;
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, WPARAM};
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         GetKeyboardLayout, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
         KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
@@ -470,46 +523,21 @@ mod sys {
         WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
     };
 
-    use super::{DriveAbortGuards, ExecutorAction, TargetIdentity};
+    use super::{
+        DriveAbortGuards, ExecutorAction, TargetIdentity, normalize_virtual_desktop_coord,
+    };
     use crate::HELLDIVE_EVENT_TAG;
     use crate::drive::{
         DRIVE_CHAR_PACE_MS, HeldInput, HeldMouseButton, HeldState, check_type_abort,
         decode_vk_key_scan, encode_utf16_units, release_all_win32,
     };
-    use crate::winlist::detect_pid_reuse;
+    use crate::uia_com::{UiaBackgroundAction, uia_perform_background_action_checked};
+    use crate::winlist::{VirtualDisplayBounds, check_stale_target};
 
     fn pack_point(x: i32, y: i32) -> LPARAM {
         let lx = (x & 0xFFFF) as u16 as usize;
         let ly = (y & 0xFFFF) as u16 as usize;
         ((ly << 16) | lx) as LPARAM
-    }
-
-    fn query_pid_and_start(hwnd: HWND) -> (u32, Option<u64>) {
-        let mut pid = 0u32;
-        // SAFETY: queries owner PID of `hwnd`.
-        unsafe {
-            let _ = GetWindowThreadProcessId(hwnd, &mut pid);
-        }
-        if pid == 0 {
-            return (0, None);
-        }
-        // SAFETY: opens limited read-only handle to read creation time.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if handle.is_null() {
-            return (pid, None);
-        }
-        let mut c = FILETIME {
-            dwLowDateTime: 0,
-            dwHighDateTime: 0,
-        };
-        let (mut e, mut k, mut u) = (c, c, c);
-        let ok = unsafe { GetProcessTimes(handle, &mut c, &mut e, &mut k, &mut u) };
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
-        let start =
-            (ok != 0).then(|| (u64::from(c.dwHighDateTime) << 32) | u64::from(c.dwLowDateTime));
-        (pid, start)
     }
 
     fn resolve_target_hwnd(target: Option<TargetIdentity>) -> Result<HWND, BackendError> {
@@ -524,21 +552,50 @@ mod sys {
             }
             return Ok(fg);
         };
-        let hwnd = expected.hwnd as HWND;
-        let (actual_pid, actual_start) = query_pid_and_start(hwnd);
-        if detect_pid_reuse(
-            expected.pid,
-            expected.start_time_100ns,
-            actual_pid,
-            actual_start,
-        ) {
+        if check_stale_target(expected.hwnd, expected.pid, expected.start_time_100ns) {
             return Err(BackendError {
-                code: "pid_reused".to_owned(),
-                message: "target window owner process changed; refusing background input"
+                code: "stale_target".to_owned(),
+                message: "target window closed or owner process changed; refusing background input"
                     .to_owned(),
             });
         }
-        Ok(hwnd)
+        Ok(expected.hwnd as HWND)
+    }
+
+    pub(super) fn try_background_uia_pattern(
+        action: &ExecutorAction,
+        target: Option<TargetIdentity>,
+        el_id: u32,
+    ) -> Result<bool, BackendError> {
+        let uia_action = match action {
+            ExecutorAction::Click { .. } => UiaBackgroundAction::Invoke,
+            ExecutorAction::Type { text } => UiaBackgroundAction::SetValue(text.clone()),
+            _ => return Ok(false),
+        };
+        let hwnd = resolve_target_hwnd(target)?;
+        let snap = crate::uia_com::Win32UiaComBackend::snapshot_for_hwnd(hwnd as isize)?;
+        let Some(el) = snap.elements.iter().find(|e| e.id == el_id) else {
+            return Err(BackendError {
+                code: "stale_target".to_owned(),
+                message: format!("UIA element #{el_id} is no longer present"),
+            });
+        };
+        let el_name = el.name.trim();
+        if el_name.is_empty() {
+            return Ok(false);
+        }
+        if let Some(expected) = target {
+            uia_perform_background_action_checked(
+                hwnd as isize,
+                expected.pid,
+                expected.start_time_100ns,
+                el_name,
+                &uia_action,
+            )?;
+        } else {
+            crate::uia_com::uia_perform_background_action(hwnd as isize, el_name, &uia_action)?;
+        }
+        Ok(true)
     }
 
     pub(super) fn exec_background(
@@ -642,12 +699,13 @@ mod sys {
     }
 
     fn mouse_move_abs(x: i32, y: i32) -> INPUT {
-        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
-        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
-        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(2);
-        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(2);
-        let nx = ((i64::from(x - vx) * 65_535) / i64::from(vw - 1)).clamp(0, 65_535) as i32;
-        let ny = ((i64::from(y - vy) * 65_535) / i64::from(vh - 1)).clamp(0, 65_535) as i32;
+        let vs = VirtualDisplayBounds {
+            x: unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) },
+            y: unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) },
+            width: unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) },
+            height: unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) },
+        };
+        let (nx, ny) = normalize_virtual_desktop_coord(x, y, vs);
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -950,5 +1008,33 @@ mod tests {
         let guide = block_on_ready(backend.execute(Mode::Guide, &cmd));
         assert!(guide.ok);
         assert_eq!(guide.via.as_deref(), Some("guide-no-input"));
+    }
+
+    #[test]
+    fn normalizes_negative_origin_and_mixed_dpi_virtual_desktop_coords() {
+        use super::normalize_virtual_desktop_coord;
+        use crate::winlist::VirtualDisplayBounds;
+
+        // Secondary 1920x1080 left monitor + primary 3840x2160 monitor.
+        let vs = VirtualDisplayBounds {
+            x: -1920,
+            y: -180,
+            width: 5760,
+            height: 2340,
+        };
+        assert_eq!(normalize_virtual_desktop_coord(-1920, -180, vs), (0, 0));
+        assert_eq!(
+            normalize_virtual_desktop_coord(3839, 2159, vs),
+            (65_535, 65_535)
+        );
+        // Out-of-bounds values clamp strictly inside [0, 65_535].
+        assert_eq!(
+            normalize_virtual_desktop_coord(-9999, 9999, vs),
+            (0, 65_535)
+        );
+        // Primary monitor origin maps to its fractional desktop slot, never negative.
+        let (px, py) = normalize_virtual_desktop_coord(0, 0, vs);
+        assert!(px > 20_000 && px < 25_000);
+        assert!(py > 4_000 && py < 6_000);
     }
 }

@@ -1487,6 +1487,10 @@ pub fn spawn_task_session(
                     if let Ok(mut ans) = rt.answer.lock() {
                         *ans = Some((msg.clone(), is_problem));
                     }
+                    let tts_settings = st.inner.lock().ok().map(|g| g.settings.clone());
+                    if let Some(ref s) = tts_settings {
+                        st.voice.speak_reply_if_enabled(s, &msg);
+                    }
                     st.log_event(
                         if is_problem { "WARN" } else { "INFO" },
                         "session_finished",

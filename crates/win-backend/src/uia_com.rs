@@ -31,6 +31,12 @@ impl Win32UiaComBackend {
     pub const fn new() -> Self {
         Self
     }
+
+    /// Reads a sanitized UIA snapshot scoped strictly to `raw_hwnd`.
+    #[cfg(windows)]
+    pub fn snapshot_for_hwnd(raw_hwnd: isize) -> Result<AxSnapshot, BackendError> {
+        sys::snapshot_hwnd_impl(raw_hwnd)
+    }
 }
 
 /// Checks via COM UIA whether the globally focused element is a password input
@@ -50,7 +56,25 @@ pub fn uia_perform_background_action(
     name_query: &str,
     action: &UiaBackgroundAction,
 ) -> Result<(), BackendError> {
-    sys::perform_action_impl(hwnd, name_query, action)
+    sys::perform_action_impl(hwnd, None, name_query, action)
+}
+
+/// Same as [`uia_perform_background_action`], additionally verifying the
+/// target window's `(pid, start_time_100ns)` via `check_stale_target` first.
+#[cfg(windows)]
+pub fn uia_perform_background_action_checked(
+    hwnd: isize,
+    expected_pid: u32,
+    expected_start_100ns: Option<u64>,
+    name_query: &str,
+    action: &UiaBackgroundAction,
+) -> Result<(), BackendError> {
+    sys::perform_action_impl(
+        hwnd,
+        Some((expected_pid, expected_start_100ns)),
+        name_query,
+        action,
+    )
 }
 
 #[cfg(windows)]
@@ -79,13 +103,14 @@ mod sys {
         IUIAutomationInvokePattern, IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern,
         IUIAutomationValuePattern, TreeScope_Subtree, UIA_BoundingRectanglePropertyId,
         UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
-        UIA_ControlTypePropertyId, UIA_EditControlTypeId, UIA_ExpandCollapsePatternId,
-        UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId,
-        UIA_InvokePatternId, UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId,
-        UIA_IsPasswordPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
-        UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
-        UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_TabItemControlTypeId,
-        UIA_TextControlTypeId, UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+        UIA_ControlTypePropertyId, UIA_DataItemControlTypeId, UIA_DocumentControlTypeId,
+        UIA_EditControlTypeId, UIA_ExpandCollapsePatternId, UIA_HasKeyboardFocusPropertyId,
+        UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_InvokePatternId,
+        UIA_IsEnabledPropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
+        UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_MenuControlTypeId,
+        UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_SelectionItemPatternId,
+        UIA_SliderControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId,
+        UIA_TogglePatternId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
         UIA_WindowControlTypeId, UIA_WindowIsModalPropertyId,
     };
     use windows::core::BSTR;
@@ -94,7 +119,9 @@ mod sys {
     use super::UiaBackgroundAction;
 
     use crate::uia::{MAX_AX_ELEMENTS, RawAxNode, sanitize_ax_snapshot};
-    use crate::winlist::{WindowInfo, enumerate_windows, filter_private_candidate};
+    use crate::winlist::{
+        WindowInfo, check_stale_target, enumerate_windows, filter_private_candidate,
+    };
 
     struct ComGuard {
         should_uninit: bool,
@@ -136,6 +163,8 @@ mod sys {
             x if x == UIA_EditControlTypeId.0 => "textbox",
             x if x == UIA_CheckBoxControlTypeId.0 => "checkbox",
             x if x == UIA_ComboBoxControlTypeId.0 => "combobox",
+            x if x == UIA_DataItemControlTypeId.0 => "listitem",
+            x if x == UIA_DocumentControlTypeId.0 => "document",
             x if x == UIA_HyperlinkControlTypeId.0 => "link",
             x if x == UIA_ListControlTypeId.0 => "list",
             x if x == UIA_ListItemControlTypeId.0 => "listitem",
@@ -340,6 +369,7 @@ mod sys {
 
     pub(super) fn perform_action_impl(
         raw_hwnd: isize,
+        expected_owner: Option<(u32, Option<u64>)>,
         name_query: &str,
         action: &UiaBackgroundAction,
     ) -> Result<(), BackendError> {
@@ -348,6 +378,14 @@ mod sys {
             return Err(BackendError {
                 code: "empty_element_query".to_owned(),
                 message: "UIA background action requires a non-empty element name".to_owned(),
+            });
+        }
+        if let Some((pid, start)) = expected_owner
+            && check_stale_target(raw_hwnd, pid, start)
+        {
+            return Err(BackendError {
+                code: "stale_target".to_owned(),
+                message: "target window closed or owner process changed".to_owned(),
             });
         }
         let win = enumerate_windows()?
@@ -507,7 +545,22 @@ mod sys {
 
     pub(super) fn snapshot_impl(target_app: Option<&str>) -> Result<AxSnapshot, BackendError> {
         let win = resolve_target_window(target_app)?;
-        ensure_not_sensitive(&win)?;
+        snapshot_window_impl(&win)
+    }
+
+    pub(super) fn snapshot_hwnd_impl(raw_hwnd: isize) -> Result<AxSnapshot, BackendError> {
+        let win = enumerate_windows()?
+            .into_iter()
+            .find(|w| w.hwnd == raw_hwnd)
+            .ok_or_else(|| BackendError {
+                code: "stale_target".to_owned(),
+                message: "target window no longer exists".to_owned(),
+            })?;
+        snapshot_window_impl(&win)
+    }
+
+    fn snapshot_window_impl(win: &WindowInfo) -> Result<AxSnapshot, BackendError> {
+        ensure_not_sensitive(win)?;
         let _com = ComGuard::init_mta()?;
 
         let uia: IUIAutomation =

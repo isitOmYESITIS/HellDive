@@ -41,7 +41,7 @@ pub use drive::{
 };
 pub use executor::{
     DriveAbortGuards, ExecutorAction, MAX_WAIT_ACTION_MS, TargetIdentity, Win32InputBackend,
-    parse_executor_action, parse_key_chord,
+    normalize_virtual_desktop_coord, parse_executor_action, parse_key_chord,
 };
 pub use fakes::{FakeAxBackend, FakeCaptureBackend, FakeHookBackend, FakeInputBackend};
 #[cfg(windows)]
@@ -57,6 +57,7 @@ pub use uia_com::Win32UiaComBackend;
 #[cfg(windows)]
 pub use uia_com::{
     UiaBackgroundAction, is_browser_password_focused, uia_perform_background_action,
+    uia_perform_background_action_checked,
 };
 #[cfg(windows)]
 pub use wgc::capture_hwnd_wgc_bgra;
