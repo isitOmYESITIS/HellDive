@@ -590,6 +590,21 @@ export async function copyDiagnosticReport(): Promise<string> {
   return invoke<string>("copy_diagnostic_report");
 }
 
+export interface UpdateCheckResult {
+  available: boolean;
+  currentVersion: string;
+  version?: string;
+  notes?: string;
+  date?: string;
+}
+
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
+  if (!isTauriRuntime()) {
+    return { available: false, currentVersion: "0.1.0" };
+  }
+  return invoke<UpdateCheckResult>("check_for_updates");
+}
+
 export type HookEventPayload =
   | { kind: "emergency-stop" }
   | { kind: "ptt-pressed" }

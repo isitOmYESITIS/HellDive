@@ -4,6 +4,7 @@ mod brain_log;
 mod commands;
 pub mod dpi;
 mod readiness;
+mod runtime;
 mod win32_windows;
 
 use commands::DesktopState;
@@ -110,9 +111,12 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
-            app.state::<DesktopState>().persist_readiness();
-            app.state::<DesktopState>().log_event(
+            let state = app.state::<DesktopState>();
+            state.runtime.attach_app(app.handle().clone());
+            state.persist_readiness();
+            state.log_event(
                 "INFO",
                 "app_started",
                 &format!("version={}", env!("CARGO_PKG_VERSION")),
@@ -213,11 +217,13 @@ pub fn run() {
             commands::reply_confirm,
             commands::open_window,
             commands::set_overlay_interactive,
+            commands::refresh_overlay_layout,
             commands::set_popover_bounds,
             commands::drag_popover_dot,
             commands::clear_drawings,
             commands::install_speech_model,
             commands::remove_speech_model,
+            commands::check_for_updates,
             commands::copy_diagnostic_report,
         ])
         .build(tauri::generate_context!())
@@ -226,6 +232,7 @@ pub fn run() {
     app.run(|handle, event| {
         if matches!(event, RunEvent::Exit) {
             let state = handle.state::<DesktopState>();
+            state.runtime.cancel_active();
             state
                 .hook_stop
                 .store(true, std::sync::atomic::Ordering::Release);

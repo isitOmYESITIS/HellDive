@@ -14,6 +14,7 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[cfg(not(windows))]
 use helldive_privacy::FakeCredentialStore;
@@ -34,6 +35,9 @@ use tauri_plugin_autostart::ManagerExt as _;
 
 use crate::brain_log::{BrainLog, MAX_DIAGNOSTIC_TAIL_BYTES, default_brain_log_path};
 use crate::readiness::{ReadinessReport, default_readiness_path, write_readiness_atomic};
+use crate::runtime::{
+    RuntimeContext, companion_json_fields, spawn_task_session, sync_consent_setting,
+};
 use crate::win32_windows;
 
 const KEYED_PROVIDERS: &[&str] = &[
@@ -143,6 +147,7 @@ pub struct DesktopState {
     pub hook_stop: Arc<AtomicBool>,
     pub hook_error: Mutex<Option<String>>,
     pub held_inputs: Mutex<HeldState>,
+    pub runtime: Arc<RuntimeContext>,
     #[cfg(windows)]
     pub hook_backend: Mutex<Option<Arc<Win32HookBackend>>>,
 }
@@ -153,11 +158,13 @@ impl Default for DesktopState {
         let credentials: Arc<dyn CredentialStore> = Arc::new(Win32CredentialStore);
         #[cfg(not(windows))]
         let credentials: Arc<dyn CredentialStore> = Arc::new(FakeCredentialStore::new());
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        let runtime = Arc::new(RuntimeContext::production(redactor.clone()));
 
         Self {
             inner: Mutex::new(AppStateSnapshot::default()),
             credentials,
-            redactor: SharedRedactor::new(PrivacyRedactor::new()),
+            redactor,
             readiness_path: default_readiness_path(),
             brain_log: default_brain_log_path().map(BrainLog::new),
             mic_active: AtomicBool::new(false),
@@ -165,6 +172,7 @@ impl Default for DesktopState {
             hook_stop: Arc::new(AtomicBool::new(false)),
             hook_error: Mutex::new(None),
             held_inputs: Mutex::new(HeldState::new()),
+            runtime,
             #[cfg(windows)]
             hook_backend: Mutex::new(None),
         }
@@ -177,10 +185,12 @@ impl DesktopState {
         credentials: Arc<dyn CredentialStore>,
         readiness_path: Option<PathBuf>,
     ) -> Self {
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        let runtime = Arc::new(RuntimeContext::for_test(redactor.clone()));
         Self {
             inner: Mutex::new(AppStateSnapshot::default()),
             credentials,
-            redactor: SharedRedactor::new(PrivacyRedactor::new()),
+            redactor,
             readiness_path,
             brain_log: None,
             mic_active: AtomicBool::new(false),
@@ -188,6 +198,7 @@ impl DesktopState {
             hook_stop: Arc::new(AtomicBool::new(false)),
             hook_error: Mutex::new(None),
             held_inputs: Mutex::new(HeldState::new()),
+            runtime,
             #[cfg(windows)]
             hook_backend: Mutex::new(None),
         }
@@ -214,6 +225,16 @@ impl DesktopState {
     /// Applies one global hook transition to desktop state and returns the
     /// sanitized IPC payload to emit on `helldive://hook-event`.
     pub fn handle_hook_event(&self, event: &HookEvent) -> (bool, Value) {
+        if matches!(
+            event,
+            HookEvent::EmergencyStop
+                | HookEvent::UserTakeover { .. }
+                | HookEvent::HookFailed { .. }
+        ) {
+            self.runtime.session_stop.store(true, Ordering::Release);
+            self.runtime.hook_bridge.push(event.clone());
+            self.runtime.confirm_handler.cancel_all();
+        }
         if matches!(
             event,
             HookEvent::EmergencyStop | HookEvent::HookFailed { .. }
@@ -946,6 +967,8 @@ fn build_readiness_checks(
     window_count: usize,
     hook_active: bool,
     hook_error: Option<&str>,
+    fg_elevated: bool,
+    consent_override: Option<(&'static str, String)>,
 ) -> Vec<Value> {
     let provider = guard
         .settings
@@ -971,14 +994,19 @@ fn build_readiness_checks(
         ("warn", format!("No API key saved for `{provider}` yet."))
     };
 
-    let (consent_status, consent_detail) = if local {
-        ("ok", "No remote egress configured for the active provider.")
+    let (consent_status, consent_detail) = if let Some(pair) = consent_override {
+        pair
+    } else if local {
+        (
+            "ok",
+            "No remote egress configured for the active provider.".to_string(),
+        )
     } else if consent {
-        ("ok", "Privacy disclosure accepted.")
+        ("ok", "Privacy disclosure accepted.".to_string())
     } else {
         (
             "warn",
-            "Review and accept disclosure before sending to a cloud provider.",
+            "Review and accept disclosure before sending to a cloud provider.".to_string(),
         )
     };
 
@@ -1006,6 +1034,14 @@ fn build_readiness_checks(
         )
     };
 
+    let (uipi_status, uipi_detail) = match helldive_win_backend::uipi_warning(fg_elevated) {
+        Some(msg) => ("warn", msg.to_string()),
+        None => (
+            "ok",
+            "Active window matches current privilege level.".to_string(),
+        ),
+    };
+
     vec![
         json!({
             "id": "platform",
@@ -1024,6 +1060,12 @@ fn build_readiness_checks(
             "label": "Kill switch & PTT hooks",
             "status": hook_status,
             "detail": hook_detail,
+        }),
+        json!({
+            "id": "uipi",
+            "label": "Elevated windows (UIPI)",
+            "status": uipi_status,
+            "detail": uipi_detail,
         }),
         json!({
             "id": "credman",
@@ -1052,6 +1094,130 @@ fn build_readiness_checks(
     ]
 }
 
+fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+impl DesktopState {
+    /// Builds the complete UI snapshot payload shared by `get_snapshot` and
+    /// `helldive://snapshot` broadcasts so both stay strictly identical.
+    pub fn snapshot_json(&self) -> Result<Value, String> {
+        let guard = self.inner.lock().map_err(|_| "state lock poisoned")?;
+        let stt_mode = guard
+            .settings
+            .get("sttMode")
+            .and_then(Value::as_str)
+            .unwrap_or("off");
+        let live_disabled_reason = if is_live_blocked_stt(stt_mode) {
+            Value::String("Live mode is disabled while voice stays on this PC.".to_string())
+        } else {
+            Value::Null
+        };
+        let key_map = self.key_presence_map();
+        let has_keys: HashMap<String, bool> =
+            key_map.iter().map(|(k, v)| (k.clone(), *v)).collect();
+        let windows = live_window_entries();
+        let hook_active = self.hook_active.load(Ordering::Acquire);
+        let hook_error = self.hook_error.lock().ok().and_then(|g| g.clone());
+        #[cfg(windows)]
+        let fg_elevated = helldive_win_backend::is_foreground_window_elevated();
+        #[cfg(not(windows))]
+        let fg_elevated = false;
+        let provider = guard
+            .settings
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("demo");
+        let ui_consent = guard
+            .settings
+            .get("consentAccepted")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let consent_status = self
+            .runtime
+            .consent_readiness(&guard.settings, provider, ui_consent);
+        let readiness = build_readiness_checks(
+            &guard,
+            &key_map,
+            windows.len(),
+            hook_active,
+            hook_error.as_deref(),
+            fg_elevated,
+            Some(consent_status),
+        );
+        let mic_active = self.mic_active.load(Ordering::Acquire);
+        let active_task = self
+            .runtime
+            .active_task
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .unwrap_or(Value::Null);
+        let (answer, answer_is_problem) = self
+            .runtime
+            .answer
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .map_or((Value::Null, false), |(msg, prob)| {
+                (Value::String(msg), prob)
+            });
+        let confirm = self
+            .runtime
+            .confirm_handler
+            .active_prompt()
+            .unwrap_or(Value::Null);
+        let companion_state = self
+            .runtime
+            .companion
+            .lock()
+            .map(|g| *g)
+            .unwrap_or(helldive_protocol::traits::CompanionState::Idle);
+        let (comp_state, comp_label) = companion_json_fields(companion_state);
+        let history = self.runtime.history_json(unix_now_ms());
+        Ok(json!({
+            "statusLabel": guard.status_label,
+            "statusTone": guard.status_tone,
+            "destinationLabel": guard.destination_label,
+            "mode": guard.mode,
+            "targetApp": guard.target_app,
+            "liveOn": guard.live_on,
+            "liveDisabledReason": live_disabled_reason,
+            "micActive": mic_active,
+            "micLevel": 0.0,
+            "activeTask": active_task,
+            "answer": answer,
+            "answerIsProblem": answer_is_problem,
+            "windows": windows,
+            "history": history,
+            "settings": guard.settings,
+            "hasKeyForProvider": has_keys,
+            "speechModels": [
+                { "id": "parakeet:v3", "name": "Parakeet v3", "sizeLabel": "670 MB", "languages": "25 European languages", "status": "missing", "recommended": true },
+                { "id": "canary:180m-flash", "name": "Canary 180M Flash", "sizeLabel": "580 MB", "languages": "English, French, German, Spanish", "status": "missing" },
+                { "id": "whisper:small", "name": "Whisper Small", "sizeLabel": "250 MB", "languages": "99 languages", "status": "missing" },
+                { "id": "whisper:turbo", "name": "Whisper Turbo", "sizeLabel": "1.1 GB", "languages": "99 languages", "status": "missing" }
+            ],
+            "appNotes": [],
+            "readiness": readiness,
+            "companion": { "state": comp_state, "x": 120, "y": 120, "label": comp_label, "micLevel": 0.0, "trail": [] },
+            "drawings": guard.drawings,
+            "confirm": confirm
+        }))
+    }
+}
+
+/// Emits an up-to-date `helldive://snapshot` event to all live webviews.
+pub fn emit_snapshot(app: &AppHandle) {
+    let state = app.state::<DesktopState>();
+    if let Ok(payload) = state.snapshot_json() {
+        let _ = app.emit("helldive://snapshot", payload);
+    }
+}
+
 #[tauri::command]
 pub fn list_windows() -> Vec<Value> {
     live_window_entries()
@@ -1059,59 +1225,7 @@ pub fn list_windows() -> Vec<Value> {
 
 #[tauri::command]
 pub fn get_snapshot(state: State<'_, DesktopState>) -> Result<Value, String> {
-    let guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
-    let stt_mode = guard
-        .settings
-        .get("sttMode")
-        .and_then(Value::as_str)
-        .unwrap_or("off");
-    let live_disabled_reason = if is_live_blocked_stt(stt_mode) {
-        Value::String("Live mode is disabled while voice stays on this PC.".to_string())
-    } else {
-        Value::Null
-    };
-    let key_map = state.key_presence_map();
-    let has_keys: HashMap<String, bool> = key_map.iter().map(|(k, v)| (k.clone(), *v)).collect();
-    let windows = live_window_entries();
-    let hook_active = state.hook_active.load(Ordering::Acquire);
-    let hook_error = state.hook_error.lock().ok().and_then(|g| g.clone());
-    let readiness = build_readiness_checks(
-        &guard,
-        &key_map,
-        windows.len(),
-        hook_active,
-        hook_error.as_deref(),
-    );
-    let mic_active = state.mic_active.load(Ordering::Acquire);
-    Ok(json!({
-        "statusLabel": guard.status_label,
-        "statusTone": guard.status_tone,
-        "destinationLabel": guard.destination_label,
-        "mode": guard.mode,
-        "targetApp": guard.target_app,
-        "liveOn": guard.live_on,
-        "liveDisabledReason": live_disabled_reason,
-        "micActive": mic_active,
-        "micLevel": 0.0,
-        "activeTask": Value::Null,
-        "answer": Value::Null,
-        "answerIsProblem": false,
-        "windows": windows,
-        "history": [],
-        "settings": guard.settings,
-        "hasKeyForProvider": has_keys,
-        "speechModels": [
-            { "id": "parakeet:v3", "name": "Parakeet v3", "sizeLabel": "670 MB", "languages": "25 European languages", "status": "missing", "recommended": true },
-            { "id": "canary:180m-flash", "name": "Canary 180M Flash", "sizeLabel": "580 MB", "languages": "English, French, German, Spanish", "status": "missing" },
-            { "id": "whisper:small", "name": "Whisper Small", "sizeLabel": "250 MB", "languages": "99 languages", "status": "missing" },
-            { "id": "whisper:turbo", "name": "Whisper Turbo", "sizeLabel": "1.1 GB", "languages": "99 languages", "status": "missing" }
-        ],
-        "appNotes": [],
-        "readiness": readiness,
-        "companion": { "state": "idle", "x": 120, "y": 120, "label": "Idle", "micLevel": 0.0, "trail": [] },
-        "drawings": guard.drawings,
-        "confirm": Value::Null
-    }))
+    state.snapshot_json()
 }
 
 #[tauri::command]
@@ -1121,14 +1235,24 @@ pub fn submit_task(
     text: String,
     mode: String,
 ) -> Result<(), String> {
-    let trimmed = {
+    let (trimmed, prev_label, prev_tone) = {
         let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
-        validate_and_apply_task(&mut guard, &text, &mode)?
+        let prev_label = guard.status_label.clone();
+        let prev_tone = guard.status_tone.clone();
+        let trimmed = validate_and_apply_task(&mut guard, &text, &mode)?;
+        (trimmed, prev_label, prev_tone)
     };
+    if let Err(err) = spawn_task_session(app.clone(), trimmed.clone(), mode.clone()) {
+        if let Ok(mut guard) = state.inner.lock() {
+            guard.status_label = prev_label;
+            guard.status_tone = prev_tone;
+        }
+        return Err(err);
+    }
     state.persist_readiness();
     state.log_event(
         "INFO",
-        "task_queued",
+        "task_started",
         &format!("mode={mode} chars={}", trimmed.chars().count()),
     );
     let _ = app.emit(
@@ -1140,6 +1264,7 @@ pub fn submit_task(
 
 #[tauri::command]
 pub fn stop_active_task(app: AppHandle, state: State<'_, DesktopState>) -> Result<(), String> {
+    state.runtime.cancel_active();
     let released = state.release_held_inputs();
     state.mic_active.store(false, Ordering::Release);
     {
@@ -1153,6 +1278,7 @@ pub fn stop_active_task(app: AppHandle, state: State<'_, DesktopState>) -> Resul
         &format!("released={}", released.len()),
     );
     let _ = app.emit("helldive://stopped", json!({}));
+    emit_snapshot(&app);
     Ok(())
 }
 
@@ -1196,7 +1322,22 @@ pub fn update_settings(
 ) -> Result<(), String> {
     let (draw_visible_change, autostart_change) = {
         let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
-        apply_settings_patch(&mut guard, &patch)?
+        let consent_change = patch.get("consentAccepted").and_then(Value::as_bool);
+        let prev_settings = guard.settings.clone();
+        let res = apply_settings_patch(&mut guard, &patch)?;
+        if let Some(accepted) = consent_change {
+            let now_s = unix_now_ms() / 1_000;
+            if let Err(err) = sync_consent_setting(
+                state.runtime.consent_store.as_ref(),
+                &guard.settings,
+                accepted,
+                now_s,
+            ) {
+                guard.settings = prev_settings;
+                return Err(err);
+            }
+        }
+        res
     };
     let mut keys: Vec<&str> = patch
         .as_object()
@@ -1261,7 +1402,12 @@ pub fn delete_api_key(state: State<'_, DesktopState>, provider: String) -> Resul
 }
 
 #[tauri::command]
-pub fn reply_confirm(app: AppHandle, confirm_id: String, approved: bool) -> Result<(), String> {
+pub fn reply_confirm(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    confirm_id: String,
+    approved: bool,
+) -> Result<(), String> {
     let trimmed = confirm_id.trim();
     if trimmed.is_empty()
         || trimmed.chars().count() > MAX_CONFIRM_ID_CHARS
@@ -1269,6 +1415,7 @@ pub fn reply_confirm(app: AppHandle, confirm_id: String, approved: bool) -> Resu
     {
         return Err("invalid confirm_id".to_string());
     }
+    let _ = state.runtime.confirm_handler.reply(trimmed, approved);
     let _ = app.emit(
         "helldive://confirm-reply",
         json!({ "confirmId": trimmed, "approved": approved }),
@@ -1295,6 +1442,16 @@ pub fn open_window(app: AppHandle, kind: String) -> Result<(), String> {
 pub fn set_overlay_interactive(app: AppHandle, interactive: bool) -> Result<(), String> {
     if let Some(overlay) = app.get_webview_window("overlay") {
         win32_windows::configure_overlay_styles(&overlay, !interactive);
+    }
+    Ok(())
+}
+
+/// Re-queries Windows virtual display bounds and resizes the overlay across
+/// all connected monitors (for display plug/unplug or scale changes).
+#[tauri::command]
+pub fn refresh_overlay_layout(app: AppHandle) -> Result<(), String> {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        win32_windows::size_overlay_to_virtual_screen(&overlay);
     }
     Ok(())
 }
@@ -1573,6 +1730,31 @@ pub fn install_speech_model(_id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn remove_speech_model(_id: String) -> Result<(), String> {
     Err("on-device speech removal will be wired by P2 (crates/audio)".to_string())
+}
+
+/// Checks the configured HTTPS release feed for a signed update without
+/// downloading or installing anything automatically.
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> Result<Value, String> {
+    use tauri_plugin_updater::UpdaterExt as _;
+
+    let updater = app
+        .updater()
+        .map_err(|e| format!("updater unavailable: {e}"))?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(json!({
+            "available": true,
+            "currentVersion": update.current_version,
+            "version": update.version,
+            "notes": update.body.unwrap_or_default(),
+            "date": update.date.map(|d| d.to_string()).unwrap_or_default(),
+        })),
+        Ok(None) => Ok(json!({
+            "available": false,
+            "currentVersion": env!("CARGO_PKG_VERSION"),
+        })),
+        Err(err) => Err(format!("update check failed: {err}")),
+    }
 }
 
 #[tauri::command]
@@ -1866,12 +2048,13 @@ mod tests {
         let mut keys = BTreeMap::new();
         keys.insert("demo".to_string(), true);
         keys.insert("openai".to_string(), false);
-        let local_checks = build_readiness_checks(&snap, &keys, 3, true, None);
-        assert_eq!(local_checks.len(), 7);
+        let local_checks = build_readiness_checks(&snap, &keys, 3, true, None, false, None);
+        assert_eq!(local_checks.len(), 8);
         assert!(local_checks.iter().all(|c| c["status"] == "ok"));
 
         apply_settings_patch(&mut snap, &json!({ "provider": "openai" })).expect("openai");
-        let cloud_checks = build_readiness_checks(&snap, &keys, 0, false, Some("hook unavailable"));
+        let cloud_checks =
+            build_readiness_checks(&snap, &keys, 0, false, Some("hook unavailable"), true, None);
         let warn_ids: Vec<&str> = cloud_checks
             .iter()
             .filter(|c| c["status"] == "warn")
@@ -1879,7 +2062,7 @@ mod tests {
             .collect();
         assert_eq!(
             warn_ids,
-            vec!["windows", "hooks", "provider_key", "consent"]
+            vec!["windows", "hooks", "uipi", "provider_key", "consent"]
         );
     }
 
