@@ -57,6 +57,12 @@ pub struct PlannerConfig {
     pub max_width: u32,
     pub ring_size: usize,
     pub app_notes_enabled: bool,
+    pub drive_allowed: bool,
+    pub max_seconds: u64,
+    pub max_tokens: u32,
+    pub risk_timeout_ms: u64,
+    pub coord_space: helldive_protocol::traits::DeclaredCoordSpace,
+    pub stt_language: Option<String>,
     pub lock_path: Option<PathBuf>,
     pub gate: GateConfig,
 }
@@ -72,6 +78,12 @@ impl Default for PlannerConfig {
             max_width: 1280,
             ring_size: 8,
             app_notes_enabled: true,
+            drive_allowed: false,
+            max_seconds: crate::session_state::DEFAULT_MAX_SECONDS,
+            max_tokens: crate::session_state::DEFAULT_MAX_TOKENS,
+            risk_timeout_ms: crate::session_state::DEFAULT_RISK_TIMEOUT_MS,
+            coord_space: helldive_protocol::traits::DeclaredCoordSpace::Pixels,
+            stt_language: None,
             lock_path: None,
             gate: GateConfig::default(),
         }
@@ -252,7 +264,7 @@ fn log_event(
 
 /// Returns a per-run temp lock path safe for parallel unit tests.
 /// Callers needing cross-process single-agent exclusion must set `config.lock_path`.
-fn default_lock_path() -> PathBuf {
+pub(crate) fn default_lock_path() -> PathBuf {
     let seq = LOCK_SEQ.fetch_add(1, Ordering::Relaxed);
     std::env::temp_dir().join(format!("helldive-acting-{}-{seq}.lock", std::process::id()))
 }

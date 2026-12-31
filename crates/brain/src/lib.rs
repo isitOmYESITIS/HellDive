@@ -10,9 +10,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod async_planner;
 pub mod frame_ring;
 pub mod guards;
 pub mod planner;
+pub mod session_state;
 pub mod stream_guard;
 
 use std::future::Future;
@@ -30,6 +32,7 @@ use helldive_protocol::traits::{
 };
 use helldive_storage::clock::{ClockReport, CommandClock};
 
+pub use async_planner::{AsyncPlannerDeps, run_session_async};
 pub use frame_ring::{
     DEFAULT_CHANGE_THRESHOLD, DEFAULT_HEARTBEAT_MS, DEFAULT_RING_SIZE, FrameEntry, FrameRing,
     POST_ACTION_BURST_MS, PushOutcome,
@@ -41,6 +44,13 @@ pub use guards::{
 pub use planner::{
     PlannerConfig, PlannerDeps, SessionReport, TurnRecord, TurnStep, build_fenced_prompt,
     run_session,
+};
+pub use session_state::{
+    CaptureMediaSource, ConfirmHandler, ConfirmRequest, DEFAULT_CONFIRM_COUNTDOWN_S,
+    DEFAULT_MAX_SECONDS, DEFAULT_MAX_TOKENS, DEFAULT_RISK_TIMEOUT_MS, FollowUpHistory,
+    GUIDE_HISTORY_LIMIT, HeadlessDenyConfirm, LiveModeError, MediaSource, SpeculativeEvent,
+    SpeculativeSink, TASK_HISTORY_LIMIT, TASK_HISTORY_TTL_MS, check_live_stt_allowed,
+    planner_config_from,
 };
 pub use stream_guard::{GuardDecision, StreamGuard};
 
