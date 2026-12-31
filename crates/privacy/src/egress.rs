@@ -117,6 +117,13 @@ pub struct EgressPolicy {
     /// `planner_locality` is `Unknown`, hosted `Decider` and `Speech` calls
     /// fail closed.
     pub keep_local: bool,
+    /// Locality of the active planner. For [`EgressRole::Planner`], declaring
+    /// `Local` for a hosted endpoint or `Hosted` for a local endpoint fails
+    /// closed with [`EgressDenyReason::LocalityConflict`]; `Unknown` lets the
+    /// planner check derive locality from `req.endpoint`. For
+    /// [`EgressRole::Decider`] and [`EgressRole::Speech`] when `keep_local` is
+    /// `true`, `Local` blocks hosted calls unless explicitly named and
+    /// `Unknown` fails closed with [`EgressDenyReason::UnknownLocality`].
     pub planner_locality: PlannerLocality,
     /// CLI/bundled flag (`--only-named-hosted`): blocks any hosted request
     /// unless explicitly named in the role-specific `named_hosted_*` list.
@@ -143,6 +150,7 @@ pub struct EgressRequest<'a> {
 pub enum EgressDenyReason {
     InvalidProvider,
     UnknownLocality,
+    LocalityConflict,
     CloudModelRequiresRemoteHost,
     AllowlistBlocked,
     KeepLocalBlockedHosted,
@@ -156,6 +164,9 @@ impl fmt::Display for EgressDenyReason {
             Self::InvalidProvider => f.write_str("invalid provider identifier"),
             Self::UnknownLocality => {
                 f.write_str("endpoint locality is unknown or unverified (fail closed)")
+            }
+            Self::LocalityConflict => {
+                f.write_str("planner_locality conflicts with the planner endpoint locality")
             }
             Self::CloudModelRequiresRemoteHost => {
                 f.write_str("cloud model name requires a verified remote_host and consent record")
@@ -258,6 +269,17 @@ pub fn check_egress(
             (is_local, Some((base_url, locality)))
         }
     };
+
+    if req.role == EgressRole::Planner {
+        match (policy.planner_locality, is_local) {
+            (PlannerLocality::Local, false) | (PlannerLocality::Hosted, true) => {
+                return EgressDecision::Blocked {
+                    reason: EgressDenyReason::LocalityConflict,
+                };
+            }
+            _ => {}
+        }
+    }
 
     if !is_local {
         // 1) keep_local applies to Decider and Speech regardless of RequestSource.
@@ -545,6 +567,8 @@ mod tests {
         assert!(check_egress(&store, &only_prov, &dec_req).is_allowed());
 
         // Local requests are always allowed even when allowlists are empty.
+        let mut local_policy = base_policy(RequestSource::Mcp);
+        local_policy.planner_locality = PlannerLocality::Local;
         let local_req = EgressRequest {
             role: EgressRole::Planner,
             provider: "demo",
@@ -552,7 +576,7 @@ mod tests {
             endpoint: EgressEndpoint::Offline,
             recipients: &[],
         };
-        assert!(check_egress(&store, &base_policy(RequestSource::Mcp), &local_req).is_allowed());
+        assert!(check_egress(&store, &local_policy, &local_req).is_allowed());
     }
 
     #[test]
@@ -761,6 +785,8 @@ mod tests {
         }
 
         // Known offline backends with normal model names succeed.
+        let mut offline_policy = policy.clone();
+        offline_policy.planner_locality = PlannerLocality::Local;
         for (role, provider, model) in [
             (EgressRole::Planner, "demo", "demo"),
             (EgressRole::Planner, "fake", "fixture"),
@@ -772,7 +798,7 @@ mod tests {
             assert!(
                 check_egress(
                     &store,
-                    &policy,
+                    &offline_policy,
                     &EgressRequest {
                         role,
                         provider,
@@ -899,13 +925,15 @@ mod tests {
             },
             recipients: &["ollama"],
         };
+        let mut aliased_policy = mcp_policy.clone();
+        aliased_policy.planner_locality = PlannerLocality::Hosted;
         assert_eq!(
-            check_egress(&store, &mcp_policy, &aliased_req),
+            check_egress(&store, &aliased_policy, &aliased_req),
             EgressDecision::Blocked {
                 reason: EgressDenyReason::HostedNotExplicitlyNamed
             }
         );
-        let mut p2 = mcp_policy.clone();
+        let mut p2 = aliased_policy;
         p2.named_hosted_planners = vec!["ollama".to_owned()];
         assert_eq!(
             check_egress(&store, &p2, &aliased_req),
@@ -957,6 +985,158 @@ mod tests {
                     ConsentDenyReason::CleartextRemoteNotAllowed
                 )
             }
+        );
+    }
+
+    #[test]
+    fn rejects_conflicting_planner_locality_and_endpoint_locality() {
+        let store = consented_openai_store();
+
+        // 1) Planner claims Local while endpoint is hosted (even with keep_local = false and consent).
+        let mut claim_local = base_policy(RequestSource::Interactive);
+        claim_local.planner_locality = PlannerLocality::Local;
+        let hosted_planner = EgressRequest {
+            role: EgressRole::Planner,
+            provider: "openai",
+            model: "gpt-test",
+            endpoint: EgressEndpoint::Network {
+                base_url: "https://api.openai.com",
+                locality: &OllamaLocality::Unknown,
+            },
+            recipients: &["openai"],
+        };
+        assert_eq!(
+            check_egress(&store, &claim_local, &hosted_planner),
+            EgressDecision::Blocked {
+                reason: EgressDenyReason::LocalityConflict
+            }
+        );
+
+        // Same conflict for aliased Ollama cloud model on loopback.
+        let aliased_ollama = EgressRequest {
+            role: EgressRole::Planner,
+            provider: "ollama",
+            model: "my-alias",
+            endpoint: EgressEndpoint::Network {
+                base_url: "http://127.0.0.1:11434",
+                locality: &OllamaLocality::Remote("https://ollama.com".to_owned()),
+            },
+            recipients: &["ollama"],
+        };
+        assert_eq!(
+            check_egress(&store, &claim_local, &aliased_ollama),
+            EgressDecision::Blocked {
+                reason: EgressDenyReason::LocalityConflict
+            }
+        );
+
+        // 2) Planner claims Hosted while endpoint is Local (Offline or verified local Ollama).
+        let claim_hosted = base_policy(RequestSource::Interactive);
+        for local_planner in [
+            EgressRequest {
+                role: EgressRole::Planner,
+                provider: "demo",
+                model: "demo",
+                endpoint: EgressEndpoint::Offline,
+                recipients: &[],
+            },
+            EgressRequest {
+                role: EgressRole::Planner,
+                provider: "ollama",
+                model: "llama3.2:latest",
+                endpoint: EgressEndpoint::Network {
+                    base_url: "http://127.0.0.1:11434",
+                    locality: &OllamaLocality::Local,
+                },
+                recipients: &["ollama"],
+            },
+        ] {
+            assert_eq!(
+                check_egress(&store, &claim_hosted, &local_planner),
+                EgressDecision::Blocked {
+                    reason: EgressDenyReason::LocalityConflict
+                }
+            );
+        }
+
+        // 3) Planner with planner_locality == Unknown derives locality from req.endpoint.
+        let mut unknown_planner = base_policy(RequestSource::Interactive);
+        unknown_planner.planner_locality = PlannerLocality::Unknown;
+        assert!(check_egress(&store, &unknown_planner, &hosted_planner).is_allowed());
+        assert!(
+            check_egress(
+                &store,
+                &unknown_planner,
+                &EgressRequest {
+                    role: EgressRole::Planner,
+                    provider: "demo",
+                    model: "demo",
+                    endpoint: EgressEndpoint::Offline,
+                    recipients: &[],
+                }
+            )
+            .is_allowed()
+        );
+
+        // 4) On Decider/Speech with keep_local = true:
+        //    - planner_locality = Local + Remote(host) on loopback -> KeepLocalBlockedHosted.
+        //    - planner_locality = Unknown + hosted -> UnknownLocality, + local -> Allowed.
+        let mut keep_local = base_policy(RequestSource::Interactive);
+        keep_local.keep_local = true;
+        keep_local.planner_locality = PlannerLocality::Local;
+        assert_eq!(
+            check_egress(
+                &store,
+                &keep_local,
+                &EgressRequest {
+                    role: EgressRole::Decider,
+                    provider: "nemotron",
+                    model: "m",
+                    endpoint: EgressEndpoint::Network {
+                        base_url: "http://127.0.0.1:9000",
+                        locality: &OllamaLocality::Remote("https://example.com".to_owned()),
+                    },
+                    recipients: &["nemotron"],
+                }
+            ),
+            EgressDecision::Blocked {
+                reason: EgressDenyReason::KeepLocalBlockedHosted
+            }
+        );
+
+        keep_local.planner_locality = PlannerLocality::Unknown;
+        assert_eq!(
+            check_egress(
+                &store,
+                &keep_local,
+                &EgressRequest {
+                    role: EgressRole::Speech,
+                    provider: "openai",
+                    model: "gpt-4o-mini-transcribe",
+                    endpoint: EgressEndpoint::Network {
+                        base_url: "https://api.openai.com",
+                        locality: &OllamaLocality::Unknown,
+                    },
+                    recipients: &["openai"],
+                }
+            ),
+            EgressDecision::Blocked {
+                reason: EgressDenyReason::UnknownLocality
+            }
+        );
+        assert!(
+            check_egress(
+                &store,
+                &keep_local,
+                &EgressRequest {
+                    role: EgressRole::Speech,
+                    provider: "off",
+                    model: "",
+                    endpoint: EgressEndpoint::Offline,
+                    recipients: &[],
+                }
+            )
+            .is_allowed()
         );
     }
 }
