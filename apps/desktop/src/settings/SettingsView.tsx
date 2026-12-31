@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-solid";
 import type { AgentMode, AppSettings, LocalSpeechModel, UiSnapshot } from "../shared/types";
-import { PROVIDER_CATALOG } from "../shared/ipc";
+import { PROVIDER_CATALOG, checkForUpdates, installUpdate } from "../shared/ipc";
 import {
   Badge,
   Button,
@@ -67,6 +67,46 @@ export function SettingsView(props: {
   const [keyDraft, setKeyDraft] = createSignal("");
   const [excludedInput, setExcludedInput] = createSignal("");
   const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const [updateStatus, setUpdateStatus] = createSignal<string | null>(null);
+  const [updateAvailable, setUpdateAvailable] = createSignal(false);
+  const [checkingUpdate, setCheckingUpdate] = createSignal(false);
+
+  const handleCheckUpdates = async () => {
+    setCheckingUpdate(true);
+    setUpdateStatus("Checking signed release feed...");
+    try {
+      const res = await checkForUpdates();
+      setUpdateAvailable(Boolean(res.available && res.version));
+      setUpdateStatus(
+        res.available && res.version
+          ? `Signed update ${res.version} available (current: ${res.currentVersion}).`
+          : `Up to date (${res.currentVersion}).`,
+      );
+    } catch (err) {
+      setUpdateAvailable(false);
+      setUpdateStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setCheckingUpdate(true);
+    setUpdateStatus("Downloading and verifying signed update...");
+    try {
+      const installed = await installUpdate();
+      setUpdateAvailable(false);
+      setUpdateStatus(
+        installed
+          ? "Signed update verified and installed. Restart HellDive to apply."
+          : "No update available.",
+      );
+    } catch (err) {
+      setUpdateStatus(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   const selectedKeyProvider = () =>
     KEY_ACCOUNTS.find((a) => a.env === keyAccount())?.provider ?? "openrouter";
@@ -647,6 +687,30 @@ export function SettingsView(props: {
                 onChange={(autoUpdateCheck) => props.onUpdate({ autoUpdateCheck })}
                 label="Daily signed update check (opt-in)"
               />
+              <Row label="Signed updates">
+                <div class="flex flex-col items-end gap-1">
+                  <div class="flex items-center gap-1.5">
+                    <SecondaryButton
+                      onClick={() => void handleCheckUpdates()}
+                      disabled={checkingUpdate()}
+                    >
+                      <Download class="h-3 w-3" />{" "}
+                      {checkingUpdate() ? "Checking..." : "Check for updates"}
+                    </SecondaryButton>
+                    <Show when={updateAvailable()}>
+                      <Button
+                        onClick={() => void handleInstallUpdate()}
+                        disabled={checkingUpdate()}
+                      >
+                        Install update
+                      </Button>
+                    </Show>
+                  </div>
+                  <Show when={updateStatus()}>
+                    {(msg) => <span class="text-[10.5px] text-hd-ink3">{msg()}</span>}
+                  </Show>
+                </div>
+              </Row>
               <Row label="Diagnostics">
                 <SecondaryButton onClick={props.onCopyReport}>
                   <Copy class="h-3 w-3" /> Copy sanitized report

@@ -30,7 +30,10 @@ use helldive_privacy::consent::{
     list_consent_records, record_consent, revoke_consent,
 };
 use helldive_privacy::occlusion::OcclusionConfig;
-use helldive_privacy::{CredentialStore, SharedRedactor};
+use helldive_privacy::{
+    CredentialStore, EgressDecision, EgressDenyReason, EgressEndpoint, EgressPolicy, EgressRequest,
+    EgressRole, PlannerLocality, RequestSource, SharedRedactor, check_egress,
+};
 use helldive_protocol::session::{Capture, Mode};
 use helldive_protocol::traits::{
     BackendError, BoxFuture, CaptureBackend, CaptureRequest, CapturedFrame, CompanionState,
@@ -49,7 +52,7 @@ use helldive_storage::sqlite::SqliteTaskStore;
 use helldive_storage::task::{StorageError, TaskOrigin, TaskRecord, TaskStatus, TaskStore};
 use helldive_win_backend::{
     DriveAbortGuards, FakeAxBackend, FakeCaptureBackend, FakeInputBackend, TargetIdentity,
-    Win32AxBackend, Win32CaptureBackend, Win32InputBackend,
+    Win32AxBackend, Win32CaptureBackend, Win32InputBackend, Win32UiaComBackend,
 };
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
@@ -612,7 +615,12 @@ impl MediaSource for ValidatedMediaSource<'_> {
         let req = req.clone();
         let require_jpeg = self.require_jpeg;
         Box::pin(async move {
-            let captured = self.inner.capture(&req).await?;
+            let mut captured = self.inner.capture(&req).await?;
+            #[cfg(windows)]
+            if !captured.frames_held && helldive_win_backend::is_browser_password_focused() {
+                captured.frames_held = true;
+                return Ok(captured);
+            }
             if captured.frames_held || !require_jpeg {
                 return Ok(captured);
             }
@@ -623,6 +631,29 @@ impl MediaSource for ValidatedMediaSource<'_> {
                 });
             }
             Ok(captured)
+        })
+    }
+}
+
+/// Wraps COM `IUIAutomation` (`IUIAutomationCacheRequest`) with automatic
+/// fallback to `EnumChildWindows` when COM UIA is unavailable.
+struct HybridAxBackend {
+    com: Win32UiaComBackend,
+    gdi: Win32AxBackend,
+}
+
+impl helldive_protocol::traits::AxBackend for HybridAxBackend {
+    fn snapshot<'a>(
+        &'a self,
+        target_app: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<helldive_protocol::traits::AxSnapshot, BackendError>> {
+        let target = target_app.map(ToOwned::to_owned);
+        Box::pin(async move {
+            match self.com.snapshot(target.as_deref()).await {
+                Ok(snap) => Ok(snap),
+                Err(err) if err.code == "secure_window_blocked" => Err(err),
+                Err(_) => self.gdi.snapshot(target.as_deref()).await,
+            }
         })
     }
 }
@@ -1325,25 +1356,48 @@ pub fn spawn_task_session(
                 };
                 let recipients = consent_recipients(&provider_id, &model)?;
                 let rec_refs: Vec<&str> = recipients.iter().map(String::as_str).collect();
-                match check_consent(
+                let egress_policy = EgressPolicy {
+                    source: RequestSource::Interactive,
+                    allowed_providers: Vec::new(),
+                    allowed_deciders: Vec::new(),
+                    keep_local: true,
+                    planner_locality: PlannerLocality::Unknown,
+                    only_named_hosted: false,
+                    named_hosted_planners: Vec::new(),
+                    named_hosted_deciders: Vec::new(),
+                    named_hosted_speech: Vec::new(),
+                };
+                match check_egress(
                     rt.consent_store.as_ref(),
-                    &provider_id,
-                    &base_url,
-                    &model,
-                    &locality,
-                    &rec_refs,
+                    &egress_policy,
+                    &EgressRequest {
+                        role: EgressRole::Planner,
+                        provider: &provider_id,
+                        model: &model,
+                        endpoint: EgressEndpoint::Network {
+                            base_url: &base_url,
+                            locality: &locality,
+                        },
+                        recipients: &rec_refs,
+                    },
                 ) {
-                    ConsentDecision::NotNeededLocal | ConsentDecision::Consented { .. } => {}
-                    ConsentDecision::NotConsented { reason } => {
+                    EgressDecision::Allowed { .. } => {}
+                    EgressDecision::Blocked { reason } => {
                         let extra = match (&locality, &reason) {
-                            (OllamaLocality::Remote(host), _) => format!(" Ollama model forwards to remote host {host}."),
-                            (OllamaLocality::Unknown, ConsentDenyReason::OllamaLocalityUnknown) => {
-                                " Could not verify Ollama locality via /api/tags (failing closed)."
-                                    .to_owned()
+                            (OllamaLocality::Remote(host), _) => {
+                                format!(" Ollama model forwards to remote host {host}.")
                             }
+                            (
+                                OllamaLocality::Unknown,
+                                EgressDenyReason::UnknownLocality
+                                | EgressDenyReason::ConsentDenied(
+                                    ConsentDenyReason::OllamaLocalityUnknown,
+                                ),
+                            ) => " Could not verify Ollama locality via /api/tags (failing closed)."
+                                .to_owned(),
                             _ => String::new(),
                         };
-                        return Err(format!("Privacy consent blocked request: {reason}.{extra}"));
+                        return Err(format!("Egress policy blocked request: {reason}.{extra}"));
                     }
                 }
 
@@ -1359,12 +1413,15 @@ pub fn spawn_task_session(
                     show_password_managers: !hide_pw,
                     exclude_apps: excluded_apps,
                 };
-                let capture = Win32CaptureBackend::new(occlusion);
+                let capture = Win32CaptureBackend::with_wgc(occlusion, false);
                 let media = ValidatedMediaSource {
                     inner: &capture,
                     require_jpeg,
                 };
-                let ax = Win32AxBackend;
+                let ax = HybridAxBackend {
+                    com: Win32UiaComBackend::new(),
+                    gdi: Win32AxBackend,
+                };
                 let input = Win32InputBackend::new();
                 #[cfg(windows)]
                 {

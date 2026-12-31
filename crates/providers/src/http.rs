@@ -590,4 +590,93 @@ mod tests {
         );
         assert!(validate_key_origin("https://evil.test", true, Some(&bound)).is_err());
     }
+
+    #[tokio::test]
+    async fn check_egress_then_http_client_refuses_redirects() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        use helldive_privacy::{
+            EgressEndpoint, EgressPolicy, EgressRequest, EgressRole, MemoryConsentStore,
+            OllamaLocality, PlannerLocality, PrivacyRedactor, RequestSource, SharedRedactor,
+            check_egress,
+        };
+        use helldive_protocol::traits::ProviderErrorKind;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::net::TcpListener;
+
+        use super::{build_http_client, send_checked_request};
+
+        let target_hits = Arc::new(AtomicUsize::new(0));
+        let th = Arc::clone(&target_hits);
+        let evil = TcpListener::bind("127.0.0.1:0").await.expect("bind evil");
+        let evil_addr = evil.local_addr().expect("evil addr");
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = evil.accept().await {
+                th.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+        });
+
+        let redir = TcpListener::bind("127.0.0.1:0").await.expect("bind redir");
+        let redir_addr = redir.local_addr().expect("redir addr");
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = redir.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{evil_addr}/secret\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let base_url = format!("http://{redir_addr}");
+        let store = MemoryConsentStore::new();
+        let policy = EgressPolicy {
+            source: RequestSource::Mcp,
+            allowed_providers: Vec::new(),
+            allowed_deciders: Vec::new(),
+            keep_local: true,
+            planner_locality: PlannerLocality::Local,
+            only_named_hosted: true,
+            named_hosted_planners: Vec::new(),
+            named_hosted_deciders: Vec::new(),
+            named_hosted_speech: Vec::new(),
+        };
+        let decision = check_egress(
+            &store,
+            &policy,
+            &EgressRequest {
+                role: EgressRole::Planner,
+                provider: "lmstudio",
+                model: "local-m",
+                endpoint: EgressEndpoint::Network {
+                    base_url: &base_url,
+                    locality: &OllamaLocality::Local,
+                },
+                recipients: &["lmstudio"],
+            },
+        );
+        assert!(decision.is_allowed());
+
+        let client = build_http_client(&base_url, Duration::from_secs(5)).expect("client");
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        let err = send_checked_request(
+            client.get(format!("{base_url}/v1/chat/completions")),
+            "LM Studio",
+            Duration::from_secs(5),
+            &redactor,
+        )
+        .await
+        .expect_err("302 must fail without redirect");
+        assert_eq!(err.0.kind, ProviderErrorKind::BadResponse);
+        assert!(!err.1);
+        assert_eq!(target_hits.load(Ordering::SeqCst), 0);
+    }
 }

@@ -24,19 +24,20 @@
 //! - Incorrect Z-order or opacity metadata supplied by the capture layer.
 //! - **Windows Credential Manager user-scope limit:** any program running as
 //!   the same Windows user can read generic credentials stored by `credman`.
-//! - Phase 3 items not yet implemented: egress allowlists, `keep_local`,
-//!   `--only-named-hosted`.
-//! - **Consent tracking limits (`consent`):** a local proxy on loopback can
-//!   forward data elsewhere undetected; dynamic router upstreams chosen at
-//!   response time cannot be checked before sending; loopback Ollama relies on
-//!   running `helldive-providers`'s `/api/tags` lookup rather than passing
-//!   `OllamaLocality::Local` unchecked.
+//! - **Consent & egress limits (`consent`, `egress`):** a local proxy on
+//!   loopback can forward data elsewhere undetected; dynamic router upstreams
+//!   chosen at response time cannot be checked before sending; loopback Ollama
+//!   relies on running `helldive-providers`'s `/api/tags` lookup rather than
+//!   passing `OllamaLocality::Local` unchecked; callers running
+//!   `--only-named-hosted` must also avoid silently reading unrequested env
+//!   keys when constructing provider adapters.
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 #![deny(unsafe_code)]
 
 pub mod consent;
 pub mod credman;
+pub mod egress;
 pub mod occlusion;
 pub mod private_mode;
 pub mod redact;
@@ -60,6 +61,10 @@ pub use credman::{
     ApiKey, CRED_MAX_KEY_BYTES, CRED_SOURCE_LABEL, CRED_TARGET_PREFIX, CRED_USERNAME, CredError,
     CredentialStore, FakeCredentialStore, KeyStatus, MAX_PROVIDER_ID_CHARS, NO_KEY_SOURCE_LABEL,
     delete_key, format_target_name, has_key, key_status, normalize_provider_id, read_key, save_key,
+};
+pub use egress::{
+    EgressDecision, EgressDenyReason, EgressEndpoint, EgressPolicy, EgressRequest, EgressRole,
+    PlannerLocality, RequestSource, check_egress, require_egress,
 };
 #[cfg(windows)]
 pub use win_credman::Win32CredentialStore;

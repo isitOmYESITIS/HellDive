@@ -99,6 +99,12 @@ fn start_global_hooks(_app: &tauri::AppHandle) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let _ = helldive_win_backend::enable_per_monitor_dpi_v2();
+    let display_watcher_slot: std::sync::Arc<
+        std::sync::Mutex<Option<helldive_win_backend::DisplayChangeWatcher>>,
+    > = std::sync::Arc::new(std::sync::Mutex::new(None));
+    #[cfg(windows)]
+    let watcher_setup_slot = std::sync::Arc::clone(&display_watcher_slot);
     let app = tauri::Builder::default()
         .manage(DesktopState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -111,7 +117,8 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
-        .setup(|app| {
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .setup(move |app| {
             let state = app.state::<DesktopState>();
             state.runtime.attach_app(app.handle().clone());
             state.persist_readiness();
@@ -138,6 +145,22 @@ pub fn run() {
 
             // Start low-level Escx2 / PTT hooks gracefully (never crash if denied).
             start_global_hooks(app.handle());
+
+            // Refresh overlay virtual-screen bounds automatically on WM_DISPLAYCHANGE.
+            #[cfg(windows)]
+            {
+                let handle = app.handle().clone();
+                if let Ok(watcher) = helldive_win_backend::DisplayChangeWatcher::start(Some(
+                    std::sync::Arc::new(move || {
+                        if let Some(overlay) = handle.get_webview_window("overlay") {
+                            win32_windows::size_overlay_to_virtual_screen(&overlay);
+                        }
+                    }),
+                )) && let Ok(mut slot) = watcher_setup_slot.lock()
+                {
+                    *slot = Some(watcher);
+                }
+            }
 
             // System tray menu
             let open_item = MenuItem::with_id(app, "open", "Open HellDive", true, None::<&str>)?;
@@ -222,13 +245,20 @@ pub fn run() {
             commands::clear_drawings,
             commands::install_speech_model,
             commands::remove_speech_model,
+            commands::add_app_note,
+            commands::remove_app_note,
+            commands::check_for_updates,
+            commands::install_update,
             commands::copy_diagnostic_report,
         ])
         .build(tauri::generate_context!())
         .expect("error while building HellDive desktop");
 
-    app.run(|handle, event| {
+    app.run(move |handle, event| {
         if matches!(event, RunEvent::Exit) {
+            if let Ok(mut w) = display_watcher_slot.lock() {
+                w.take();
+            }
             let state = handle.state::<DesktopState>();
             state.runtime.cancel_active();
             state

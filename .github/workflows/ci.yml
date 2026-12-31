@@ -30,6 +30,8 @@ jobs:
           python-version: "3.12"
       - name: Run offline repo checks
         run: python scripts/ci/repo_checks.py
+      - name: Verify bundle & HTTPS updater config
+        run: python scripts/ci/check_msi.py config
 
   rust-core:
     name: Rust Core Workspace (Windows)
@@ -46,8 +48,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Clippy (-D warnings)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Clippy optional audio features (wasapi, onnx)
+        run: cargo clippy --locked -p helldive-audio --features "wasapi,onnx" --all-targets -- -D warnings
       - name: Unit tests
         run: cargo test --locked --workspace
+      - name: Optional audio feature tests (wasapi, onnx)
+        run: cargo test --locked -p helldive-audio --features "wasapi,onnx"
       - name: Rustdoc (-D warnings)
         env:
           RUSTDOCFLAGS: -D warnings
@@ -72,6 +78,9 @@ jobs:
       - name: Install frontend dependencies
         working-directory: apps/desktop
         run: npm ci
+      - name: Frontend unit tests
+        working-directory: apps/desktop
+        run: npm test
       - name: Typecheck and build frontend
         working-directory: apps/desktop
         run: npm run build

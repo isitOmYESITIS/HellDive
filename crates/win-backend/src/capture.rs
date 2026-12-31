@@ -257,11 +257,69 @@ pub fn finalize_captured_buffer(
     })
 }
 
-/// Real Windows GDI capture backend enforcing `helldive_privacy::occlusion`
-/// before-and-after window reconciliation.
+/// Applies masking, conservative downscaling, mask re-projection, and native
+/// Windows WIC-JPEG encoding (`image/jpeg`) to a grabbed BGRA buffer.
+#[cfg(windows)]
+pub fn finalize_captured_buffer_jpeg(
+    mut bgra: Vec<u8>,
+    width: u32,
+    height: u32,
+    mask_result: MaskResult,
+    max_width: u32,
+    seq: u32,
+    quality: u8,
+) -> Result<CapturedFrame, BackendError> {
+    let rects = match mask_result {
+        MaskResult::Mask(r) => r,
+        MaskResult::DropFrame => {
+            return Err(BackendError {
+                code: "frame_dropped_privacy".to_owned(),
+                message: "frame dropped because sensitive window bounds could not be verified"
+                    .to_owned(),
+            });
+        }
+    };
+
+    mask_bgra_pixels(&mut bgra, width, height, &rects);
+    let (mut scaled, out_w, out_h, scale) = downscale_bgra(&bgra, width, height, max_width);
+    if out_w == 0 || out_h == 0 {
+        return Err(BackendError {
+            code: "empty_frame".to_owned(),
+            message: "captured frame had zero size".to_owned(),
+        });
+    }
+    if out_w != width || out_h != height {
+        let scaled_rects = scale_mask_rects(&rects, width, height, out_w, out_h);
+        mask_bgra_pixels(&mut scaled, out_w, out_h, &scaled_rects);
+    }
+
+    let jpeg = crate::wic_jpeg::encode_bgra_to_jpeg(&scaled, out_w, out_h, quality)?;
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    let header = MediaHeader::new(MediaKind::ScreenFrame, ts, seq).map_err(|e| BackendError {
+        code: "media_header_error".to_owned(),
+        message: e.to_string(),
+    })?;
+
+    Ok(CapturedFrame {
+        frame: MediaFrame::new(header, jpeg),
+        width: out_w,
+        height: out_h,
+        scale,
+        frames_held: false,
+    })
+}
+
+/// Real Windows capture backend enforcing `helldive_privacy::occlusion`
+/// before-and-after window reconciliation. Encodes frames as WIC-JPEG by
+/// default and optionally prefers `Windows.Graphics.Capture` for Private apps.
 #[derive(Debug, Default)]
 pub struct Win32CaptureBackend {
     occlusion: OcclusionConfig,
+    use_wgc: bool,
+    allow_borderless: bool,
     seq: AtomicU32,
 }
 
@@ -270,6 +328,20 @@ impl Win32CaptureBackend {
     pub fn new(occlusion: OcclusionConfig) -> Self {
         Self {
             occlusion,
+            use_wgc: false,
+            allow_borderless: false,
+            seq: AtomicU32::new(1),
+        }
+    }
+
+    /// Enables `Windows.Graphics.Capture` + D3D11 for Private window capture
+    /// with automatic fallback to GDI `PrintWindow` when unavailable.
+    #[must_use]
+    pub fn with_wgc(occlusion: OcclusionConfig, allow_borderless: bool) -> Self {
+        Self {
+            occlusion,
+            use_wgc: true,
+            allow_borderless,
             seq: AtomicU32::new(1),
         }
     }
@@ -287,8 +359,10 @@ impl CaptureBackend for Win32CaptureBackend {
     ) -> BoxFuture<'a, Result<CapturedFrame, BackendError>> {
         let seq = self.next_seq();
         let occlusion = self.occlusion.clone();
+        let use_wgc = self.use_wgc;
+        let allow_borderless = self.allow_borderless;
         let req = req.clone();
-        Box::pin(async move { sys::capture_impl(&req, &occlusion, seq) })
+        Box::pin(async move { sys::capture_impl(&req, &occlusion, seq, use_wgc, allow_borderless) })
     }
 }
 
@@ -325,7 +399,8 @@ mod sys {
         WS_EX_TRANSPARENT,
     };
 
-    use super::finalize_captured_buffer;
+    use super::finalize_captured_buffer_jpeg;
+    use crate::wic_jpeg::DEFAULT_JPEG_QUALITY;
     use crate::winlist::{diagnose_private_no_match, enumerate_windows, filter_private_candidate};
 
     struct OwnedHandle(HANDLE);
@@ -570,10 +645,19 @@ mod sys {
         req: &CaptureRequest,
         occlusion: &OcclusionConfig,
         seq: u32,
+        use_wgc: bool,
+        allow_borderless: bool,
     ) -> Result<CapturedFrame, BackendError> {
         match req.capture {
             Capture::Screen => capture_screen(req.max_width, occlusion, seq),
-            Capture::App => capture_app(req.target_app.as_deref(), req.max_width, occlusion, seq),
+            Capture::App => capture_app(
+                req.target_app.as_deref(),
+                req.max_width,
+                occlusion,
+                seq,
+                use_wgc,
+                allow_borderless,
+            ),
         }
     }
 
@@ -644,7 +728,15 @@ mod sys {
                 helldive_privacy::occlusion::MaskResult::DropFrame
             }
         };
-        finalize_captured_buffer(bgra, width, height, reconciled, max_width, seq)
+        finalize_captured_buffer_jpeg(
+            bgra,
+            width,
+            height,
+            reconciled,
+            max_width,
+            seq,
+            DEFAULT_JPEG_QUALITY,
+        )
     }
 
     fn capture_app(
@@ -652,6 +744,8 @@ mod sys {
         max_width: u32,
         occlusion: &OcclusionConfig,
         seq: u32,
+        use_wgc: bool,
+        allow_borderless: bool,
     ) -> Result<CapturedFrame, BackendError> {
         let needle = target_app
             .map(str::trim)
@@ -710,35 +804,47 @@ mod sys {
         let height = h as u32;
 
         let before = snapshot_windows_z_order()?;
-        let screen_dc = OwnedScreenDc(unsafe { GetDC(ptr::null_mut()) });
-        if screen_dc.0.is_null() {
-            return Err(BackendError {
-                code: "capture_unavailable".to_owned(),
-                message: "GetDC(NULL) failed".to_owned(),
-            });
-        }
-        let mem_dc = OwnedMemDc(unsafe { CreateCompatibleDC(screen_dc.0) });
-        if mem_dc.0.is_null() {
-            return Err(BackendError {
-                code: "capture_dc_failed".to_owned(),
-                message: "CreateCompatibleDC failed".to_owned(),
-            });
-        }
-        let (bmp, bits) = create_top_down_dib(mem_dc.0, width, height)?;
-        let prev = unsafe { SelectObject(mem_dc.0, bmp.0 as HGDIOBJ) };
-        // Use PrintWindow only (never fall back to desktop BitBlt which could leak overlapping windows).
-        let printed = unsafe { PrintWindow(hwnd, mem_dc.0, PW_RENDERFULLCONTENT) };
-        unsafe {
-            let _ = GdiFlush();
-        }
-        let bytes = (printed != 0).then(|| copy_dib_bytes(bits, width, height));
-        unsafe {
-            let _ = SelectObject(mem_dc.0, prev);
-        }
-        let bgra = bytes.ok_or_else(|| BackendError {
-            code: "print_window_failed".to_owned(),
-            message: "PrintWindow failed to render the target window".to_owned(),
-        })?;
+        let wgc_frame = if use_wgc {
+            crate::wgc::capture_hwnd_wgc_bgra(target.hwnd, allow_borderless)
+                .ok()
+                .filter(|(_, ww, wh)| ww.abs_diff(width) <= 8 && wh.abs_diff(height) <= 8)
+        } else {
+            None
+        };
+        let (bgra, width, height) = if let Some(pair) = wgc_frame {
+            pair
+        } else {
+            let screen_dc = OwnedScreenDc(unsafe { GetDC(ptr::null_mut()) });
+            if screen_dc.0.is_null() {
+                return Err(BackendError {
+                    code: "capture_unavailable".to_owned(),
+                    message: "GetDC(NULL) failed".to_owned(),
+                });
+            }
+            let mem_dc = OwnedMemDc(unsafe { CreateCompatibleDC(screen_dc.0) });
+            if mem_dc.0.is_null() {
+                return Err(BackendError {
+                    code: "capture_dc_failed".to_owned(),
+                    message: "CreateCompatibleDC failed".to_owned(),
+                });
+            }
+            let (bmp, bits) = create_top_down_dib(mem_dc.0, width, height)?;
+            let prev = unsafe { SelectObject(mem_dc.0, bmp.0 as HGDIOBJ) };
+            // Use PrintWindow only (never fall back to desktop BitBlt which could leak overlapping windows).
+            let printed = unsafe { PrintWindow(hwnd, mem_dc.0, PW_RENDERFULLCONTENT) };
+            unsafe {
+                let _ = GdiFlush();
+            }
+            let bytes = (printed != 0).then(|| copy_dib_bytes(bits, width, height));
+            unsafe {
+                let _ = SelectObject(mem_dc.0, prev);
+            }
+            let bgra = bytes.ok_or_else(|| BackendError {
+                code: "print_window_failed".to_owned(),
+                message: "PrintWindow failed to render the target window".to_owned(),
+            })?;
+            (bgra, width, height)
+        };
         let after = snapshot_windows_z_order()?;
 
         let reconciled = match reconcile_before_after(&before, &after, frame_rect, occlusion) {
@@ -753,7 +859,15 @@ mod sys {
                 helldive_privacy::occlusion::MaskResult::DropFrame
             }
         };
-        finalize_captured_buffer(bgra, width, height, reconciled, max_width, seq)
+        finalize_captured_buffer_jpeg(
+            bgra,
+            width,
+            height,
+            reconciled,
+            max_width,
+            seq,
+            DEFAULT_JPEG_QUALITY,
+        )
     }
 }
 

@@ -1195,13 +1195,8 @@ impl DesktopState {
             "history": history,
             "settings": guard.settings,
             "hasKeyForProvider": has_keys,
-            "speechModels": [
-                { "id": "parakeet:v3", "name": "Parakeet v3", "sizeLabel": "670 MB", "languages": "25 European languages", "status": "missing", "recommended": true },
-                { "id": "canary:180m-flash", "name": "Canary 180M Flash", "sizeLabel": "580 MB", "languages": "English, French, German, Spanish", "status": "missing" },
-                { "id": "whisper:small", "name": "Whisper Small", "sizeLabel": "250 MB", "languages": "99 languages", "status": "missing" },
-                { "id": "whisper:turbo", "name": "Whisper Turbo", "sizeLabel": "1.1 GB", "languages": "99 languages", "status": "missing" }
-            ],
-            "appNotes": [],
+            "speechModels": live_speech_models_json(),
+            "appNotes": live_app_notes_json(),
             "readiness": readiness,
             "companion": { "state": comp_state, "x": 120, "y": 120, "label": comp_label, "micLevel": 0.0, "trail": [] },
             "drawings": guard.drawings,
@@ -1722,14 +1717,157 @@ pub fn clear_drawings(app: AppHandle, state: State<'_, DesktopState>) -> Result<
     Ok(())
 }
 
-#[tauri::command]
-pub fn install_speech_model(_id: String) -> Result<(), String> {
-    Err("on-device speech download will be wired by P2 (crates/audio)".to_string())
+fn default_app_notes_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    if base.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(base).join("HellDive").join("app-notes.json"))
+}
+
+fn live_speech_models_json() -> Vec<Value> {
+    let entries =
+        helldive_audio::default_models_dir().map(|d| helldive_audio::list_local_speech_models(&d));
+    helldive_audio::SPEECH_MODEL_CATALOG
+        .iter()
+        .enumerate()
+        .map(|(idx, spec)| {
+            let installed = entries
+                .as_ref()
+                .and_then(|list| list.get(idx))
+                .is_some_and(|e| e.installed);
+            let mut obj = json!({
+                "id": spec.id,
+                "name": spec.name,
+                "sizeLabel": spec.size_label,
+                "languages": spec.languages,
+                "status": if installed { "installed" } else { "missing" },
+            });
+            if spec.recommended {
+                obj["recommended"] = json!(true);
+            }
+            obj
+        })
+        .collect()
+}
+
+fn live_app_notes_json() -> Vec<Value> {
+    let Some(path) = default_app_notes_path() else {
+        return Vec::new();
+    };
+    let Ok(notes) = helldive_storage::notes::AppNotes::load(&path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::to_value(notes) else {
+        return Vec::new();
+    };
+    val.get("apps")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.iter()
+                .map(|(app, list)| json!({ "app": app, "notes": list }))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn remove_speech_model(_id: String) -> Result<(), String> {
-    Err("on-device speech removal will be wired by P2 (crates/audio)".to_string())
+pub fn install_speech_model(id: String) -> Result<(), String> {
+    let spec = helldive_audio::find_speech_model(&id)
+        .ok_or_else(|| format!("unknown speech model `{id}`"))?;
+    let dir = helldive_audio::default_models_dir()
+        .ok_or_else(|| "LOCALAPPDATA is unavailable for local model storage".to_string())?;
+    let target = dir.join(spec.filename);
+    if spec.expected_sha256.is_none() {
+        return Err(format!(
+            "No pinned SHA-256 release URL is configured yet for `{}`. Place verified `{}` at `{}` manually (never downloading unverified weights).",
+            spec.id,
+            spec.filename,
+            target.display()
+        ));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remove_speech_model(id: String) -> Result<(), String> {
+    let dir = helldive_audio::default_models_dir()
+        .ok_or_else(|| "LOCALAPPDATA is unavailable for local model storage".to_string())?;
+    let _ = helldive_audio::remove_local_speech_model(&dir, &id)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn add_app_note(app_name: String, note: String) -> Result<(), String> {
+    let path = default_app_notes_path()
+        .ok_or_else(|| "LOCALAPPDATA is unavailable for app-notes.json".to_string())?;
+    let mut notes =
+        helldive_storage::notes::AppNotes::load(&path).map_err(|e| format!("load failed: {e}"))?;
+    notes
+        .add(&app_name, note)
+        .map_err(|e| format!("cannot add note: {e:?}"))?;
+    notes.save(&path).map_err(|e| format!("save failed: {e}"))
+}
+
+#[tauri::command]
+pub fn remove_app_note(app_name: String, index: usize) -> Result<bool, String> {
+    let path = default_app_notes_path()
+        .ok_or_else(|| "LOCALAPPDATA is unavailable for app-notes.json".to_string())?;
+    let mut notes =
+        helldive_storage::notes::AppNotes::load(&path).map_err(|e| format!("load failed: {e}"))?;
+    let removed = notes.remove(&app_name, index);
+    if removed {
+        notes.save(&path).map_err(|e| format!("save failed: {e}"))?;
+    }
+    Ok(removed)
+}
+
+/// Checks the configured HTTPS release feed for a signed update without
+/// downloading or installing anything automatically.
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> Result<Value, String> {
+    use tauri_plugin_updater::UpdaterExt as _;
+
+    let updater = app
+        .updater()
+        .map_err(|e| format!("updater unavailable: {e}"))?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(json!({
+            "available": true,
+            "currentVersion": update.current_version,
+            "version": update.version,
+            "notes": update.body.unwrap_or_default(),
+            "date": update.date.map(|d| d.to_string()).unwrap_or_default(),
+        })),
+        Ok(None) => Ok(json!({
+            "available": false,
+            "currentVersion": env!("CARGO_PKG_VERSION"),
+        })),
+        Err(err) => Err(format!("update check failed: {err}")),
+    }
+}
+
+/// Downloads, verifies (Ed25519 signature), and installs a signed update when
+/// explicitly invoked by the user.
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> Result<bool, String> {
+    use tauri_plugin_updater::UpdaterExt as _;
+
+    let updater = app
+        .updater()
+        .map_err(|e| format!("updater unavailable: {e}"))?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("update check failed: {e}"))?
+    else {
+        return Ok(false);
+    };
+    update
+        .download_and_install(|_, _| {}, || {})
+        .await
+        .map_err(|e| format!("update install failed: {e}"))?;
+    Ok(true)
 }
 
 #[tauri::command]
