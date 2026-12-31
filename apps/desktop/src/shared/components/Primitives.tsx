@@ -472,6 +472,10 @@ export function ShortcutRecorder(props: { value: string; onChange: (next: string
     if (!recording()) return;
     e.preventDefault();
     e.stopPropagation();
+    if (e.key === "Escape") {
+      setRecording(false);
+      return;
+    }
     const parts: string[] = [];
     if (e.ctrlKey) parts.push("Ctrl");
     if (e.shiftKey) parts.push("Shift");

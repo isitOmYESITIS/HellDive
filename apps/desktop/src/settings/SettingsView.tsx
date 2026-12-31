@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   Check,
   Copy,
@@ -9,6 +9,7 @@ import {
   Lock,
   Mic,
   Plus,
+  RotateCcw,
   Settings,
   Shield,
   Trash2,
@@ -16,6 +17,7 @@ import {
 } from "lucide-solid";
 import type { AgentMode, AppSettings, LocalSpeechModel, UiSnapshot } from "../shared/types";
 import { PROVIDER_CATALOG, checkForUpdates, installUpdate } from "../shared/ipc";
+import { HellDiveMark } from "../shared/components/HellDiveMark";
 import {
   Badge,
   Button,
@@ -41,18 +43,63 @@ const KEY_ACCOUNTS: Array<{ env: string; provider: string }> = [
   { env: "AI_GATEWAY_API_KEY", provider: "vercel" },
 ];
 
-const PANES: Array<{ id: Pane; label: string; icon: typeof Settings }> = [
-  { id: "general", label: "General", icon: Settings },
-  { id: "voice", label: "Voice", icon: Mic },
-  { id: "models", label: "Models", icon: Cpu },
-  { id: "safety", label: "Safety", icon: Shield },
-  { id: "shortcuts", label: "Shortcuts", icon: Keyboard },
-  { id: "privacy", label: "Privacy", icon: Lock },
-  { id: "about", label: "About", icon: Info },
+const PANES: Array<{ id: Pane; label: string; subtitle: string; icon: typeof Settings }> = [
+  {
+    id: "general",
+    label: "General",
+    subtitle: "Mode defaults, floating logo dot, overlay drawing, and startup.",
+    icon: Settings,
+  },
+  {
+    id: "voice",
+    label: "Voice",
+    subtitle: "Push-to-talk speech recognition, on-device models, and spoken replies.",
+    icon: Mic,
+  },
+  {
+    id: "models",
+    label: "Models",
+    subtitle: "Model providers, local servers, and Windows Credential Manager keys.",
+    icon: Cpu,
+  },
+  {
+    id: "safety",
+    label: "Safety",
+    subtitle: "Confirmations, Drive mode guardrails, and pointer takeover.",
+    icon: Shield,
+  },
+  {
+    id: "shortcuts",
+    label: "Shortcuts",
+    subtitle: "Global keyboard bindings and MCP setup snippets.",
+    icon: Keyboard,
+  },
+  {
+    id: "privacy",
+    label: "Privacy",
+    subtitle: "Capture scope, password manager masking, and excluded apps.",
+    icon: Lock,
+  },
+  {
+    id: "about",
+    label: "About",
+    subtitle: "Version details, signed updates, and sanitized diagnostics.",
+    icon: Info,
+  },
 ];
+
+const MCP_SNIPPETS = [
+  { id: "claude", name: "Claude Code", cmd: "claude mcp add helldive -- helldive mcp" },
+  {
+    id: "cursor",
+    name: "Cursor",
+    cmd: '{ "mcpServers": { "helldive": { "command": "helldive", "args": ["mcp"] } } }',
+  },
+] as const;
 
 export function SettingsView(props: {
   snapshot: UiSnapshot;
+  fullWindow?: boolean;
   onUpdate: (patch: Partial<AppSettings>) => void;
   onModeChange: (mode: AgentMode) => void;
   onSaveKey: (provider: string, key: string) => void;
@@ -70,6 +117,73 @@ export function SettingsView(props: {
   const [updateStatus, setUpdateStatus] = createSignal<string | null>(null);
   const [updateAvailable, setUpdateAvailable] = createSignal(false);
   const [checkingUpdate, setCheckingUpdate] = createSignal(false);
+
+  const s = () => props.snapshot.settings;
+
+  // Draft values for text/URL fields so backend strict validation runs on commit
+  // (blur/Enter), never mid-keystroke while typing partial URLs.
+  const [modelDraft, setModelDraft] = createSignal(s().model);
+  const [deciderDraft, setDeciderDraft] = createSignal(s().decider);
+  const [ollamaUrlDraft, setOllamaUrlDraft] = createSignal(s().ollamaUrl);
+  const [lmstudioUrlDraft, setLmstudioUrlDraft] = createSignal(s().lmstudioUrl);
+  const [vllmUrlDraft, setVllmUrlDraft] = createSignal(s().vllmUrl);
+  const [sttLangDraft, setSttLangDraft] = createSignal(s().sttLanguage);
+
+  createEffect(() => setModelDraft(s().model));
+  createEffect(() => setDeciderDraft(s().decider));
+  createEffect(() => setOllamaUrlDraft(s().ollamaUrl));
+  createEffect(() => setLmstudioUrlDraft(s().lmstudioUrl));
+  createEffect(() => setVllmUrlDraft(s().vllmUrl));
+  createEffect(() => setSttLangDraft(s().sttLanguage));
+
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  let scrollRef: HTMLDivElement | undefined;
+  onCleanup(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
+
+  const selectPane = (next: Pane) => {
+    setPane(next);
+    if (scrollRef) scrollRef.scrollTop = 0;
+  };
+
+  const commitField = <K extends keyof AppSettings>(key: K, raw: string) => {
+    const trimmed = raw.trim();
+    if (trimmed !== s()[key]) {
+      props.onUpdate({ [key]: trimmed } as Partial<AppSettings>);
+    }
+  };
+
+  const handleProviderChange = (provider: string) => {
+    const meta = PROVIDER_CATALOG.find((p) => p.id === provider);
+    if (meta) {
+      setModelDraft(meta.defaultModel);
+      props.onUpdate({ provider, model: meta.defaultModel });
+    } else {
+      props.onUpdate({ provider });
+    }
+  };
+
+  const handleSaveKeySubmit = (e?: Event) => {
+    e?.preventDefault();
+    const trimmed = keyDraft().trim();
+    if (!trimmed) return;
+    props.onSaveKey(selectedKeyProvider(), trimmed);
+    setKeyDraft("");
+  };
+
+  const handleAddExcluded = (e?: Event) => {
+    e?.preventDefault();
+    const exe = excludedInput().trim();
+    if (!exe) return;
+    const exists = s().excludedApps.some((a) => a.toLowerCase() === exe.toLowerCase());
+    if (exists) {
+      setExcludedInput("");
+      return;
+    }
+    props.onUpdate({ excludedApps: [...s().excludedApps, exe] });
+    setExcludedInput("");
+  };
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
@@ -113,23 +227,37 @@ export function SettingsView(props: {
   const selectedKeyPresent = () =>
     Boolean(props.snapshot.hasKeyForProvider[selectedKeyProvider()]);
 
-  const s = () => props.snapshot.settings;
   const activePane = () => PANES.find((p) => p.id === pane()) ?? PANES[0];
 
   const copySnippet = (id: string, text: string) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedId(id);
-    setTimeout(() => setCopiedId(null), 1500);
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyTimer = undefined;
+      setCopiedId(null);
+    }, 1500);
   };
 
   return (
-    <div class="hd-popover-shell flex h-[540px] w-full max-w-[740px] overflow-hidden rounded-[12px] text-hd-ink">
-      {/* Clean borderless-icon sidebar */}
-      <aside class="flex w-[176px] shrink-0 flex-col border-r border-[var(--hd-hairline)] bg-hd-sunken p-[10px]">
-        <div class="mb-[8px] px-[8px] text-[10px] font-medium uppercase tracking-[0.06em] text-hd-ink3">
-          Settings
+    <div
+      class={
+        props.fullWindow
+          ? "hd-popover-shell flex h-full w-full overflow-hidden text-hd-ink shadow-none"
+          : "hd-popover-shell flex h-[560px] w-full max-w-[780px] overflow-hidden rounded-[20px] text-hd-ink"
+      }
+    >
+      {/* Left obsidian navigation rail */}
+      <aside class="flex w-[184px] shrink-0 flex-col border-r border-white/[0.06] bg-black/20 p-3">
+        <div class="mb-3 flex items-center gap-2.5 px-2 pt-1">
+          <HellDiveMark size={22} state="idle" />
+          <div class="min-w-0 leading-tight">
+            <div class="text-[13px] font-semibold tracking-[-0.02em] text-hd-ink">HellDive</div>
+            <div class="text-[10px] text-hd-ink3">Settings</div>
+          </div>
         </div>
-        <nav aria-label="Settings panes" class="space-y-[2px]">
+
+        <nav aria-label="Settings panes" class="space-y-1">
           <For each={PANES}>
             {(item) => {
               const Icon = item.icon;
@@ -138,16 +266,16 @@ export function SettingsView(props: {
                 <button
                   type="button"
                   aria-current={active() ? "page" : undefined}
-                  onClick={() => setPane(item.id)}
-                  class={`flex h-[28px] w-full items-center gap-[8px] rounded-[6px] px-[8px] text-[11.5px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
+                  onClick={() => selectPane(item.id)}
+                  class={`flex h-[32px] w-full items-center gap-2.5 rounded-[10px] px-2.5 text-[12px] transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
                     active()
-                      ? "bg-hd-elevated font-semibold text-hd-ink"
-                      : "font-medium text-hd-ink2 hover:bg-hd-hover/60 hover:text-hd-ink"
+                      ? "bg-white/[0.1] font-semibold text-hd-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.09)]"
+                      : "font-medium text-hd-ink2 hover:bg-white/[0.05] hover:text-hd-ink"
                   }`}
                 >
                   <Icon
-                    class={`h-[13px] w-[13px] shrink-0 ${
-                      active() ? "text-hd-canopy" : "text-hd-ink3"
+                    class={`h-[14px] w-[14px] shrink-0 ${
+                      active() ? "text-hd-canopy-hi" : "text-hd-ink3"
                     }`}
                   />
                   <span class="truncate">{item.label}</span>
@@ -157,27 +285,33 @@ export function SettingsView(props: {
           </For>
         </nav>
 
-        <div class="mt-auto border-t border-[var(--hd-hairline)] px-2 pt-2.5 text-[9.5px] leading-relaxed text-hd-ink3">
-          Zero telemetry.
-          <br />
-          Keys in Credential Manager.
+        <div class="mt-auto rounded-[12px] bg-white/[0.035] px-3 py-2.5 text-[10px] leading-relaxed text-hd-ink3">
+          <div class="font-medium text-hd-ink2">Local-first</div>
+          <div>Zero telemetry.</div>
+          <div>Keys in Credential Manager.</div>
         </div>
       </aside>
 
-      {/* Content */}
-      <main class="flex flex-1 flex-col overflow-hidden bg-hd-surface">
-        <header class="border-b border-[var(--hd-hairline)] px-[22px] py-[14px]">
-          <h2 class="text-[16px] font-semibold tracking-[-0.02em] text-hd-ink">
+      {/* Main settings pane (single scroll container, zero double scrollbars) */}
+      <main class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <header class="shrink-0 px-6 pt-5 pb-3">
+          <h2 class="text-[17px] font-semibold tracking-[-0.02em] text-hd-ink">
             {activePane().label}
           </h2>
+          <p class="mt-0.5 text-[11px] text-hd-ink3">{activePane().subtitle}</p>
         </header>
 
-        <div class="flex-1 overflow-y-auto px-[22px] py-[18px] space-y-[18px]">
+        <div
+          ref={(el) => {
+            scrollRef = el;
+          }}
+          class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 pb-5 space-y-3"
+        >
           {/* GENERAL */}
           <Show when={pane() === "general"}>
-            <Group label="Behaviour">
+            <Card title="Behaviour">
               <Row label="Input mode">
-                <div class="w-[310px]">
+                <div class="w-[308px]">
                   <ModeSegments
                     mode={props.snapshot.mode}
                     driveAllowed={s().driveAllowed}
@@ -185,11 +319,16 @@ export function SettingsView(props: {
                   />
                 </div>
               </Row>
-              <div class="py-2.5">
+              <div class="py-2">
                 <div class="flex items-center justify-between gap-3">
-                  <span class="text-[12px] font-medium text-hd-ink">Speed</span>
-                  <div class="flex items-center gap-2">
-                    <span class="text-[10.5px] text-hd-ink3">Careful</span>
+                  <div>
+                    <div class="text-[12px] font-medium text-hd-ink">Speed</div>
+                    <div class="text-[10.5px] text-hd-ink3">
+                      Careful waits for the screen to settle after each step.
+                    </div>
+                  </div>
+                  <div class="flex shrink-0 items-center gap-2">
+                    <span class="text-[10px] text-hd-ink3">Careful</span>
                     <input
                       type="range"
                       min="0"
@@ -198,60 +337,69 @@ export function SettingsView(props: {
                       value={s().speed}
                       aria-label="Speed"
                       onInput={(e) => props.onUpdate({ speed: Number(e.currentTarget.value) })}
-                      class="w-[120px] accent-[#22c55e] cursor-pointer"
+                      class="w-[110px] accent-[#22c55e] cursor-pointer"
                     />
-                    <span class="text-[10.5px] text-hd-ink3">Fast</span>
+                    <span class="text-[10px] text-hd-ink3">Fast</span>
                   </div>
                 </div>
-                <p class="mt-0.5 text-[10.5px] text-hd-ink3">
-                  Careful waits for the screen to settle after every step.
-                </p>
               </div>
-              <Toggle
-                small
-                checked={s().showFloatingDot}
-                onChange={(showFloatingDot) => props.onUpdate({ showFloatingDot })}
-                label="Show floating dot"
-                description="Drag anywhere to leave it on screen; clicks expand with the 420 ms Genie animation."
-              />
-              <Show when={s().showFloatingDot}>
-                <Row label="Dot position">
-                  <SecondaryButton onClick={() => props.onUpdate({ dotX: 0.96, dotY: 0.78 })}>
-                    Reset to corner
-                  </SecondaryButton>
-                </Row>
-              </Show>
-              <Toggle
-                small
-                checked={s().showBuddy}
-                onChange={(showBuddy) => props.onUpdate({ showBuddy })}
-                label="Show companion mark"
-              />
-              <Toggle
-                small
-                checked={s().followCursor}
-                onChange={(followCursor) => props.onUpdate({ followCursor })}
-                label="Follow cursor when idle"
-              />
-            </Group>
+              <div class="flex items-center justify-between gap-4 py-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="text-[12px] font-medium text-hd-ink">Show floating dot</span>
+                    <Show when={s().showFloatingDot}>
+                      <button
+                        type="button"
+                        onClick={() => props.onUpdate({ dotX: 0.96, dotY: 0.78 })}
+                        class="inline-flex h-[20px] items-center gap-1 rounded-full bg-white/[0.06] px-2 text-[10px] font-medium text-hd-ink2 hover:bg-white/[0.11] hover:text-hd-ink transition-colors cursor-pointer"
+                      >
+                        <RotateCcw class="h-[9.5px] w-[9.5px]" />
+                        Reset position
+                      </button>
+                    </Show>
+                  </div>
+                  <div class="text-[10.5px] text-hd-ink3">
+                    Drag anywhere on screen; clicks expand with the 22-slice Genie animation.
+                  </div>
+                </div>
+                <Toggle
+                  small
+                  ariaLabel="Show floating dot"
+                  checked={s().showFloatingDot}
+                  onChange={(showFloatingDot) => props.onUpdate({ showFloatingDot })}
+                />
+              </div>
+              <div class="grid grid-cols-2 gap-4 py-2">
+                <CompactToggle
+                  label="Companion mark"
+                  checked={s().showBuddy}
+                  onChange={(showBuddy) => props.onUpdate({ showBuddy })}
+                />
+                <CompactToggle
+                  label="Follow cursor when idle"
+                  checked={s().followCursor}
+                  onChange={(followCursor) => props.onUpdate({ followCursor })}
+                />
+              </div>
+            </Card>
 
-            <Group label="Drawing on screen">
-              <Toggle
-                small
-                checked={s().drawingOn}
-                onChange={(drawingOn) => props.onUpdate({ drawingOn })}
-                label="Let HellDive draw on screen"
-                description="Boxes, arrows, numbered steps, notes and answers. Esc clears them."
-              />
-              <Toggle
-                small
-                checked={s().drawVisible}
-                onChange={(drawVisible) => props.onUpdate({ drawVisible })}
-                label="Let the model see its drawings"
-                description="Off keeps the overlay excluded via WDA_EXCLUDEFROMCAPTURE."
-              />
+            <Card title="Drawing on screen">
+              <div class="grid grid-cols-2 gap-4 py-2">
+                <CompactToggle
+                  label="Draw on screen"
+                  hint="Esc clears ink."
+                  checked={s().drawingOn}
+                  onChange={(drawingOn) => props.onUpdate({ drawingOn })}
+                />
+                <CompactToggle
+                  label="Model sees drawings"
+                  hint="Off keeps overlay hidden."
+                  checked={s().drawVisible}
+                  onChange={(drawVisible) => props.onUpdate({ drawVisible })}
+                />
+              </div>
               <Row label="Pointer speed">
-                <div class="w-[190px]">
+                <div class="w-[196px]">
                   <SegmentedControl
                     compact
                     ariaLabel="Pointer speed"
@@ -265,35 +413,37 @@ export function SettingsView(props: {
                   />
                 </div>
               </Row>
-            </Group>
+            </Card>
 
-            <Group label="Startup">
-              <Toggle
-                small
-                checked={s().autostart}
-                onChange={(autostart) => props.onUpdate({ autostart })}
-                label="Launch HellDive on Windows startup"
-              />
-              <Toggle
-                small
-                checked={s().autoStartBrain}
-                onChange={(autoStartBrain) => props.onUpdate({ autoStartBrain })}
-                label="Start the brain automatically"
-              />
-            </Group>
-
-            <Group label="Setup">
-              <Row label="Onboarding">
-                <SecondaryButton onClick={props.onRunOnboarding}>Run again</SecondaryButton>
+            <Card title="Startup & setup">
+              <div class="grid grid-cols-2 gap-4 py-2">
+                <CompactToggle
+                  label="Launch on startup"
+                  checked={s().autostart}
+                  onChange={(autostart) => props.onUpdate({ autostart })}
+                />
+                <CompactToggle
+                  label="Auto-start brain"
+                  checked={s().autoStartBrain}
+                  onChange={(autoStartBrain) => props.onUpdate({ autoStartBrain })}
+                />
+              </div>
+              <Row label="First-run wizard">
+                <SecondaryButton
+                  class="rounded-full bg-white/[0.06] border-transparent hover:bg-white/[0.11]"
+                  onClick={props.onRunOnboarding}
+                >
+                  Run again
+                </SecondaryButton>
               </Row>
-            </Group>
+            </Card>
           </Show>
 
           {/* VOICE */}
           <Show when={pane() === "voice"}>
-            <Group label="Speech-to-text">
+            <Card title="Speech-to-text">
               <div class="space-y-2.5 py-2.5">
-                <div class="grid gap-2.5 sm:grid-cols-2">
+                <div class="grid grid-cols-2 gap-3">
                   <SelectField
                     label="STT mode"
                     value={s().sttMode}
@@ -305,68 +455,81 @@ export function SettingsView(props: {
                       { value: "off", label: "Off" },
                     ]}
                   />
-                  <TextField
+                  <CommitField
                     label="Language (ISO 639-1)"
-                    value={s().sttLanguage}
+                    value={sttLangDraft()}
                     placeholder="auto"
-                    onInput={(sttLanguage) => props.onUpdate({ sttLanguage })}
+                    onInput={setSttLangDraft}
+                    onCommit={() => commitField("sttLanguage", sttLangDraft())}
                   />
                 </div>
-                <SegmentedControl
-                  compact
-                  ariaLabel="Early transcription"
-                  value={s().sttEarly}
-                  onChange={(sttEarly) => props.onUpdate({ sttEarly })}
-                  options={[
-                    { value: "auto", label: "Auto (local)" },
-                    { value: "on", label: "On" },
-                    { value: "off", label: "Off" },
-                  ]}
-                />
-              </div>
-            </Group>
-
-            <Group label="On-device speech models">
-              <For each={props.snapshot.speechModels}>
-                {(m) => (
-                  <div class="flex items-center justify-between gap-3 py-2.5">
-                    <div class="min-w-0">
-                      <div class="flex items-center gap-1.5">
-                        <span class="text-[12px] font-medium text-hd-ink">{m.name}</span>
-                        <Show when={m.recommended}>
-                          <Badge>Recommended</Badge>
-                        </Show>
-                      </div>
-                      <div class="text-[10.5px] text-hd-ink3">
-                        {m.sizeLabel} · {m.languages}
-                      </div>
-                    </div>
-                    <Show
-                      when={m.status === "installed"}
-                      fallback={
-                        <SecondaryButton onClick={() => props.onInstallSpeech(m.id)}>
-                          <Download class="h-3 w-3" /> Get
-                        </SecondaryButton>
-                      }
-                    >
-                      <div class="flex items-center gap-2">
-                        <Badge>Active</Badge>
-                        <button
-                          type="button"
-                          aria-label="Remove model"
-                          onClick={() => props.onRemoveSpeech(m.id)}
-                          class="text-hd-ink3 hover:text-hd-cutaway cursor-pointer"
-                        >
-                          <Trash2 class="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </Show>
+                <div class="flex items-center justify-between gap-3 pt-0.5">
+                  <span class="text-[11.5px] font-medium text-hd-ink2">Early transcription</span>
+                  <div class="w-[230px]">
+                    <SegmentedControl
+                      compact
+                      ariaLabel="Early transcription"
+                      value={s().sttEarly}
+                      onChange={(sttEarly) => props.onUpdate({ sttEarly })}
+                      options={[
+                        { value: "auto", label: "Auto (local)" },
+                        { value: "on", label: "On" },
+                        { value: "off", label: "Off" },
+                      ]}
+                    />
                   </div>
-                )}
-              </For>
-            </Group>
+                </div>
+              </div>
+            </Card>
 
-            <Group label="Spoken replies">
+            <Card title="On-device speech models">
+              <div class="grid grid-cols-2 gap-2 py-2.5">
+                <For each={props.snapshot.speechModels}>
+                  {(m) => (
+                    <div class="flex items-center justify-between gap-2 rounded-[10px] bg-white/[0.04] px-3 py-2">
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="truncate text-[11.5px] font-medium text-hd-ink">
+                            {m.name}
+                          </span>
+                          <Show when={m.recommended}>
+                            <Badge>Best</Badge>
+                          </Show>
+                        </div>
+                        <div class="truncate text-[10px] text-hd-ink3">
+                          {m.sizeLabel} · {m.languages}
+                        </div>
+                      </div>
+                      <Show
+                        when={m.status === "installed"}
+                        fallback={
+                          <SecondaryButton
+                            class="shrink-0 rounded-full bg-white/[0.07] border-transparent hover:bg-white/[0.12] px-2.5"
+                            onClick={() => props.onInstallSpeech(m.id)}
+                          >
+                            <Download class="h-3 w-3" /> Get
+                          </SecondaryButton>
+                        }
+                      >
+                        <div class="flex shrink-0 items-center gap-1.5">
+                          <Badge>Ready</Badge>
+                          <button
+                            type="button"
+                            aria-label="Remove model"
+                            onClick={() => props.onRemoveSpeech(m.id)}
+                            class="text-hd-ink3 hover:text-hd-cutaway cursor-pointer"
+                          >
+                            <Trash2 class="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Card>
+
+            <Card title="Spoken replies">
               <Toggle
                 small
                 checked={s().speakReplies}
@@ -374,61 +537,67 @@ export function SettingsView(props: {
                 label="Speak replies out loud"
                 description="Press talk shortcut or Esc to interrupt playback immediately."
               />
-            </Group>
+            </Card>
           </Show>
 
           {/* MODELS */}
           <Show when={pane() === "models"}>
-            <Group label="Brain">
-              <Row label="Provider and model">
-                <div class="flex items-center gap-2">
-                  <div class="w-[126px]">
-                    <SelectField
-                      value={s().provider}
-                      onChange={(provider) => props.onUpdate({ provider })}
-                      options={PROVIDER_CATALOG.map((p) => ({ value: p.id, label: p.name }))}
-                    />
-                  </div>
-                  <div class="w-[180px]">
-                    <TextField
-                      value={s().model}
-                      onInput={(model) => props.onUpdate({ model })}
-                    />
-                  </div>
+            <Card title="Brain">
+              <div class="space-y-2.5 py-2.5">
+                <div class="grid grid-cols-[164px_1fr] gap-2.5">
+                  <SelectField
+                    label="Provider"
+                    value={s().provider}
+                    onChange={handleProviderChange}
+                    options={PROVIDER_CATALOG.map((p) => ({ value: p.id, label: p.name }))}
+                  />
+                  <CommitField
+                    label="Model ID"
+                    value={modelDraft()}
+                    onInput={setModelDraft}
+                    onCommit={() => commitField("model", modelDraft())}
+                  />
                 </div>
-              </Row>
+                <div class="grid grid-cols-2 gap-2.5">
+                  <CommitField
+                    label="Fast decider"
+                    value={deciderDraft()}
+                    onInput={setDeciderDraft}
+                    onCommit={() => commitField("decider", deciderDraft())}
+                  />
+                  <CommitField
+                    label="Ollama URL"
+                    value={ollamaUrlDraft()}
+                    onInput={setOllamaUrlDraft}
+                    onCommit={() => commitField("ollamaUrl", ollamaUrlDraft())}
+                  />
+                  <CommitField
+                    label="LM Studio URL"
+                    value={lmstudioUrlDraft()}
+                    onInput={setLmstudioUrlDraft}
+                    onCommit={() => commitField("lmstudioUrl", lmstudioUrlDraft())}
+                  />
+                  <CommitField
+                    label="vLLM URL"
+                    value={vllmUrlDraft()}
+                    onInput={setVllmUrlDraft}
+                    onCommit={() => commitField("vllmUrl", vllmUrlDraft())}
+                  />
+                </div>
+                <p class="text-[10px] text-hd-ink3">
+                  URL changes validate and save when you press Enter or leave the field.
+                </p>
+              </div>
               <Toggle
                 small
                 checked={s().autoStartBrain}
                 onChange={(autoStartBrain) => props.onUpdate({ autoStartBrain })}
                 label="Start the brain automatically"
               />
-              <div class="grid gap-2.5 py-2.5 sm:grid-cols-2">
-                <TextField
-                  label="Fast decider"
-                  value={s().decider}
-                  onInput={(decider) => props.onUpdate({ decider })}
-                />
-                <TextField
-                  label="Ollama URL"
-                  value={s().ollamaUrl}
-                  onInput={(ollamaUrl) => props.onUpdate({ ollamaUrl })}
-                />
-                <TextField
-                  label="LM Studio URL"
-                  value={s().lmstudioUrl}
-                  onInput={(lmstudioUrl) => props.onUpdate({ lmstudioUrl })}
-                />
-                <TextField
-                  label="vLLM URL"
-                  value={s().vllmUrl}
-                  onInput={(vllmUrl) => props.onUpdate({ vllmUrl })}
-                />
-              </div>
-            </Group>
+            </Card>
 
-            <Group label="API keys (Windows Credential Manager)">
-              <div class="space-y-2.5 py-2.5">
+            <Card title="API keys (Windows Credential Manager)">
+              <form onSubmit={handleSaveKeySubmit} class="space-y-2.5 py-2.5">
                 <div class="flex items-end gap-2">
                   <div class="flex-1">
                     <SelectField
@@ -458,34 +627,33 @@ export function SettingsView(props: {
                     />
                   </div>
                   <Button
+                    type="submit"
                     size="sm"
                     variant="primary"
+                    class="rounded-full px-3.5"
                     disabled={!keyDraft().trim()}
-                    onClick={() => {
-                      const trimmed = keyDraft().trim();
-                      if (!trimmed) return;
-                      props.onSaveKey(selectedKeyProvider(), trimmed);
-                      setKeyDraft("");
-                    }}
                   >
                     Save
                   </Button>
                   <Show when={selectedKeyPresent() && props.onDeleteKey}>
-                    <SecondaryButton onClick={() => props.onDeleteKey?.(selectedKeyProvider())}>
+                    <SecondaryButton
+                      class="rounded-full bg-white/[0.06] border-transparent hover:bg-white/[0.11]"
+                      onClick={() => props.onDeleteKey?.(selectedKeyProvider())}
+                    >
                       <Trash2 class="h-3 w-3" /> Remove
                     </SecondaryButton>
                   </Show>
                 </div>
-                <p class="text-[10.5px] leading-relaxed text-hd-ink3">
+                <p class="text-[10px] text-hd-ink3">
                   Stored encrypted in Windows Credential Manager and never returned to the UI.
                 </p>
-              </div>
-            </Group>
+              </form>
+            </Card>
           </Show>
 
           {/* SAFETY */}
           <Show when={pane() === "safety"}>
-            <Group label="Confirmations & input">
+            <Card title="Confirmations & input">
               <Toggle
                 small
                 checked={s().confirmations}
@@ -513,35 +681,36 @@ export function SettingsView(props: {
                 description="Uses your real mouse and keyboard. Esc twice stops immediately."
               />
               <Row label="Kill switch">
-                <span class="text-[11px] text-hd-ink2">Esc twice, always on</span>
-              </Row>
-              <div class="space-y-1.5 py-2.5">
-                <div class="flex items-center justify-between gap-3">
-                  <span class="text-[12px] font-medium text-hd-ink">Pointer tolerance</span>
-                  <div class="w-[190px]">
-                    <SegmentedControl
-                      compact
-                      ariaLabel="Pointer tolerance"
-                      value={s().pointerTolerance}
-                      onChange={(pointerTolerance) => props.onUpdate({ pointerTolerance })}
-                      options={[
-                        { value: "normal", label: "Normal" },
-                        { value: "assistive", label: "Assistive" },
-                      ]}
-                    />
-                  </div>
+                <div class="flex items-center gap-1.5">
+                  <Keycap>Esc</Keycap>
+                  <Keycap>Esc</Keycap>
+                  <span class="ml-1 text-[10.5px] text-hd-ink3">always on</span>
                 </div>
-                <p class="text-[10.5px] text-hd-ink3">
-                  Assistive ignores minor pointer drift while deliberate moves still pause.
-                </p>
-              </div>
-            </Group>
+              </Row>
+              <Row
+                label="Pointer tolerance"
+                hint="Assistive ignores minor drift; deliberate moves still pause."
+              >
+                <div class="w-[190px]">
+                  <SegmentedControl
+                    compact
+                    ariaLabel="Pointer tolerance"
+                    value={s().pointerTolerance}
+                    onChange={(pointerTolerance) => props.onUpdate({ pointerTolerance })}
+                    options={[
+                      { value: "normal", label: "Normal" },
+                      { value: "assistive", label: "Assistive" },
+                    ]}
+                  />
+                </div>
+              </Row>
+            </Card>
           </Show>
 
           {/* SHORTCUTS */}
           <Show when={pane() === "shortcuts"}>
-            <Group label="Keyboard shortcuts">
-              <Row label="Talk (push to talk)" hint="Hold from any Windows app.">
+            <Card title="Keyboard shortcuts">
+              <Row label="Talk (push to talk)" hint="Hold from any Windows app. Esc cancels recording.">
                 <ShortcutRecorder
                   value={s().pttShortcut}
                   onChange={(pttShortcut) => props.onUpdate({ pttShortcut })}
@@ -553,22 +722,13 @@ export function SettingsView(props: {
                   <Keycap>Esc</Keycap>
                 </div>
               </Row>
-            </Group>
+            </Card>
 
-            <Group label="MCP snippets">
+            <Card title="MCP snippets">
               <div class="space-y-2 py-2.5">
-                <For
-                  each={[
-                    { id: "claude", name: "Claude Code", cmd: "claude mcp add helldive -- helldive mcp" },
-                    {
-                      id: "cursor",
-                      name: "Cursor",
-                      cmd: '{ "mcpServers": { "helldive": { "command": "helldive", "args": ["mcp"] } } }',
-                    },
-                  ]}
-                >
+                <For each={MCP_SNIPPETS}>
                   {(row) => (
-                    <div class="rounded-[6px] border border-[var(--hd-hairline)] bg-hd-void p-2.5">
+                    <div class="rounded-[10px] bg-black/35 px-3 py-2.5 ring-1 ring-white/[0.06]">
                       <div class="mb-1 flex items-center justify-between">
                         <span class="text-[10.5px] font-medium text-hd-ink2">{row.name}</span>
                         <button
@@ -576,7 +736,11 @@ export function SettingsView(props: {
                           onClick={() => copySnippet(row.id, row.cmd)}
                           class="inline-flex items-center gap-1 text-[10px] text-hd-ink3 hover:text-hd-ink cursor-pointer"
                         >
-                          {copiedId() === row.id ? <Check class="h-3 w-3 text-hd-canopy" /> : <Copy class="h-3 w-3" />}
+                          {copiedId() === row.id ? (
+                            <Check class="h-3 w-3 text-hd-canopy" />
+                          ) : (
+                            <Copy class="h-3 w-3" />
+                          )}
                           {copiedId() === row.id ? "Copied" : "Copy"}
                         </button>
                       </div>
@@ -585,14 +749,14 @@ export function SettingsView(props: {
                   )}
                 </For>
               </div>
-            </Group>
+            </Card>
           </Show>
 
           {/* PRIVACY */}
           <Show when={pane() === "privacy"}>
-            <Group label="What leaves your PC">
+            <Card title="What leaves your PC">
               <Row label="Share">
-                <div class="w-[210px]">
+                <div class="w-[216px]">
                   <SegmentedControl
                     compact
                     ariaLabel="Capture scope"
@@ -612,43 +776,52 @@ export function SettingsView(props: {
                 label="Hide password managers"
                 description="Masks 1Password, Bitwarden, KeePassXC, Dashlane, LastPass, and Credential Manager."
               />
-              <Toggle
-                small
-                checked={s().memoryEnabled}
-                onChange={(memoryEnabled) => props.onUpdate({ memoryEnabled })}
-                label="In-session local memory"
-              />
-              <Toggle
-                small
-                checked={s().logSessions}
-                onChange={(logSessions) => props.onUpdate({ logSessions })}
-                label="Write local JSONL timing logs"
-              />
-            </Group>
+              <div class="grid grid-cols-2 gap-4 py-2">
+                <CompactToggle
+                  label="In-session local memory"
+                  checked={s().memoryEnabled}
+                  onChange={(memoryEnabled) => props.onUpdate({ memoryEnabled })}
+                />
+                <CompactToggle
+                  label="Local JSONL timing logs"
+                  checked={s().logSessions}
+                  onChange={(logSessions) => props.onUpdate({ logSessions })}
+                />
+              </div>
+            </Card>
 
-            <Group label="Excluded apps">
-              <div class="space-y-2 py-2.5">
-                <div class="flex flex-wrap gap-1.5">
-                  <For each={s().excludedApps}>
-                    {(exe) => (
-                      <Badge tone="muted">
-                        <span>{exe}</span>
-                        <button
-                          type="button"
-                          aria-label={`Remove ${exe}`}
-                          onClick={() =>
-                            props.onUpdate({
-                              excludedApps: s().excludedApps.filter((a) => a !== exe),
-                            })
-                          }
-                          class="hover:text-hd-cutaway cursor-pointer"
-                        >
-                          <X class="h-2.5 w-2.5" />
-                        </button>
-                      </Badge>
-                    )}
-                  </For>
-                </div>
+            <Card title="Excluded apps">
+              <form onSubmit={handleAddExcluded} class="space-y-2.5 py-2.5">
+                <Show
+                  when={s().excludedApps.length > 0}
+                  fallback={
+                    <p class="text-[11px] text-hd-ink3">
+                      No custom excluded apps yet. Password managers are already protected above.
+                    </p>
+                  }
+                >
+                  <div class="flex flex-wrap gap-1.5">
+                    <For each={s().excludedApps}>
+                      {(exe) => (
+                        <Badge tone="muted" class="rounded-full px-2 py-0.5">
+                          <span>{exe}</span>
+                          <button
+                            type="button"
+                            aria-label={`Remove ${exe}`}
+                            onClick={() =>
+                              props.onUpdate({
+                                excludedApps: s().excludedApps.filter((a) => a !== exe),
+                              })
+                            }
+                            class="hover:text-hd-cutaway cursor-pointer"
+                          >
+                            <X class="h-2.5 w-2.5" />
+                          </button>
+                        </Badge>
+                      )}
+                    </For>
+                  </div>
+                </Show>
                 <div class="flex gap-2">
                   <div class="flex-1">
                     <TextField
@@ -657,29 +830,28 @@ export function SettingsView(props: {
                       onInput={setExcludedInput}
                     />
                   </div>
-                  <SecondaryButton
-                    onClick={() => {
-                      const exe = excludedInput().trim();
-                      if (!exe || s().excludedApps.includes(exe)) return;
-                      props.onUpdate({ excludedApps: [...s().excludedApps, exe] });
-                      setExcludedInput("");
-                    }}
+                  <Button
+                    type="submit"
+                    size="sm"
+                    variant="secondary"
+                    class="rounded-full px-3"
+                    disabled={!excludedInput().trim()}
                   >
                     <Plus class="h-3 w-3" /> Add
-                  </SecondaryButton>
+                  </Button>
                 </div>
-              </div>
-            </Group>
+              </form>
+            </Card>
           </Show>
 
           {/* ABOUT */}
           <Show when={pane() === "about"}>
-            <Group label="HellDive">
+            <Card title="HellDive">
               <Row label="Version">
-                <span class="text-[11px] text-hd-ink2">0.1.0 (windows-x86_64)</span>
+                <span class="text-[11.5px] font-medium text-hd-ink2">0.1.0 (windows-x86_64)</span>
               </Row>
               <Row label="License">
-                <span class="text-[11px] text-hd-ink2">Apache-2.0</span>
+                <span class="text-[11.5px] font-medium text-hd-ink2">Apache-2.0</span>
               </Row>
               <Toggle
                 small
@@ -691,6 +863,7 @@ export function SettingsView(props: {
                 <div class="flex flex-col items-end gap-1">
                   <div class="flex items-center gap-1.5">
                     <SecondaryButton
+                      class="rounded-full bg-white/[0.06] border-transparent hover:bg-white/[0.11]"
                       onClick={() => void handleCheckUpdates()}
                       disabled={checkingUpdate()}
                     >
@@ -699,6 +872,9 @@ export function SettingsView(props: {
                     </SecondaryButton>
                     <Show when={updateAvailable()}>
                       <Button
+                        size="sm"
+                        variant="primary"
+                        class="rounded-full"
                         onClick={() => void handleInstallUpdate()}
                         disabled={checkingUpdate()}
                       >
@@ -712,11 +888,14 @@ export function SettingsView(props: {
                 </div>
               </Row>
               <Row label="Diagnostics">
-                <SecondaryButton onClick={props.onCopyReport}>
+                <SecondaryButton
+                  class="rounded-full bg-white/[0.06] border-transparent hover:bg-white/[0.11]"
+                  onClick={props.onCopyReport}
+                >
                   <Copy class="h-3 w-3" /> Copy sanitized report
                 </SecondaryButton>
               </Row>
-            </Group>
+            </Card>
           </Show>
         </div>
       </main>
@@ -724,13 +903,13 @@ export function SettingsView(props: {
   );
 }
 
-function Group(props: { label: string; children: any }) {
+function Card(props: { title: string; children: any }) {
   return (
     <section>
-      <h3 class="mb-[6px] px-[2px] text-[10px] font-medium uppercase tracking-[0.06em] text-hd-ink3">
-        {props.label}
+      <h3 class="mb-1.5 px-1 text-[10px] font-semibold uppercase tracking-[0.06em] text-hd-ink3">
+        {props.title}
       </h3>
-      <div class="divide-y divide-[var(--hd-hairline)] rounded-[8px] border border-[var(--hd-hairline)] bg-hd-sunken px-[14px]">
+      <div class="divide-y divide-white/[0.05] rounded-[14px] bg-white/[0.038] px-4 py-0.5 ring-1 ring-white/[0.06]">
         {props.children}
       </div>
     </section>
@@ -739,7 +918,7 @@ function Group(props: { label: string; children: any }) {
 
 function Row(props: { label: string; hint?: string; children: any }) {
   return (
-    <div class="flex items-center justify-between gap-4 py-2.5">
+    <div class="flex items-center justify-between gap-4 py-2">
       <div class="min-w-0">
         <div class="text-[12px] font-medium text-hd-ink">{props.label}</div>
         <Show when={props.hint}>
@@ -748,5 +927,57 @@ function Row(props: { label: string; hint?: string; children: any }) {
       </div>
       <div class="shrink-0">{props.children}</div>
     </div>
+  );
+}
+
+function CompactToggle(props: {
+  label: string;
+  hint?: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+}) {
+  return (
+    <div class="flex items-center justify-between gap-2.5">
+      <div class="min-w-0">
+        <div class="truncate text-[11.5px] font-medium text-hd-ink">{props.label}</div>
+        <Show when={props.hint}>
+          <div class="truncate text-[10px] text-hd-ink3">{props.hint}</div>
+        </Show>
+      </div>
+      <Toggle
+        small
+        ariaLabel={props.label}
+        checked={props.checked}
+        onChange={props.onChange}
+      />
+    </div>
+  );
+}
+
+function CommitField(props: {
+  label: string;
+  value: string;
+  placeholder?: string;
+  onInput: (val: string) => void;
+  onCommit: () => void;
+}) {
+  return (
+    <label class="block">
+      <span class="mb-1 block text-[11px] font-medium text-hd-ink2">{props.label}</span>
+      <input
+        type="text"
+        value={props.value}
+        placeholder={props.placeholder}
+        onInput={(e) => props.onInput(e.currentTarget.value)}
+        onBlur={props.onCommit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            props.onCommit();
+          }
+        }}
+        class="h-[30px] w-full rounded-[8px] border border-[var(--hd-hairline-strong)] bg-black/35 px-2.5 text-[11.5px] text-hd-ink placeholder:text-hd-ink3 focus:border-hd-canopy focus:outline-none transition-colors"
+      />
+    </label>
   );
 }

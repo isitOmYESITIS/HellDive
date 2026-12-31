@@ -43,9 +43,10 @@
         "label": "settings",
         "title": "HellDive Settings",
         "url": "index.html?window=settings",
-        "width": 740,
-        "height": 540,
-        "resizable": true,
+        "width": 780,
+        "height": 560,
+        "resizable": false,
+        "maximizable": false,
         "center": true,
         "visible": false
       },

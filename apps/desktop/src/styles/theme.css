@@ -80,8 +80,12 @@
   color-scheme: dark;
   --hd-hairline: rgba(255, 255, 255, 0.075);
   --hd-hairline-strong: rgba(255, 255, 255, 0.13);
-  --hd-glass-bg: rgba(20, 20, 23, 0.92);
-  --hd-shadow-shell: 0 20px 56px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.08);
+  --hd-glass-bg: rgba(16, 17, 20, 0.88);
+  --hd-shadow-shell:
+    0 24px 56px -8px rgba(0, 0, 0, 0.72),
+    0 8px 20px -4px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
   --hd-shadow-pill: 0 10px 30px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.1);
 
   /* Google Cursor assets (GPL-3.0, see /cursors/ATTRIBUTION.txt), hotspot centered (12, 12) */
@@ -197,8 +201,55 @@ body.hd-solid {
 }
 
 .hd-popover-shell {
-  background: var(--color-hd-surface);
+  background:
+    radial-gradient(ellipse 90% 42% at 50% -6%, rgba(34, 197, 94, 0.1), transparent 68%),
+    linear-gradient(180deg, rgba(24, 25, 30, 0.96) 0%, rgba(15, 16, 19, 0.97) 100%);
   box-shadow: var(--hd-shadow-shell);
+}
+
+.hd-ask-bar {
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 0 0 1px rgba(255, 255, 255, 0.08);
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.hd-ask-bar:focus-within {
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    0 0 0 1px rgba(34, 197, 94, 0.55),
+    0 0 0 4px rgba(34, 197, 94, 0.12);
+}
+
+.hd-bare-logo-dot {
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  outline: none;
+  padding: 0;
+  border-radius: 9999px;
+}
+
+.hd-bare-logo-dot:focus {
+  outline: none;
+}
+
+.hd-bare-logo-dot:focus-visible {
+  outline: 2px solid rgba(74, 222, 128, 0.78);
+  outline-offset: 2px;
+  border-radius: 9999px;
+}
+
+.hd-genie-mesh-slice {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  transform-origin: center center;
 }
 
 .hd-floating-surface {
@@ -297,8 +348,8 @@ body.hd-solid {
 
 @keyframes hd-dot-pop {
   0% { transform: scale(1); }
-  38% { transform: scale(0.84); }
-  74% { transform: scale(1.07); }
+  36% { transform: scale(0.82); }
+  72% { transform: scale(1.09); }
   100% { transform: scale(1); }
 }
 

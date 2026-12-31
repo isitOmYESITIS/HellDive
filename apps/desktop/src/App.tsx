@@ -444,12 +444,12 @@ export default function App() {
       </Show>
 
       <Show when={kind() === "settings"}>
-        <div class="flex min-h-screen flex-col items-center justify-center gap-2 bg-hd-void p-4">
+        <div class="flex h-screen w-screen flex-col overflow-hidden bg-hd-void">
           <Show when={snap().answerIsProblem && snap().answer}>
             {(msg) => (
               <div
                 role="alert"
-                class="flex w-full max-w-[740px] items-center justify-between gap-3 rounded-[8px] border border-hd-cutaway/40 bg-hd-cutaway/12 px-3 py-2 text-[11px] text-hd-ink"
+                class="flex shrink-0 items-center justify-between gap-3 border-b border-hd-cutaway/35 bg-hd-cutaway/12 px-4 py-2 text-[11px] text-hd-ink"
               >
                 <span class="min-w-0 truncate">{msg()}</span>
                 <button
@@ -462,27 +462,31 @@ export default function App() {
               </div>
             )}
           </Show>
-          <Show
-            when={!showHistoryInSettings()}
-            fallback={
-              <HistoryView
+          <div class="min-h-0 flex-1 overflow-hidden">
+            <Show
+              when={!showHistoryInSettings()}
+              fallback={
+                <HistoryView
+                  fullWindow
+                  snapshot={snap()}
+                  onReplay={(item) => handleSubmit(item.title, "dry-run")}
+                />
+              }
+            >
+              <SettingsView
+                fullWindow
                 snapshot={snap()}
-                onReplay={(item) => handleSubmit(item.title, "dry-run")}
+                onUpdate={patchSettings}
+                onModeChange={handleMode}
+                onSaveKey={handleSaveKey}
+                onDeleteKey={handleDeleteKey}
+                onInstallSpeech={handleInstallSpeech}
+                onRemoveSpeech={handleRemoveSpeech}
+                onCopyReport={() => void copyDiagnosticReport()}
+                onRunOnboarding={() => void openWindow("onboarding")}
               />
-            }
-          >
-            <SettingsView
-              snapshot={snap()}
-              onUpdate={patchSettings}
-              onModeChange={handleMode}
-              onSaveKey={handleSaveKey}
-              onDeleteKey={handleDeleteKey}
-              onInstallSpeech={handleInstallSpeech}
-              onRemoveSpeech={handleRemoveSpeech}
-              onCopyReport={() => void copyDiagnosticReport()}
-              onRunOnboarding={() => void openWindow("onboarding")}
-            />
-          </Show>
+            </Show>
+          </div>
         </div>
       </Show>
 
