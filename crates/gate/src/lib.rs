@@ -1550,4 +1550,93 @@ mod tests {
             .requires_confirmation()
         );
     }
+
+    #[test]
+    fn gate_live_blocks_invisible_chars_paths_extensions_and_compound_hold_keys() {
+        use crate::Verdict;
+
+        let cfg = GateConfig {
+            confirmations: false,
+            risk_fast_path: true,
+            ..GateConfig::default()
+        };
+
+        // Invisible-only element still triggers gate.missing_element_context.
+        let invisible_click = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "\u{200b}\u{feff} ".to_owned(),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(matches!(
+            evaluate(&invisible_click),
+            Verdict::Ask { reason } if reason.rule_id == "gate.missing_element_context"
+        ));
+
+        // Open bypasses: invisible format chars, relative/UNC paths, trailing dots,
+        // script/MMC/shortcut extensions, and LOLBins must all Deny.
+        for target in [
+            "c\u{200b}md",
+            "\u{200b}javascript:alert(1)",
+            "\u{202e}exe.dmc",
+            "System32/cmd.exe",
+            "\\Windows\\System32\\powershell.exe.. ",
+            "cmd.exe.lnk",
+            "services.msc",
+            "gpedit.msc",
+            "mshta.hta",
+            "msiexec",
+            "forfiles",
+            "pcalua",
+        ] {
+            let inp = GateInput {
+                action: ActionKind::Open {
+                    target: target.to_owned(),
+                    private_mode: false,
+                    in_shared_browser: false,
+                },
+                element: None,
+                risk: RiskInput::Score(0.0),
+                parse_failed: false,
+                is_run_box: false,
+                window_title: None,
+                config: cfg,
+            };
+            assert!(
+                evaluate(&inp).is_denied(),
+                "expected Deny for bypassed open target {target:?}"
+            );
+        }
+
+        // HoldKey: compound chords, invisible format chars, and empty keys.
+        let hold = |exe: Option<&str>, key: &str| GateInput {
+            action: ActionKind::HoldKey {
+                key: key.to_owned(),
+                ax_focus_is_text_input: true,
+                frontmost_exe: exe.map(str::to_owned),
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&hold(Some("notepad.exe"), "ctrl+alt+del")).is_denied());
+        assert!(evaluate(&hold(Some("notepad.exe"), "shift+delete")).requires_confirmation());
+        assert!(evaluate(&hold(Some("notepad.exe"), "ctrl\u{200b}")).requires_confirmation());
+        assert!(evaluate(&hold(Some("notepad.exe"), "ctrl+")).requires_confirmation());
+        assert!(matches!(
+            evaluate(&hold(Some("notepad.exe"), "\u{200b} ")),
+            Verdict::Ask { reason } if reason.rule_id == "gate.hold_empty_key"
+        ));
+        assert!(evaluate(&hold(Some("notepad.exe"), "numpad+")).is_allowed());
+        assert!(evaluate(&hold(Some("notepad.exe"), "+")).is_allowed());
+    }
 }

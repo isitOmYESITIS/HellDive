@@ -135,11 +135,14 @@ const BLOCKED_OPEN_APPS: &[&str] = &[
     "conhost",
     "control",
     "cscript",
+    "forfiles",
     "gpedit",
     "mmc",
     "msconfig",
     "mshta",
+    "msiexec",
     "node",
+    "pcalua",
     "perl",
     "powershell",
     "pwsh",
@@ -163,6 +166,11 @@ const BLOCKED_OPEN_APPS: &[&str] = &[
 const MODIFIER_KEYS: &[&str] = &[
     "ctrl", "control", "lctrl", "rctrl", "shift", "lshift", "rshift", "alt", "menu", "lalt",
     "ralt", "win", "lwin", "rwin", "super", "meta", "windows", "cmd", "command",
+];
+
+const OPEN_EXEC_EXTENSIONS: &[&str] = &[
+    ".exe", ".com", ".bat", ".cmd", ".ps1", ".msc", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+    ".hta", ".cpl", ".scr", ".lnk", ".pif", ".msi", ".msp",
 ];
 
 /// Classification of the destination window/action driving Layer-1 and
@@ -1361,26 +1369,36 @@ fn check_layer2(
             ax_focus_is_text_input,
             frontmost_exe,
         } => {
-            let chord_v = check_key_chord(
-                std::slice::from_ref(key),
-                *ax_focus_is_text_input,
-                frontmost_exe.as_deref(),
-                target,
-                config,
-            );
-            if chord_v.is_denied() {
-                return chord_v;
-            }
-            verdict = combine(verdict, chord_v);
-            let key_lower = key.trim().to_ascii_lowercase();
-            if MODIFIER_KEYS.contains(&key_lower.as_str()) {
+            let expanded = expand_hold_keys(key);
+            if expanded.is_empty() || expanded.iter().any(String::is_empty) {
                 verdict = combine(
                     verdict,
                     ask(
-                        "gate.hold_modifier_key",
-                        "Holding a bare modifier key always requires confirmation.",
+                        "gate.hold_empty_key",
+                        "Holding an empty or malformed key target requires confirmation.",
                     ),
                 );
+            } else {
+                let chord_v = check_key_chord(
+                    &expanded,
+                    *ax_focus_is_text_input,
+                    frontmost_exe.as_deref(),
+                    target,
+                    config,
+                );
+                if chord_v.is_denied() {
+                    return chord_v;
+                }
+                verdict = combine(verdict, chord_v);
+                if expanded.iter().any(|k| MODIFIER_KEYS.contains(&k.as_str())) {
+                    verdict = combine(
+                        verdict,
+                        ask(
+                            "gate.hold_modifier_key",
+                            "Holding a bare modifier key always requires confirmation.",
+                        ),
+                    );
+                }
             }
         }
         ActionKind::MouseHoldOrDrag { in_signature_task } => {
@@ -1463,7 +1481,7 @@ fn check_key_chord(
     config: &GateConfig,
 ) -> Verdict {
     let mut verdict = Verdict::Allow;
-    let lower: Vec<String> = keys.iter().map(|k| k.trim().to_ascii_lowercase()).collect();
+    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
     let has = |name: &str| lower.iter().any(|k| k == name);
     let has_any = |names: &[&str]| names.iter().any(|n| has(n));
 
@@ -1602,6 +1620,15 @@ fn check_open_action(
     private_mode: bool,
     in_shared_browser: bool,
 ) -> (Verdict, Option<NormalizedText>) {
+    if raw_target.chars().any(is_unicode_format_char) {
+        return (
+            deny(
+                "gate.open_blocked",
+                "Open target contained invisible Unicode format characters.",
+            ),
+            None,
+        );
+    }
     match validate_open_target(raw_target, private_mode) {
         Err(_) => (
             deny(
@@ -1618,15 +1645,9 @@ fn check_open_action(
             Some(normalize_for_gate(&mailto)),
         ),
         Ok(OpenTarget::AppOrFolder(name)) => {
-            let norm = name.trim().to_ascii_lowercase();
-            let base = norm
-                .strip_suffix(".exe")
-                .or_else(|| norm.strip_suffix(".com"))
-                .or_else(|| norm.strip_suffix(".bat"))
-                .or_else(|| norm.strip_suffix(".cmd"))
-                .or_else(|| norm.strip_suffix(".ps1"))
-                .unwrap_or(&norm);
-            if BLOCKED_OPEN_APPS.contains(&base) || DENY_COMMANDS.contains(&base) {
+            let base = normalize_open_app_base(&name);
+            if BLOCKED_OPEN_APPS.contains(&base.as_str()) || DENY_COMMANDS.contains(&base.as_str())
+            {
                 return (
                     deny(
                         "gate.open_blocked_app",
@@ -1635,7 +1656,7 @@ fn check_open_action(
                     None,
                 );
             }
-            if AGENT_EXES.contains(&base) {
+            if AGENT_EXES.contains(&base.as_str()) {
                 return (
                     ask(
                         "gate.agent_launch",
@@ -1654,7 +1675,7 @@ fn check_open_action(
         }
         Ok(OpenTarget::Url(url)) => {
             let url_norm = Some(normalize_for_gate(&url));
-            let Some((_scheme, rest)) = url.split_once("://") else {
+            let Some((scheme, rest)) = url.split_once("://") else {
                 return (
                     deny("gate.open_blocked", "Open URL is missing a scheme."),
                     url_norm,
@@ -1680,7 +1701,7 @@ fn check_open_action(
                 );
             }
             let mut verdict = Verdict::Allow;
-            if url.starts_with("http://") {
+            if scheme.eq_ignore_ascii_case("http") {
                 verdict = combine(
                     verdict,
                     ask(
@@ -1703,14 +1724,62 @@ fn check_open_action(
     }
 }
 
+fn normalize_key_token(raw: &str) -> String {
+    raw.chars()
+        .filter(|&c| !is_unicode_format_char(c))
+        .collect::<String>()
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn expand_hold_keys(raw: &str) -> Vec<String> {
+    let cleaned = normalize_key_token(raw);
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    if cleaned.len() > 1 && cleaned.contains('+') && cleaned != "numpad+" {
+        return cleaned.split('+').map(normalize_key_token).collect();
+    }
+    vec![cleaned]
+}
+
+fn normalize_open_app_base(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .filter(|&c| !is_unicode_format_char(c))
+        .collect();
+    let mut base = exe_basename_lower(&cleaned);
+    loop {
+        let trimmed = base.trim_end_matches(|c: char| c.is_whitespace() || c == '.');
+        if trimmed.len() != base.len() {
+            base.truncate(trimmed.len());
+            continue;
+        }
+        if let Some(ext) = OPEN_EXEC_EXTENSIONS
+            .iter()
+            .find(|&&ext| base.ends_with(ext))
+        {
+            base.truncate(base.len() - ext.len());
+            continue;
+        }
+        break;
+    }
+    base
+}
+
+fn is_blank_or_invisible(s: &str) -> bool {
+    s.chars()
+        .all(|c| c.is_whitespace() || is_unicode_format_char(c))
+}
+
 fn is_element_empty(el: &ElementContext) -> bool {
-    el.title.trim().is_empty()
-        && el.label.trim().is_empty()
-        && el.placeholder.trim().is_empty()
-        && el.help.trim().is_empty()
-        && el.id.trim().is_empty()
-        && el.ancestor.trim().is_empty()
-        && el.dialog.as_deref().is_none_or(|d| d.trim().is_empty())
+    is_blank_or_invisible(&el.title)
+        && is_blank_or_invisible(&el.label)
+        && is_blank_or_invisible(&el.placeholder)
+        && is_blank_or_invisible(&el.help)
+        && is_blank_or_invisible(&el.id)
+        && is_blank_or_invisible(&el.ancestor)
+        && el.dialog.as_deref().is_none_or(is_blank_or_invisible)
         && !el.is_password_field
         && !el.is_card_or_otp_field
         && !el.is_username_field
@@ -1787,7 +1856,7 @@ fn is_send_candidate(
             ax_focus_is_text_input,
             ..
         } if is_key_chord_send_candidate(
-            std::slice::from_ref(key),
+            &expand_hold_keys(key),
             *ax_focus_is_text_input,
             target,
         ) =>
@@ -1803,7 +1872,7 @@ fn is_key_chord_send_candidate(
     ax_focus_is_text_input: bool,
     target: TargetKind,
 ) -> bool {
-    let lower: Vec<String> = keys.iter().map(|k| k.trim().to_ascii_lowercase()).collect();
+    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
     let has = |name: &str| lower.iter().any(|k| k == name);
     let has_any = |names: &[&str]| names.iter().any(|n| has(n));
     let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl", "cmd", "command"]);
