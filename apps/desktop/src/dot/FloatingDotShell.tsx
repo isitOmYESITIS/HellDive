@@ -224,8 +224,8 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
 
   const isExpanded = () => phase() === "open" || phase() === "expanding";
 
-  let stageRef: HTMLDivElement | undefined;
-  let panelRef: HTMLDivElement | undefined;
+  let stageRef: HTMLDivElement | null = null;
+  let panelRef: HTMLDivElement | null = null;
   let activeAnim: Animation | null = null;
   let activeAnimExpanding: boolean | null = null;
   let animToken = 0;
@@ -669,7 +669,9 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
 
   return (
     <div
-      ref={stageRef}
+      ref={(el) => {
+        stageRef = el;
+      }}
       class={
         props.contained
           ? "relative h-[660px] w-full max-w-[860px] overflow-hidden rounded-[12px] border border-[var(--hd-hairline-strong)] bg-hd-sunken select-none"
@@ -701,7 +703,9 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
       {/* Starts hidden until WAAPI attaches on the next rAF (prevents 1-frame flash). */}
       <Show when={panelMounted()}>
         <div
-          ref={panelRef}
+          ref={(el) => {
+            panelRef = el;
+          }}
           class="absolute will-change-[transform,clip-path,opacity]"
           style={{
             left: `${geom().left}px`,

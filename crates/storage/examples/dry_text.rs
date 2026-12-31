@@ -42,10 +42,22 @@ fn main() {
     let raw_note = format!("typed {password}");
 
     println!("\n=== 1. Redaction Before Write ===");
-    println!("Before insert:");
-    println!("  summary:    {raw_summary}");
-    println!("  target_app: {raw_target}");
-    println!("  notes[0]:   {raw_note}");
+    println!("Before insert (raw canary values intentionally omitted from output):");
+    println!(
+        "  summary:    [{} chars, contains_api_key={}]",
+        raw_summary.len(),
+        raw_summary.contains(api_key)
+    );
+    println!(
+        "  target_app: [{} chars, contains_api_key={}]",
+        raw_target.len(),
+        raw_target.contains(api_key)
+    );
+    println!(
+        "  notes[0]:   [{} chars, contains_password={}]",
+        raw_note.len(),
+        raw_note.contains(password)
+    );
 
     let id1 = store
         .insert(TaskRecord {
