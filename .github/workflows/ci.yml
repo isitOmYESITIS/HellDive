@@ -84,7 +84,8 @@ jobs:
 
   deny:
     name: License & Advisory Audit (cargo-deny)
-    runs-on: windows-latest
+    # cargo-deny-action is a Linux container action; deny.toml pins Windows target graph.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
