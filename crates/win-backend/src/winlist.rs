@@ -86,6 +86,76 @@ pub const fn detect_pid_reuse(
     }
 }
 
+/// Virtual desktop bounds in physical pixels (supports negative multi-monitor origins).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VirtualDisplayBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Queries the live Windows virtual desktop bounds (safe to call on `WM_DISPLAYCHANGE`).
+#[cfg(windows)]
+#[must_use]
+pub fn query_virtual_screen() -> VirtualDisplayBounds {
+    sys::query_virtual_screen_impl()
+}
+
+/// Returns `true` when the currently active foreground window belongs to an
+/// elevated/admin process (UIPI blocks non-elevated hooks and input injection).
+#[cfg(windows)]
+#[must_use]
+pub fn is_foreground_window_elevated() -> bool {
+    sys::is_foreground_window_elevated_impl()
+}
+
+/// Builds a concise diagnostic report listing considered visible windows when
+/// Private-mode matching finds no candidate for `needle`.
+///
+/// Includes an explicit privacy notice because window titles can contain filenames.
+#[must_use]
+pub fn diagnose_private_no_match(windows: &[WindowInfo], needle: &str) -> String {
+    let trimmed = needle.trim();
+    let mut lines = Vec::new();
+    lines.push(format!(
+        "No Private-mode window matched `{trimmed}`. Note: titles below may contain filenames."
+    ));
+    let mut shown = 0usize;
+    for w in windows.iter().filter(|w| w.is_visible) {
+        if shown >= 20 {
+            lines.push(format!(
+                "... ({} more visible windows omitted)",
+                windows
+                    .iter()
+                    .filter(|x| x.is_visible)
+                    .count()
+                    .saturating_sub(shown)
+            ));
+            break;
+        }
+        let reason = filter_private_candidate(w)
+            .err()
+            .unwrap_or("eligible, but did not match target query");
+        let title = if w.title.trim().is_empty() {
+            "<untitled>"
+        } else {
+            w.title.trim()
+        };
+        let exe = if w.exe.trim().is_empty() {
+            "<unknown>"
+        } else {
+            w.exe.trim()
+        };
+        lines.push(format!("  - {exe} | \"{title}\" | excluded: {reason}"));
+        shown += 1;
+    }
+    if shown == 0 {
+        lines.push("  (no visible top-level windows were returned)".to_owned());
+    }
+    lines.join("\n")
+}
+
 /// Enumerates visible top-level windows using Win32, DWM, and per-window DPI.
 #[cfg(windows)]
 pub fn enumerate_windows() -> Result<Vec<WindowInfo>, BackendError> {
@@ -113,11 +183,12 @@ mod sys {
     };
     use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-        IsWindowVisible,
+        EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW,
+        GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
     };
 
-    use super::WindowInfo;
+    use super::{VirtualDisplayBounds, WindowInfo};
 
     struct OwnedHandle(HANDLE);
 
@@ -287,6 +358,35 @@ mod sys {
         1
     }
 
+    pub(super) fn query_virtual_screen_impl() -> VirtualDisplayBounds {
+        // SAFETY: pure read-only Win32 system metric queries.
+        unsafe {
+            VirtualDisplayBounds {
+                x: GetSystemMetrics(SM_XVIRTUALSCREEN),
+                y: GetSystemMetrics(SM_YVIRTUALSCREEN),
+                width: GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                height: GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            }
+        }
+    }
+
+    pub(super) fn is_foreground_window_elevated_impl() -> bool {
+        // SAFETY: reads active foreground window handle and its owning PID.
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_null() {
+            return false;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            let _ = GetWindowThreadProcessId(fg, &mut pid);
+        }
+        if pid == 0 {
+            return false;
+        }
+        let (_, _, elevated) = read_process_metadata(pid);
+        elevated
+    }
+
     pub(super) fn enumerate_windows_impl() -> Result<Vec<WindowInfo>, BackendError> {
         let mut list: Vec<WindowInfo> = Vec::new();
         // SAFETY: `list` outlives the synchronous `EnumWindows` callback loop.
@@ -353,5 +453,26 @@ mod tests {
         assert!(detect_pid_reuse(100, Some(9_999), 100, Some(10_000)));
         assert!(detect_pid_reuse(100, Some(9_999), 101, Some(9_999)));
         assert!(detect_pid_reuse(100, None, 100, Some(9_999)));
+    }
+
+    #[test]
+    fn diagnose_no_match_lists_exclusion_reasons_and_warns_about_titles() {
+        use super::diagnose_private_no_match;
+
+        let mut term = sample("WindowsTerminal.exe");
+        term.title = "project-notes.txt".to_owned();
+        let mut cloaked = sample("Notepad.exe");
+        cloaked.cloaked = true;
+        cloaked.title = "Hidden".to_owned();
+        let other = sample("Calc.exe");
+
+        let report = diagnose_private_no_match(&[term, cloaked, other], "Firefox");
+        assert!(report.contains("Firefox"));
+        assert!(report.contains("may contain filenames"));
+        assert!(report.contains("WindowsTerminal.exe"));
+        assert!(report.contains("blocked in Private mode"));
+        assert!(report.contains("cloaked by DWM"));
+        assert!(report.contains("did not match target query"));
+        assert!(diagnose_private_no_match(&[], "Firefox").contains("no visible top-level windows"));
     }
 }

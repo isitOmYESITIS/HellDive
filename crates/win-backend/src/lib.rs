@@ -26,23 +26,27 @@ pub use capture::{
 #[cfg(windows)]
 pub use drive::release_all_win32;
 pub use drive::{
-    DRIVE_CHAR_PACE_MS, DRIVE_MAX_TYPE_CHARS, HeldInput, HeldMouseButton, HeldState,
-    encode_utf16_units, validate_drive_type_text,
+    DRIVE_CHAR_PACE_MS, DRIVE_MAX_TYPE_CHARS, HeldInput, HeldMouseButton, HeldState, KeyScan,
+    TypeAbortReason, check_type_abort, decode_vk_key_scan, encode_utf16_units,
+    validate_drive_type_text,
 };
 pub use executor::{
-    ExecutorAction, MAX_WAIT_ACTION_MS, TargetIdentity, Win32InputBackend, parse_executor_action,
-    parse_key_chord,
+    DriveAbortGuards, ExecutorAction, MAX_WAIT_ACTION_MS, TargetIdentity, Win32InputBackend,
+    parse_executor_action, parse_key_chord,
 };
 pub use fakes::{FakeAxBackend, FakeCaptureBackend, FakeHookBackend, FakeInputBackend};
 #[cfg(windows)]
 pub use hooks::Win32HookBackend;
-pub use hooks::{HookConfig, HookRouter, VK_ESCAPE_CODE, VK_SPACE_CODE};
+pub use hooks::{HookConfig, HookRouter, VK_ESCAPE_CODE, VK_SPACE_CODE, uipi_warning};
 pub use kill_switch::{
     ESC_DOUBLE_TAP_WINDOW_MS, KillSwitchDetector, PointerTolerance, PttState, TakeoverDetector,
 };
 pub use uia::{
     MAX_AX_ELEMENTS, RawAxNode, Win32AxBackend, map_win32_class_role, sanitize_ax_snapshot,
 };
+pub use winlist::{
+    VirtualDisplayBounds, WindowInfo, detect_pid_reuse, diagnose_private_no_match,
+    filter_private_candidate,
+};
 #[cfg(windows)]
-pub use winlist::enumerate_windows;
-pub use winlist::{WindowInfo, detect_pid_reuse, filter_private_candidate};
+pub use winlist::{enumerate_windows, is_foreground_window_elevated, query_virtual_screen};

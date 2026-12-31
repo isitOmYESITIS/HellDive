@@ -326,7 +326,7 @@ mod sys {
     };
 
     use super::finalize_captured_buffer;
-    use crate::winlist::{enumerate_windows, filter_private_candidate};
+    use crate::winlist::{diagnose_private_no_match, enumerate_windows, filter_private_candidate};
 
     struct OwnedHandle(HANDLE);
     impl Drop for OwnedHandle {
@@ -663,17 +663,20 @@ mod sys {
             .to_ascii_lowercase();
 
         let windows = enumerate_windows()?;
-        let target = windows
-            .into_iter()
+        let Some(target) = windows
+            .iter()
             .find(|w| {
                 w.exe.to_ascii_lowercase() == needle
                     || w.exe.to_ascii_lowercase().contains(&needle)
                     || w.title.to_ascii_lowercase().contains(&needle)
             })
-            .ok_or_else(|| BackendError {
+            .cloned()
+        else {
+            return Err(BackendError {
                 code: "target_not_found".to_owned(),
-                message: "target window is not visible".to_owned(),
-            })?;
+                message: diagnose_private_no_match(&windows, &needle),
+            });
+        };
 
         if let Err(reason) = filter_private_candidate(&target) {
             return Err(BackendError {

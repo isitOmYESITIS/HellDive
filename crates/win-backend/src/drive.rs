@@ -112,6 +112,74 @@ pub fn validate_drive_type_text(text: &str) -> Result<(), BackendError> {
     Ok(())
 }
 
+/// Reason a paced Drive-mode typing sequence must abort immediately.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeAbortReason {
+    HookInactive,
+    UserInterrupted,
+    TargetLostFocus,
+}
+
+impl TypeAbortReason {
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::HookInactive => "aborted typing because low-level safety hooks stopped",
+            Self::UserInterrupted => "aborted typing because user input/stop was detected",
+            Self::TargetLostFocus => "aborted typing because Private target window lost focus",
+        }
+    }
+}
+
+/// Evaluates pre-character Drive-mode safety guards before typing each character.
+#[must_use]
+pub const fn check_type_abort(
+    hooks_alive: bool,
+    user_interrupted: bool,
+    focus_matches: bool,
+) -> Option<TypeAbortReason> {
+    if !hooks_alive {
+        return Some(TypeAbortReason::HookInactive);
+    }
+    if user_interrupted {
+        return Some(TypeAbortReason::UserInterrupted);
+    }
+    if !focus_matches {
+        return Some(TypeAbortReason::TargetLostFocus);
+    }
+    None
+}
+
+/// Decoded virtual key + modifiers from Win32 `VkKeyScanExW`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyScan {
+    pub vk: u8,
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+}
+
+/// Decodes the packed `(shift_state << 8) | vk` return value of `VkKeyScanExW`.
+/// Returns `None` when the character is unmapped (`-1`) or has an unknown state bit.
+#[must_use]
+pub const fn decode_vk_key_scan(packed: i16) -> Option<KeyScan> {
+    if packed == -1 {
+        return None;
+    }
+    let raw = packed as u16;
+    let vk = (raw & 0xFF) as u8;
+    let state = (raw >> 8) as u8;
+    if vk == 0 || (state & !0x07) != 0 {
+        return None;
+    }
+    Some(KeyScan {
+        vk,
+        shift: (state & 0x01) != 0,
+        ctrl: (state & 0x02) != 0,
+        alt: (state & 0x04) != 0,
+    })
+}
+
 /// Encodes one Unicode scalar value into UTF-16 code units (handles BMP and
 /// surrogate pairs for emoji / non-BMP characters).
 #[must_use]
@@ -238,5 +306,37 @@ mod tests {
 
         assert_eq!(encode_utf16_units('A'), vec![0x0041]);
         assert_eq!(encode_utf16_units('😀').len(), 2);
+    }
+
+    #[test]
+    fn checks_per_char_abort_and_decodes_vk_key_scan() {
+        use super::{KeyScan, TypeAbortReason, check_type_abort, decode_vk_key_scan};
+
+        assert_eq!(check_type_abort(true, false, true), None);
+        assert_eq!(
+            check_type_abort(false, false, true),
+            Some(TypeAbortReason::HookInactive)
+        );
+        assert_eq!(
+            check_type_abort(true, true, true),
+            Some(TypeAbortReason::UserInterrupted)
+        );
+        assert_eq!(
+            check_type_abort(true, false, false),
+            Some(TypeAbortReason::TargetLostFocus)
+        );
+
+        assert_eq!(decode_vk_key_scan(-1), None);
+        assert_eq!(decode_vk_key_scan(0), None);
+        assert_eq!(
+            decode_vk_key_scan(0x0141), // Shift + 'A'
+            Some(KeyScan {
+                vk: 0x41,
+                shift: true,
+                ctrl: false,
+                alt: false,
+            })
+        );
+        assert_eq!(decode_vk_key_scan(0x0841), None); // unknown Hankaku/modifier bit
     }
 }
