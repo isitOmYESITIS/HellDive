@@ -49,7 +49,7 @@ use helldive_storage::sqlite::SqliteTaskStore;
 use helldive_storage::task::{StorageError, TaskOrigin, TaskRecord, TaskStatus, TaskStore};
 use helldive_win_backend::{
     DriveAbortGuards, FakeAxBackend, FakeCaptureBackend, FakeInputBackend, TargetIdentity,
-    Win32AxBackend, Win32CaptureBackend, Win32InputBackend,
+    Win32AxBackend, Win32CaptureBackend, Win32InputBackend, Win32UiaComBackend,
 };
 use serde_json::{Value, json};
 use tauri::{AppHandle, Manager};
@@ -623,6 +623,29 @@ impl MediaSource for ValidatedMediaSource<'_> {
                 });
             }
             Ok(captured)
+        })
+    }
+}
+
+/// Wraps COM `IUIAutomation` (`IUIAutomationCacheRequest`) with automatic
+/// fallback to `EnumChildWindows` when COM UIA is unavailable.
+struct HybridAxBackend {
+    com: Win32UiaComBackend,
+    gdi: Win32AxBackend,
+}
+
+impl helldive_protocol::traits::AxBackend for HybridAxBackend {
+    fn snapshot<'a>(
+        &'a self,
+        target_app: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<helldive_protocol::traits::AxSnapshot, BackendError>> {
+        let target = target_app.map(ToOwned::to_owned);
+        Box::pin(async move {
+            match self.com.snapshot(target.as_deref()).await {
+                Ok(snap) => Ok(snap),
+                Err(err) if err.code == "secure_window_blocked" => Err(err),
+                Err(_) => self.gdi.snapshot(target.as_deref()).await,
+            }
         })
     }
 }
@@ -1359,12 +1382,15 @@ pub fn spawn_task_session(
                     show_password_managers: !hide_pw,
                     exclude_apps: excluded_apps,
                 };
-                let capture = Win32CaptureBackend::new(occlusion);
+                let capture = Win32CaptureBackend::with_wgc(occlusion, false);
                 let media = ValidatedMediaSource {
                     inner: &capture,
                     require_jpeg,
                 };
-                let ax = Win32AxBackend;
+                let ax = HybridAxBackend {
+                    com: Win32UiaComBackend::new(),
+                    gdi: Win32AxBackend,
+                };
                 let input = Win32InputBackend::new();
                 #[cfg(windows)]
                 {
