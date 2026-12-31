@@ -1732,6 +1732,31 @@ pub fn remove_speech_model(_id: String) -> Result<(), String> {
     Err("on-device speech removal will be wired by P2 (crates/audio)".to_string())
 }
 
+/// Checks the configured HTTPS release feed for a signed update without
+/// downloading or installing anything automatically.
+#[tauri::command]
+pub async fn check_for_updates(app: AppHandle) -> Result<Value, String> {
+    use tauri_plugin_updater::UpdaterExt as _;
+
+    let updater = app
+        .updater()
+        .map_err(|e| format!("updater unavailable: {e}"))?;
+    match updater.check().await {
+        Ok(Some(update)) => Ok(json!({
+            "available": true,
+            "currentVersion": update.current_version,
+            "version": update.version,
+            "notes": update.body.unwrap_or_default(),
+            "date": update.date.map(|d| d.to_string()).unwrap_or_default(),
+        })),
+        Ok(None) => Ok(json!({
+            "available": false,
+            "currentVersion": env!("CARGO_PKG_VERSION"),
+        })),
+        Err(err) => Err(format!("update check failed: {err}")),
+    }
+}
+
 #[tauri::command]
 pub fn copy_diagnostic_report(state: State<'_, DesktopState>) -> Result<String, String> {
     let (mode, provider) = {

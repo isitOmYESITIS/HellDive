@@ -111,6 +111,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let state = app.state::<DesktopState>();
             state.runtime.attach_app(app.handle().clone());
@@ -222,6 +223,7 @@ pub fn run() {
             commands::clear_drawings,
             commands::install_speech_model,
             commands::remove_speech_model,
+            commands::check_for_updates,
             commands::copy_diagnostic_report,
         ])
         .build(tauri::generate_context!())
