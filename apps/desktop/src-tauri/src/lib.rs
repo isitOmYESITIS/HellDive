@@ -5,6 +5,7 @@ mod commands;
 pub mod dpi;
 mod readiness;
 mod runtime;
+mod voice;
 mod win32_windows;
 
 use commands::DesktopState;
@@ -57,6 +58,11 @@ fn start_global_hooks(app: &tauri::AppHandle) {
                             Ok(Some(event)) => {
                                 let is_fatal = matches!(event, HookEvent::HookFailed { .. });
                                 let st = app_handle.state::<DesktopState>();
+                                match event {
+                                    HookEvent::PttPressed => st.voice.on_ptt_press(&app_handle),
+                                    HookEvent::PttReleased => st.voice.on_ptt_release(&app_handle),
+                                    _ => {}
+                                }
                                 let (should_stop, payload) = st.handle_hook_event(&event);
                                 let _ = app_handle.emit("helldive://hook-event", payload);
                                 if should_stop {
@@ -260,6 +266,7 @@ pub fn run() {
                 w.take();
             }
             let state = handle.state::<DesktopState>();
+            state.voice.stop_all();
             state.runtime.cancel_active();
             state
                 .hook_stop

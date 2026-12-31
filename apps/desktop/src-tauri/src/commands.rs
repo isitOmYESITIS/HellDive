@@ -38,6 +38,7 @@ use crate::readiness::{ReadinessReport, default_readiness_path, write_readiness_
 use crate::runtime::{
     RuntimeContext, companion_json_fields, spawn_task_session, sync_consent_setting,
 };
+use crate::voice::VoicePipeline;
 use crate::win32_windows;
 
 const KEYED_PROVIDERS: &[&str] = &[
@@ -148,6 +149,7 @@ pub struct DesktopState {
     pub hook_error: Mutex<Option<String>>,
     pub held_inputs: Mutex<HeldState>,
     pub runtime: Arc<RuntimeContext>,
+    pub voice: Arc<VoicePipeline>,
     #[cfg(windows)]
     pub hook_backend: Mutex<Option<Arc<Win32HookBackend>>>,
 }
@@ -173,6 +175,7 @@ impl Default for DesktopState {
             hook_error: Mutex::new(None),
             held_inputs: Mutex::new(HeldState::new()),
             runtime,
+            voice: Arc::new(VoicePipeline::new()),
             #[cfg(windows)]
             hook_backend: Mutex::new(None),
         }
@@ -199,6 +202,7 @@ impl DesktopState {
             hook_error: Mutex::new(None),
             held_inputs: Mutex::new(HeldState::new()),
             runtime,
+            voice: Arc::new(VoicePipeline::new()),
             #[cfg(windows)]
             hook_backend: Mutex::new(None),
         }
@@ -239,6 +243,7 @@ impl DesktopState {
             event,
             HookEvent::EmergencyStop | HookEvent::HookFailed { .. }
         ) {
+            self.voice.stop_all();
             let released = self.release_held_inputs();
             if !released.is_empty() {
                 self.log_event(
@@ -1149,6 +1154,7 @@ impl DesktopState {
             Some(consent_status),
         );
         let mic_active = self.mic_active.load(Ordering::Acquire);
+        let mic_level = self.voice.mic_level();
         let active_task = self
             .runtime
             .active_task
@@ -1187,7 +1193,7 @@ impl DesktopState {
             "liveOn": guard.live_on,
             "liveDisabledReason": live_disabled_reason,
             "micActive": mic_active,
-            "micLevel": 0.0,
+            "micLevel": mic_level,
             "activeTask": active_task,
             "answer": answer,
             "answerIsProblem": answer_is_problem,
@@ -1198,7 +1204,7 @@ impl DesktopState {
             "speechModels": live_speech_models_json(),
             "appNotes": live_app_notes_json(),
             "readiness": readiness,
-            "companion": { "state": comp_state, "x": 120, "y": 120, "label": comp_label, "micLevel": 0.0, "trail": [] },
+            "companion": { "state": comp_state, "x": 120, "y": 120, "label": comp_label, "micLevel": mic_level, "trail": [] },
             "drawings": guard.drawings,
             "confirm": confirm
         }))
@@ -1772,20 +1778,11 @@ fn live_app_notes_json() -> Vec<Value> {
 }
 
 #[tauri::command]
-pub fn install_speech_model(id: String) -> Result<(), String> {
-    let spec = helldive_audio::find_speech_model(&id)
-        .ok_or_else(|| format!("unknown speech model `{id}`"))?;
+pub async fn install_speech_model(app: AppHandle, id: String) -> Result<(), String> {
     let dir = helldive_audio::default_models_dir()
         .ok_or_else(|| "LOCALAPPDATA is unavailable for local model storage".to_string())?;
-    let target = dir.join(spec.filename);
-    if spec.expected_sha256.is_none() {
-        return Err(format!(
-            "No pinned SHA-256 release URL is configured yet for `{}`. Place verified `{}` at `{}` manually (never downloading unverified weights).",
-            spec.id,
-            spec.filename,
-            target.display()
-        ));
-    }
+    let _ = helldive_audio::download_and_verify_speech_model(&dir, &id).await?;
+    emit_snapshot(&app);
     Ok(())
 }
 

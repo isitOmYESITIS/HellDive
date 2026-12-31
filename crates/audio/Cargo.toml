@@ -12,9 +12,18 @@ default = []
 wasapi = ["dep:cpal"]
 onnx = ["dep:ort"]
 whisper = ["dep:whisper-rs"]
+cloud-stt = ["dep:base64", "dep:futures-util", "dep:reqwest", "dep:serde_json"]
+win-tts = ["dep:windows"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
 cpal = { version = "=0.18.2", optional = true }
+futures-util = { workspace = true, optional = true }
 helldive-protocol = { version = "0.1.0", path = "../protocol" }
 ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["load-dynamic", "std"] }
+reqwest = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 whisper-rs = { version = "=0.16.0", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, optional = true, features = ["Win32_Media_Speech", "Win32_System_Com"] }
