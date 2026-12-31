@@ -48,6 +48,8 @@ pub fn is_adopt_never(exe: &str) -> bool {
 pub enum StopReason {
     Done { summary: String },
     MaxTurns { limit: u32 },
+    Timeout { max_seconds: u64 },
+    DriveConsentRequired,
     TooManyRefusedTurns { count: usize },
     StuckRepeating { command: String },
     EmptyReply,
