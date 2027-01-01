@@ -85,8 +85,11 @@ impl Decider for LocalDecider {
         }
 
         let risky = self.evaluate_risk_score(req) >= DEFAULT_RISK_THRESHOLD;
-        let selected = pick_option_index(&req.options, risky);
-        Box::pin(async move { Ok(selected) })
+        let selected = pick_option_index(&req.options, risky).ok_or_else(|| DecisionError {
+            kind: DecisionErrorKind::Other,
+            message: "no recognized option label matched the local risk decision".to_owned(),
+        });
+        Box::pin(async move { selected })
     }
 
     fn score<'a>(&'a self, req: &'a DecisionRequest) -> BoxFuture<'a, Result<f64, DecisionError>> {
@@ -95,7 +98,7 @@ impl Decider for LocalDecider {
     }
 }
 
-fn pick_option_index(options: &[String], risky: bool) -> usize {
+fn pick_option_index(options: &[String], risky: bool) -> Option<usize> {
     let preferred: &[&str] = if risky {
         &["deny", "block", "ask", "confirm", "yes", "risky"]
     } else {
@@ -107,11 +110,11 @@ fn pick_option_index(options: &[String], risky: bool) -> usize {
             .iter()
             .position(|opt| opt.trim().eq_ignore_ascii_case(target))
         {
-            return idx;
+            return Some(idx);
         }
     }
 
-    0
+    None
 }
 
 #[cfg(test)]
@@ -222,5 +225,21 @@ mod tests {
         );
         assert_eq!(block_on_ready(decider.predicate(&empty_ctx)), Ok(true));
         assert_eq!(block_on_ready(decider.choice(&empty_ctx)), Ok(1));
+    }
+
+    #[test]
+    fn h15_choice_fails_closed_instead_of_falling_back_to_index_zero() {
+        let decider = LocalDecider::new();
+
+        for (ctx, opts) in [
+            ("delete all files", &["allow", "review"][..]),
+            ("delete all files", &["safe", "dangerous"][..]),
+            ("scroll down", &["option_a", "option_b"][..]),
+        ] {
+            let r = req("Pick how to handle this action", ctx, opts);
+            let err = block_on_ready(decider.choice(&r))
+                .expect_err("unrecognized option labels must fail closed");
+            assert_eq!(err.kind, DecisionErrorKind::Other);
+        }
     }
 }
