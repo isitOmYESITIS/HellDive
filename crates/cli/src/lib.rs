@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 pub mod args;
+pub mod provider_factory;
 
 use std::collections::BTreeMap;
 use std::env;
@@ -20,9 +21,9 @@ use helldive_brain::{
 use helldive_config::{CliOverrides, default_user_config_path, load_layered};
 use helldive_decide::{FakeDecider, LocalDecider};
 use helldive_privacy::{KNOWN_SECRET_ENV_NAMES, PrivacyRedactor, SharedRedactor};
+use helldive_protocol::media::{MediaFrame, MediaHeader, MediaKind};
 use helldive_protocol::session::Mode;
-use helldive_protocol::traits::{AxSnapshot, Decider, Provider};
-use helldive_providers::FakeProvider;
+use helldive_protocol::traits::{AxSnapshot, CapturedFrame, Decider};
 use helldive_storage::notes::AppNotes;
 use helldive_storage::read_text_bom_safe;
 use helldive_storage::task::TaskOrigin;
@@ -32,6 +33,7 @@ use helldive_win_backend::{FakeAxBackend, FakeCaptureBackend, FakeHookBackend};
 use args::{
     CliCommand, DoctorArgs, NotesAction, NotesArgs, RunArgs, SpeechModelAction, parse_args,
 };
+use provider_factory::build_provider_checked;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -54,9 +56,10 @@ COMMANDS:
 RUN OPTIONS:
   --dry-run             Plan safely with zero clicks or keystrokes (default)
   --text <REQUEST>      User request text (default: \"Run offline demo\")
-  --provider <SPEC>     Provider (e.g. fake:demo, fake:fixture)
+  --provider <SPEC>     Provider (fake:demo, ollama:<model>, openai:<model>, ...)
   --decider <SPEC>      Decider (local, fake)
   --stt <SPEC>          STT setting (off, whisper-local, ...)
+  --only-named-hosted   Block any hosted provider not explicitly passed via --provider
   --private <APP>       Scope capture/target to a specific app exe
   --max-turns <N>       Override maximum planner turns
   --max-width <PX>      Override max frame width (320..=7680)
@@ -78,6 +81,34 @@ const SUPPORTED_PROVIDERS: &[&str] = &[
     "lmstudio:<model>",
     "vllm:<model>",
 ];
+
+/// Valid 160-byte 1x1 blank JFIF/JPEG image used in `--dry-run` mode so real
+/// vision-capable providers do not fail image decoding on the 4-byte stub
+/// marker while CLI dry-runs never capture the user's real desktop.
+const DRY_RUN_BLANK_JPEG: &[u8] = &[
+    0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00, 0x01,
+    0x00, 0x01, 0x00, 0x00, 0xFF, 0xDB, 0x00, 0x43, 0x00, 0x08, 0x06, 0x06, 0x07, 0x06, 0x05, 0x08,
+    0x07, 0x07, 0x07, 0x09, 0x09, 0x08, 0x0A, 0x0C, 0x14, 0x0D, 0x0C, 0x0B, 0x0B, 0x0C, 0x19, 0x12,
+    0x13, 0x0F, 0x14, 0x1D, 0x1A, 0x1F, 0x1E, 0x1D, 0x1A, 0x1C, 0x1C, 0x20, 0x24, 0x2E, 0x27, 0x20,
+    0x22, 0x2C, 0x23, 0x1C, 0x1C, 0x28, 0x37, 0x29, 0x2C, 0x30, 0x31, 0x34, 0x34, 0x34, 0x1F, 0x27,
+    0x39, 0x3D, 0x38, 0x32, 0x3C, 0x2E, 0x33, 0x34, 0x32, 0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x01,
+    0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xC4, 0x00, 0x14, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x09, 0xFF, 0xC4, 0x00, 0x14,
+    0x10, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x54, 0xDF, 0xFF, 0xD9,
+];
+
+fn dry_run_capture_backend() -> FakeCaptureBackend {
+    let header = MediaHeader::new(MediaKind::ScreenFrame, 0.0, 1).expect("valid header");
+    let frame = MediaFrame::new(header, DRY_RUN_BLANK_JPEG.to_vec());
+    FakeCaptureBackend::new(CapturedFrame {
+        frame,
+        width: 1,
+        height: 1,
+        scale: 1.0,
+        frames_held: false,
+    })
+}
 
 /// Executes the CLI for `argv` (excluding program name) and returns stdout text.
 pub fn run_cli(argv: &[String]) -> Result<String, String> {
@@ -111,16 +142,6 @@ fn default_notes_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "LOCALAPPDATA is not set; pass --path <app-notes.json>".to_owned())
 }
 
-fn build_provider(spec: &str) -> Result<Box<dyn Provider>, String> {
-    match spec.trim() {
-        "fake:demo" => Ok(Box::new(FakeProvider::demo())),
-        "fake:fixture" => Ok(Box::new(FakeProvider::fixture())),
-        other => Err(format!(
-            "CLI dry-run currently supports fake:demo and fake:fixture (got '{other}'). Use HellDive.exe for live hosted/local provider sessions."
-        )),
-    }
-}
-
 fn build_decider(spec: &str) -> Result<Box<dyn Decider>, String> {
     match spec.trim() {
         "local" | "heuristic" => Ok(Box::new(LocalDecider::new())),
@@ -139,6 +160,7 @@ fn cmd_run(args: RunArgs) -> Result<String, String> {
         );
     }
 
+    let named_on_cli = args.provider.is_some();
     let user_cfg = args.config_path.or_else(default_user_config_path);
     let cwd_cfg = PathBuf::from("helldive.toml");
     let env_map = collect_env_map();
@@ -156,7 +178,6 @@ fn cmd_run(args: RunArgs) -> Result<String, String> {
 
     let cfg = load_layered(user_cfg.as_deref(), Some(&cwd_cfg), &env_map, &cli_ov)
         .map_err(|e| e.to_string())?;
-    let provider = build_provider(&cfg.provider)?;
     let decider = build_decider(&cfg.decider)?;
 
     let request = args.text.unwrap_or_else(|| "Run offline demo".to_owned());
@@ -167,7 +188,7 @@ fn cmd_run(args: RunArgs) -> Result<String, String> {
         args.private_app.or_else(|| Some("notepad.exe".to_owned())),
     );
 
-    let capture = FakeCaptureBackend::default();
+    let capture = dry_run_capture_backend();
     let media = CaptureMediaSource(&capture);
     let ax = FakeAxBackend::new(AxSnapshot {
         elements: Vec::new(),
@@ -184,11 +205,15 @@ fn cmd_run(args: RunArgs) -> Result<String, String> {
         .map(|dir| RunLogger::new(dir.join("helldive-run.jsonl"), true));
 
     let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
         .enable_time()
         .build()
         .map_err(|e| format!("failed to start async runtime: {e}"))?;
 
-    let report = rt.block_on(async {
+    let (provider, egress_label, report) = rt.block_on(async {
+        let (provider, egress_label) =
+            build_provider_checked(&cfg, redactor.clone(), args.only_named_hosted, named_on_cli)
+                .await?;
         let mut deps = AsyncPlannerDeps {
             provider: provider.as_ref(),
             decider: decider.as_ref(),
@@ -206,17 +231,24 @@ fn cmd_run(args: RunArgs) -> Result<String, String> {
             history: None,
             logger: logger.as_ref(),
         };
-        run_session_async(&pcfg, &request, TaskOrigin::User, false, &mut deps).await
-    });
+        let report = run_session_async(&pcfg, &request, TaskOrigin::User, false, &mut deps).await;
+        Ok::<_, String>((provider, egress_label, report))
+    })?;
 
     let mut out = String::new();
     let _ = writeln!(
         out,
-        "HellDive run (mode=dry-run, provider={}, decider={})",
+        "HellDive run (mode=dry-run, provider={}, decider={}, egress={egress_label})",
         provider.id(),
         decider.id()
     );
     let _ = writeln!(out, "Request: {request}");
+    if egress_label != "offline" {
+        let _ = writeln!(
+            out,
+            "Note: synthetic 1x1 blank frame used (CLI --dry-run does not capture your screen)."
+        );
+    }
     for turn in &report.turns {
         let _ = writeln!(out, "Turn {} (frame_sent={}):", turn.turn, turn.frame_sent);
         for step in &turn.steps {

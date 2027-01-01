@@ -28,6 +28,7 @@ pub struct RunArgs {
     pub config_path: Option<PathBuf>,
     pub runs_dir: Option<PathBuf>,
     pub exclude_apps: Vec<String>,
+    pub only_named_hosted: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -110,6 +111,7 @@ fn parse_run(args: &[String]) -> Result<CliCommand, String> {
             "--exclude-app" => run
                 .exclude_apps
                 .push(next_value(&mut iter, "--exclude-app")?),
+            "--only-named-hosted" => run.only_named_hosted = true,
             "--max-turns" => {
                 let raw = next_value(&mut iter, "--max-turns")?;
                 run.max_turns = Some(

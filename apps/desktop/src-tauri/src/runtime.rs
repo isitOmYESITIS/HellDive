@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use helldive_brain::{
-    AsyncPlannerDeps, CaptureMediaSource, ConfirmHandler, ConfirmRequest, MediaSource,
-    PlannerConfig, SpeculativeEvent, SpeculativeSink, StopReason, run_session_async,
+    AsyncPlannerDeps, CaptureMediaSource, ConfirmHandler, ConfirmRequest, FollowUpHistory,
+    MediaSource, PlannerConfig, SpeculativeEvent, SpeculativeSink, StopReason, run_session_async,
 };
 use helldive_decide::LocalDecider;
 use helldive_privacy::consent::{
@@ -48,8 +48,11 @@ use helldive_providers::{
     VERCEL_DEFAULT_BASE_URL, VLLM_DEFAULT_BASE_URL, VercelConfig, VercelProvider, VllmConfig,
     VllmProvider, is_loopback_host, lookup_ollama_locality,
 };
+use helldive_storage::memory::SessionMemory;
+use helldive_storage::notes::AppNotes;
 use helldive_storage::sqlite::SqliteTaskStore;
 use helldive_storage::task::{StorageError, TaskOrigin, TaskRecord, TaskStatus, TaskStore};
+use helldive_storage::telemetry::RunLogger;
 use helldive_win_backend::{
     DriveAbortGuards, FakeAxBackend, FakeCaptureBackend, FakeInputBackend, TargetIdentity,
     Win32AxBackend, Win32CaptureBackend, Win32InputBackend, Win32UiaComBackend,
@@ -89,6 +92,8 @@ type SnapshotEmitter = Arc<dyn Fn(&AppHandle) + Send + Sync>;
 pub struct RuntimeContext {
     pub consent_store: Arc<dyn ConsentStore>,
     pub task_store: Arc<Mutex<SqliteTaskStore>>,
+    pub memory: Arc<Mutex<SessionMemory>>,
+    pub history: Arc<Mutex<FollowUpHistory>>,
     pub run_meta: Arc<Mutex<HashMap<u64, RunMeta>>>,
     pub confirm_handler: Arc<TauriConfirmHandler>,
     pub hook_bridge: Arc<SharedHookBridge>,
@@ -140,6 +145,8 @@ impl RuntimeContext {
         Self {
             consent_store,
             task_store: Arc::new(Mutex::new(store)),
+            memory: Arc::new(Mutex::new(SessionMemory::default())),
+            history: Arc::new(Mutex::new(FollowUpHistory::task_default())),
             run_meta: Arc::new(Mutex::new(HashMap::new())),
             confirm_handler: Arc::new(TauriConfirmHandler::new()),
             hook_bridge: Arc::new(SharedHookBridge::new(Arc::clone(&session_stop))),
@@ -1231,6 +1238,24 @@ pub fn spawn_task_session(
         .get("hidePasswordManagers")
         .and_then(Value::as_bool)
         .unwrap_or(true);
+    let app_notes_enabled = settings
+        .get("appNotesEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let memory_enabled = settings
+        .get("memoryEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let log_sessions = settings
+        .get("logSessions")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let stt_language = settings
+        .get("sttLanguage")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let excluded_apps: Vec<String> = settings
         .get("excludedApps")
         .and_then(Value::as_array)
@@ -1250,7 +1275,9 @@ pub fn spawn_task_session(
             Capture::Screen
         },
         target_app: target_app.clone(),
+        app_notes_enabled,
         drive_allowed,
+        stt_language,
         ..PlannerConfig::default()
     };
     config.gate.confirmations = confirmations;
@@ -1439,6 +1466,42 @@ pub fn spawn_task_session(
                     });
                 }
 
+                let app_notes = if app_notes_enabled {
+                    std::env::var_os("LOCALAPPDATA")
+                        .filter(|v| !v.is_empty())
+                        .map(|base| {
+                            std::path::PathBuf::from(base)
+                                .join("HellDive")
+                                .join("app-notes.json")
+                        })
+                        .and_then(|path| AppNotes::load(&path).ok())
+                } else {
+                    None
+                };
+                let mut session_memory = if memory_enabled {
+                    rt.memory.lock().ok().map(|m| m.clone())
+                } else {
+                    None
+                };
+                let mut follow_up_history = if memory_enabled {
+                    rt.history.lock().ok().map(|h| h.clone())
+                } else {
+                    None
+                };
+                let run_logger = if log_sessions {
+                    std::env::var_os("LOCALAPPDATA")
+                        .filter(|v| !v.is_empty())
+                        .map(|base| {
+                            let path = std::path::PathBuf::from(base)
+                                .join("HellDive")
+                                .join("runs")
+                                .join(format!("session-{}.jsonl", now_ms()));
+                            RunLogger::new(path, true)
+                        })
+                } else {
+                    None
+                };
+
                 let mut deps = AsyncPlannerDeps {
                     provider: provider.as_ref(),
                     decider: &decider,
@@ -1451,12 +1514,24 @@ pub fn spawn_task_session(
                     speculative: Some(&spec),
                     store: Some(&mut store_adapter),
                     redactor: Some(&redactor),
-                    app_notes: None,
-                    memory: None,
-                    history: None,
-                    logger: None,
+                    app_notes: app_notes.as_ref(),
+                    memory: session_memory.as_mut(),
+                    history: follow_up_history.as_mut(),
+                    logger: run_logger.as_ref(),
                 };
-                Ok(run_session_async(&config, &task_text, TaskOrigin::User, false, &mut deps).await)
+                let rep =
+                    run_session_async(&config, &task_text, TaskOrigin::User, false, &mut deps).await;
+                if let Some(updated_mem) = session_memory
+                    && let Ok(mut slot) = rt.memory.lock()
+                {
+                    *slot = updated_mem;
+                }
+                if let Some(updated_hist) = follow_up_history
+                    && let Ok(mut slot) = rt.history.lock()
+                {
+                    *slot = updated_hist;
+                }
+                Ok(rep)
             });
 
             match report {
@@ -1770,5 +1845,60 @@ mod tests {
         assert_eq!(hist.len(), 1);
         assert_eq!(hist[0]["title"], "run demo check");
         assert_eq!(hist[0]["status"], "done");
+    }
+
+    #[test]
+    fn runtime_memory_history_and_app_notes_wire_into_session() {
+        let redactor = SharedRedactor::new(PrivacyRedactor::new());
+        let rt_ctx = RuntimeContext::for_test(redactor.clone());
+        let mut store = SharedTaskStore(Arc::clone(&rt_ctx.task_store));
+        let mut notes = AppNotes::default();
+        notes
+            .add("notepad.exe", "Prefer Ctrl+S to save.")
+            .expect("valid note");
+        let mut mem = rt_ctx.memory.lock().unwrap().clone();
+        let mut hist = rt_ctx.history.lock().unwrap().clone();
+
+        let tokio_rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let report = tokio_rt.block_on(async {
+            let provider = FakeProvider::demo();
+            let decider = LocalDecider::new();
+            let capture = FakeCaptureBackend::default();
+            let media = CaptureMediaSource(&capture);
+            let ax = FakeAxBackend::default();
+            let input = FakeInputBackend::default();
+            let hooks = FakeHookBackend::default();
+            let mut deps = AsyncPlannerDeps {
+                provider: &provider,
+                decider: &decider,
+                media: &media,
+                ax: &ax,
+                input: &input,
+                hooks: &hooks,
+                confirm: rt_ctx.confirm_handler.as_ref(),
+                overlay: None,
+                speculative: None,
+                store: Some(&mut store),
+                redactor: Some(&redactor),
+                app_notes: Some(&notes),
+                memory: Some(&mut mem),
+                history: Some(&mut hist),
+                logger: None,
+            };
+            let cfg = PlannerConfig {
+                mode: Mode::DryRun,
+                frontmost_exe: Some("notepad.exe".to_owned()),
+                max_turns: 2,
+                ..PlannerConfig::default()
+            };
+            run_session_async(&cfg, "save my draft", TaskOrigin::User, false, &mut deps).await
+        });
+
+        assert!(matches!(report.stop_reason, StopReason::Done { .. }));
+        assert!(mem.as_str().contains("save my draft"));
+        assert_eq!(hist.active(now_ms()).len(), 1);
     }
 }
