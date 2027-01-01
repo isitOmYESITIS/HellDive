@@ -10,8 +10,9 @@
 #![forbid(unsafe_code)]
 
 use std::collections::{BTreeMap, HashMap};
+use std::fs;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -141,6 +142,7 @@ pub struct DesktopState {
     pub inner: Mutex<AppStateSnapshot>,
     pub credentials: Arc<dyn CredentialStore>,
     pub redactor: SharedRedactor,
+    pub settings_path: Option<PathBuf>,
     pub readiness_path: Option<PathBuf>,
     pub brain_log: Option<BrainLog>,
     pub mic_active: AtomicBool,
@@ -154,6 +156,46 @@ pub struct DesktopState {
     pub hook_backend: Mutex<Option<Arc<Win32HookBackend>>>,
 }
 
+fn default_settings_path() -> Option<PathBuf> {
+    let base = std::env::var_os("LOCALAPPDATA")?;
+    if base.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(base).join("HellDive").join("settings.json"))
+}
+
+fn load_persisted_settings(path: &Path, snap: &mut AppStateSnapshot) {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return;
+    };
+    let Some(map) = value.as_object() else {
+        return;
+    };
+    // Apply each validated key individually so a single stale field cannot wipe valid prefs.
+    for (k, v) in map {
+        let mut single = serde_json::Map::new();
+        single.insert(k.clone(), v.clone());
+        let _ = apply_settings_patch(snap, &Value::Object(single));
+    }
+}
+
+fn save_persisted_settings(path: &Path, settings: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("create settings dir failed: {e}"))?;
+    }
+    let json = serde_json::to_string_pretty(settings)
+        .map_err(|e| format!("serialize settings failed: {e}"))?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, json).map_err(|e| format!("write settings tmp failed: {e}"))?;
+    fs::rename(&tmp, path).map_err(|e| format!("rename settings failed: {e}"))?;
+    Ok(())
+}
+
 impl Default for DesktopState {
     fn default() -> Self {
         #[cfg(windows)]
@@ -162,11 +204,32 @@ impl Default for DesktopState {
         let credentials: Arc<dyn CredentialStore> = Arc::new(FakeCredentialStore::new());
         let redactor = SharedRedactor::new(PrivacyRedactor::new());
         let runtime = Arc::new(RuntimeContext::production(redactor.clone()));
+        let settings_path = default_settings_path();
+        let mut snap = AppStateSnapshot::default();
+        if let Some(ref path) = settings_path {
+            load_persisted_settings(path, &mut snap);
+        }
+        let provider = snap
+            .settings
+            .get("provider")
+            .and_then(Value::as_str)
+            .unwrap_or("demo")
+            .to_owned();
+        if !is_state_provider_local(&snap.settings, &provider)
+            && runtime
+                .consent_readiness(&snap.settings, &provider, false)
+                .0
+                == "ok"
+            && let Some(obj) = snap.settings.as_object_mut()
+        {
+            obj.insert("consentAccepted".to_string(), json!(true));
+        }
 
         Self {
-            inner: Mutex::new(AppStateSnapshot::default()),
+            inner: Mutex::new(snap),
             credentials,
             redactor,
+            settings_path,
             readiness_path: default_readiness_path(),
             brain_log: default_brain_log_path().map(BrainLog::new),
             mic_active: AtomicBool::new(false),
@@ -194,6 +257,7 @@ impl DesktopState {
             inner: Mutex::new(AppStateSnapshot::default()),
             credentials,
             redactor,
+            settings_path: None,
             readiness_path,
             brain_log: None,
             mic_active: AtomicBool::new(false),
@@ -205,6 +269,19 @@ impl DesktopState {
             voice: Arc::new(VoicePipeline::new()),
             #[cfg(windows)]
             hook_backend: Mutex::new(None),
+        }
+    }
+
+    /// Saves non-secret UI settings atomically to `%LOCALAPPDATA%\HellDive\settings.json`.
+    pub fn persist_settings(&self) {
+        let Some(ref path) = self.settings_path else {
+            return;
+        };
+        let snapshot = self.inner.lock().ok().map(|g| g.settings.clone());
+        if let Some(settings) = snapshot
+            && let Err(err) = save_persisted_settings(path, &settings)
+        {
+            self.log_event("WARN", "settings_save_failed", &err);
         }
     }
 
@@ -756,10 +833,20 @@ fn apply_live_update(guard: &mut AppStateSnapshot, on: bool) -> Result<(), Strin
     Ok(())
 }
 
+#[cfg(test)]
 fn validate_and_apply_task(
     guard: &mut AppStateSnapshot,
     text: &str,
     mode: &str,
+) -> Result<String, String> {
+    validate_and_apply_task_with_consent(guard, text, mode, false)
+}
+
+fn validate_and_apply_task_with_consent(
+    guard: &mut AppStateSnapshot,
+    text: &str,
+    mode: &str,
+    disk_consented: bool,
 ) -> Result<String, String> {
     if text.chars().any(char::is_control) {
         return Err("task text contains control characters".to_string());
@@ -781,7 +868,8 @@ fn validate_and_apply_task(
         .settings
         .get("consentAccepted")
         .and_then(Value::as_bool)
-        .unwrap_or(false);
+        .unwrap_or(false)
+        || disk_consented;
     if !is_state_provider_local(&guard.settings, provider) && !consent {
         return Err(
             "accept privacy disclosure before sending data to a cloud provider".to_string(),
@@ -843,6 +931,7 @@ fn save_key_with_store(state: &DesktopState, provider: &str, key: &str) -> Resul
         .credentials
         .save(&normalized, key, &state.redactor)
         .map_err(|e| state.redactor.scrub_for_storage(&e.to_string()))?;
+    state.persist_settings();
     state.persist_readiness();
     Ok(())
 }
@@ -1110,8 +1199,13 @@ impl DesktopState {
     /// Builds the complete UI snapshot payload shared by `get_snapshot` and
     /// `helldive://snapshot` broadcasts so both stay strictly identical.
     pub fn snapshot_json(&self) -> Result<Value, String> {
-        let guard = self.inner.lock().map_err(|_| "state lock poisoned")?;
-        let stt_mode = guard
+        // Clone lightweight state and release `self.inner` immediately before
+        // running slow OS/disk/Credential Manager/SQLite lookups so UI IPC never stalls.
+        let snap = {
+            let guard = self.inner.lock().map_err(|_| "state lock poisoned")?;
+            guard.clone()
+        };
+        let stt_mode = snap
             .settings
             .get("sttMode")
             .and_then(Value::as_str)
@@ -1131,21 +1225,21 @@ impl DesktopState {
         let fg_elevated = helldive_win_backend::is_foreground_window_elevated();
         #[cfg(not(windows))]
         let fg_elevated = false;
-        let provider = guard
+        let provider = snap
             .settings
             .get("provider")
             .and_then(Value::as_str)
             .unwrap_or("demo");
-        let ui_consent = guard
+        let ui_consent = snap
             .settings
             .get("consentAccepted")
             .and_then(Value::as_bool)
             .unwrap_or(false);
         let consent_status = self
             .runtime
-            .consent_readiness(&guard.settings, provider, ui_consent);
+            .consent_readiness(&snap.settings, provider, ui_consent);
         let readiness = build_readiness_checks(
-            &guard,
+            &snap,
             &key_map,
             windows.len(),
             hook_active,
@@ -1185,12 +1279,12 @@ impl DesktopState {
         let (comp_state, comp_label) = companion_json_fields(companion_state);
         let history = self.runtime.history_json(unix_now_ms());
         Ok(json!({
-            "statusLabel": guard.status_label,
-            "statusTone": guard.status_tone,
-            "destinationLabel": guard.destination_label,
-            "mode": guard.mode,
-            "targetApp": guard.target_app,
-            "liveOn": guard.live_on,
+            "statusLabel": snap.status_label,
+            "statusTone": snap.status_tone,
+            "destinationLabel": snap.destination_label,
+            "mode": snap.mode,
+            "targetApp": snap.target_app,
+            "liveOn": snap.live_on,
             "liveDisabledReason": live_disabled_reason,
             "micActive": mic_active,
             "micLevel": mic_level,
@@ -1199,13 +1293,13 @@ impl DesktopState {
             "answerIsProblem": answer_is_problem,
             "windows": windows,
             "history": history,
-            "settings": guard.settings,
+            "settings": snap.settings,
             "hasKeyForProvider": has_keys,
             "speechModels": live_speech_models_json(),
             "appNotes": live_app_notes_json(),
             "readiness": readiness,
             "companion": { "state": comp_state, "x": 120, "y": 120, "label": comp_label, "micLevel": mic_level, "trail": [] },
-            "drawings": guard.drawings,
+            "drawings": snap.drawings,
             "confirm": confirm
         }))
     }
@@ -1236,12 +1330,37 @@ pub fn submit_task(
     text: String,
     mode: String,
 ) -> Result<(), String> {
-    let (trimmed, prev_label, prev_tone) = {
+    let (settings_snap, prev_label, prev_tone) = {
+        let guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
+        (
+            guard.settings.clone(),
+            guard.status_label.clone(),
+            guard.status_tone.clone(),
+        )
+    };
+    let provider = settings_snap
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("demo");
+    let ui_consent = settings_snap
+        .get("consentAccepted")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let disk_consented = state
+        .runtime
+        .consent_readiness(&settings_snap, provider, ui_consent)
+        .0
+        == "ok";
+    let trimmed = {
         let mut guard = state.inner.lock().map_err(|_| "state lock poisoned")?;
-        let prev_label = guard.status_label.clone();
-        let prev_tone = guard.status_tone.clone();
-        let trimmed = validate_and_apply_task(&mut guard, &text, &mode)?;
-        (trimmed, prev_label, prev_tone)
+        let t = validate_and_apply_task_with_consent(&mut guard, &text, &mode, disk_consented)?;
+        if disk_consented
+            && !is_state_provider_local(&guard.settings, provider)
+            && let Some(obj) = guard.settings.as_object_mut()
+        {
+            obj.insert("consentAccepted".to_string(), json!(true));
+        }
+        t
     };
     if let Err(err) = spawn_task_session(app.clone(), trimmed.clone(), mode.clone()) {
         if let Ok(mut guard) = state.inner.lock() {
@@ -1367,6 +1486,7 @@ pub fn update_settings(
                 .scrub_for_storage(&format!("failed to update startup setting: {err}")));
         }
     }
+    state.persist_settings();
     state.persist_readiness();
     Ok(())
 }
@@ -1435,6 +1555,17 @@ pub fn open_window(app: AppHandle, kind: String) -> Result<(), String> {
     let _ = window.show();
     if kind != "overlay" && kind != "confirm" {
         let _ = window.set_focus();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn hide_window(app: AppHandle, kind: String) -> Result<(), String> {
+    if !ALLOWED_WINDOWS.contains(&kind.as_str()) {
+        return Err(format!("unknown window: {kind}"));
+    }
+    if let Some(window) = app.get_webview_window(&kind) {
+        let _ = window.hide();
     }
     Ok(())
 }
@@ -2241,5 +2372,34 @@ mod tests {
         assert!(!hook_ok);
         assert_eq!(failed["kind"], "hook-failed");
         assert_eq!(snap.status_tone, "error");
+    }
+
+    #[test]
+    fn persists_and_reloads_non_secret_settings_atomically() {
+        use super::{load_persisted_settings, save_persisted_settings, unix_now_ms};
+        let tmp =
+            std::env::temp_dir().join(format!("helldive-settings-test-{}.json", unix_now_ms()));
+        let mut orig = AppStateSnapshot::default();
+        apply_settings_patch(
+            &mut orig,
+            &json!({
+                "provider": "gemini",
+                "model": "gemini-test",
+                "onboardingComplete": true,
+                "consentAccepted": true,
+            }),
+        )
+        .expect("patch valid");
+        save_persisted_settings(&tmp, &orig.settings).expect("save ok");
+
+        let mut reloaded = AppStateSnapshot::default();
+        load_persisted_settings(&tmp, &mut reloaded);
+        let _ = fs::remove_file(&tmp);
+
+        assert_eq!(reloaded.settings["provider"], "gemini");
+        assert_eq!(reloaded.settings["model"], "gemini-test");
+        assert_eq!(reloaded.settings["onboardingComplete"], true);
+        assert_eq!(reloaded.settings["consentAccepted"], true);
+        assert_eq!(reloaded.destination_label, "Screen -> gemini");
     }
 }

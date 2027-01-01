@@ -477,7 +477,7 @@ pub fn run_session(
             system: COMMAND_GRAMMAR_PROMPT.to_owned(),
             prompt,
             frames,
-            max_tokens: 600,
+            max_tokens: config.max_tokens,
             temperature: None,
         };
 

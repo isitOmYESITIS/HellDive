@@ -5,7 +5,7 @@
 //! (`OpenAI`, `Anthropic`, `Gemini`, `OpenRouter`, `DeepSeek`, `Vercel`,
 //! `Ollama`, `LM Studio`, `vLLM`) and enforces:
 //! - `max_seconds` wall-clock budget (default `120 s`)
-//! - `max_tokens` per turn (default `600`)
+//! - `max_tokens` per turn (default `4_096`)
 //! - `risk_timeout_ms` per decider call (default `2_500 ms`; timeout fails
 //!   closed to `Ask`)
 //! - `LET_GO_TIMEOUT_MS` (`3_000 ms`) timeout around `release_all`
@@ -215,6 +215,11 @@ async fn evaluate_command_async(
             },
             redacted_source.to_owned(),
         ),
+        // Status/completion messages never touch OS input or external services;
+        // still score through the decider so timeout/invalid scores fail closed,
+        // without letting words like "pre-order" or "code" in summary text trip Ask.
+        Command::Say { .. } => (ActionKind::Click, "report status to user".to_owned()),
+        Command::Done { .. } => (ActionKind::Click, "finish task".to_owned()),
         _ => (ActionKind::Click, redacted_source.to_owned()),
     };
 
@@ -477,54 +482,73 @@ pub async fn run_session_async(
         let mut stream_aborted_reason = None;
 
         let inf_start = Instant::now();
-        let remaining = max_duration.saturating_sub(session_start.elapsed());
-        let stream_res = tokio::time::timeout(
-            remaining,
-            deps.provider
-                .stream(&req, &mut |delta| match guard.accept(&delta) {
-                    GuardDecision::Accept(text) => {
-                        for outcome in parser.push(text) {
-                            match outcome {
-                                Ok(LineOutcome::Command(cmd)) => parsed_items.push(Ok(cmd)),
-                                Ok(LineOutcome::Prose) => prose_lines += 1,
-                                Ok(LineOutcome::Empty | LineOutcome::FenceMarker) => {}
-                                Err(err) => parsed_items.push(Err(format!("{err:?}"))),
-                            }
-                        }
-                        ControlFlow::Continue(())
+        let mut on_delta = |delta| match guard.accept(&delta) {
+            GuardDecision::Accept(text) => {
+                for outcome in parser.push(text) {
+                    match outcome {
+                        Ok(LineOutcome::Command(cmd)) => parsed_items.push(Ok(cmd)),
+                        Ok(LineOutcome::Prose) => prose_lines += 1,
+                        Ok(LineOutcome::Empty | LineOutcome::FenceMarker) => {}
+                        Err(err) => parsed_items.push(Err(format!("{err:?}"))),
                     }
-                    GuardDecision::Duplicate => {
-                        duplicate_chunks_dropped += 1;
-                        ControlFlow::Continue(())
-                    }
-                    GuardDecision::AttemptChangedAfterOutput => {
-                        stream_aborted_reason = Some("attempt changed after output".to_owned());
-                        ControlFlow::Break(())
-                    }
-                    GuardDecision::Gap { expected, got } => {
-                        stream_aborted_reason =
-                            Some(format!("stream offset gap: expected {expected}, got {got}"));
-                        ControlFlow::Break(())
-                    }
-                }),
-        )
-        .await;
+                }
+                ControlFlow::Continue(())
+            }
+            GuardDecision::Duplicate => {
+                duplicate_chunks_dropped += 1;
+                ControlFlow::Continue(())
+            }
+            GuardDecision::AttemptChangedAfterOutput => {
+                stream_aborted_reason = Some("attempt changed after output".to_owned());
+                ControlFlow::Break(())
+            }
+            GuardDecision::Gap { expected, got } => {
+                stream_aborted_reason =
+                    Some(format!("stream offset gap: expected {expected}, got {got}"));
+                ControlFlow::Break(())
+            }
+        };
+        let stream_res = {
+            let mut stream_future = std::pin::pin!(deps.provider.stream(&req, &mut on_delta));
+            loop {
+                if let Some(abort_reason) = check_hooks_async(deps.hooks).await {
+                    break Err(abort_reason);
+                }
+                let remaining = max_duration.saturating_sub(session_start.elapsed());
+                if remaining.is_zero() {
+                    break Ok(Err(helldive_protocol::traits::ProviderError {
+                        kind: helldive_protocol::traits::ProviderErrorKind::Timeout,
+                        message: "session wall-clock timeout".to_owned(),
+                    }));
+                }
+                let slice = remaining.min(Duration::from_millis(50));
+                match tokio::time::timeout(slice, &mut stream_future).await {
+                    Ok(res) => break Ok(Ok(res)),
+                    Err(_) => continue,
+                }
+            }
+        };
         let inf_dur = inf_start.elapsed();
 
         match stream_res {
-            Ok(Ok(_)) => {}
-            Ok(Err(err)) => {
+            Ok(Ok(Ok(_))) => {}
+            Ok(Ok(Err(err))) => {
                 total_typed_redacted += parser.into_sink().count;
                 stop_reason = StopReason::ProviderFailed {
                     message: err.to_string(),
                 };
                 break;
             }
-            Err(_) => {
+            Ok(Err(_)) => {
                 total_typed_redacted += parser.into_sink().count;
                 stop_reason = StopReason::Timeout {
                     max_seconds: config.max_seconds,
                 };
+                break;
+            }
+            Err(abort_reason) => {
+                total_typed_redacted += parser.into_sink().count;
+                stop_reason = abort_reason;
                 break;
             }
         }
@@ -759,6 +783,11 @@ pub async fn run_session_async(
                                 executed_labels.push(safe_label.clone());
                             }
                             ring.trigger_post_action_burst(now_ms());
+                            if let Command::Done { summary } = &parsed.command {
+                                turn_stop = Some(StopReason::Done {
+                                    summary: summary.clone(),
+                                });
+                            }
                             (StepStatus::ExecutedDryRun, Some(res), false)
                         } else {
                             refused_count += 1;
@@ -1394,5 +1423,189 @@ mod tests {
         assert_eq!(sent, vec![format!("type \"{secret_phrase}\"")]);
         assert!(!format!("{report:?}").contains(secret_phrase));
         assert!(format!("{report:?}").contains("[typed 19 chars]"));
+    }
+
+    #[tokio::test]
+    async fn emergency_stop_cancels_hanging_provider_stream_immediately() {
+        struct HangingProvider;
+        impl Provider for HangingProvider {
+            fn id(&self) -> &'static str {
+                "fake:hang"
+            }
+            fn stream<'a>(
+                &'a self,
+                _req: &'a ProviderRequest,
+                _on_delta: &'a mut (
+                            dyn FnMut(helldive_protocol::traits::StreamDelta) -> ControlFlow<()>
+                                + Send
+                        ),
+            ) -> helldive_protocol::traits::BoxFuture<
+                'a,
+                Result<
+                    helldive_protocol::traits::ProviderTiming,
+                    helldive_protocol::traits::ProviderError,
+                >,
+            > {
+                Box::pin(async {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    Ok(helldive_protocol::traits::ProviderTiming::default())
+                })
+            }
+        }
+
+        struct DelayedStopHooks {
+            started: Instant,
+        }
+        impl HookBackend for DelayedStopHooks {
+            fn poll_event(
+                &self,
+            ) -> helldive_protocol::traits::BoxFuture<
+                '_,
+                Result<Option<HookEvent>, helldive_protocol::traits::BackendError>,
+            > {
+                let fire = self.started.elapsed() >= Duration::from_millis(40);
+                Box::pin(async move { Ok(fire.then_some(HookEvent::EmergencyStop)) })
+            }
+            fn stop(
+                &self,
+            ) -> helldive_protocol::traits::BoxFuture<
+                '_,
+                Result<(), helldive_protocol::traits::BackendError>,
+            > {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        use crate::{CaptureMediaSource, DryRunInput, HeadlessDenyConfirm};
+        let provider = HangingProvider;
+        let decider = LocalDecider::new();
+        let capture = FakeCaptureBackend::default();
+        let media = CaptureMediaSource(&capture);
+        let ax = FakeAxBackend::default();
+        let input = DryRunInput;
+        let hooks = DelayedStopHooks {
+            started: Instant::now(),
+        };
+        let confirm = HeadlessDenyConfirm;
+        let cfg = PlannerConfig {
+            mode: Mode::DryRun,
+            max_turns: 1,
+            max_seconds: 120,
+            ..PlannerConfig::default()
+        };
+        let mut deps = AsyncPlannerDeps {
+            provider: &provider,
+            decider: &decider,
+            media: &media,
+            ax: &ax,
+            input: &input,
+            hooks: &hooks,
+            confirm: &confirm,
+            overlay: None,
+            speculative: None,
+            store: None,
+            redactor: None,
+            app_notes: None,
+            memory: None,
+            history: None,
+            logger: None,
+        };
+        let started = Instant::now();
+        let report = run_session_async(&cfg, "hang test", TaskOrigin::User, false, &mut deps).await;
+        assert_eq!(report.stop_reason, StopReason::EmergencyStop);
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn done_with_code_and_order_words_finishes_cleanly() {
+        use crate::{CaptureMediaSource, DryRunInput, HeadlessDenyConfirm};
+        let provider = ScriptedProvider(
+            "done \"Wrote Python code for pre-order tree traversal in Notepad\"\n",
+        );
+        let decider = LocalDecider::new();
+        let capture = FakeCaptureBackend::default();
+        let media = CaptureMediaSource(&capture);
+        let ax = FakeAxBackend::default();
+        let input = DryRunInput;
+        let hooks = FakeHookBackend::new();
+        let confirm = HeadlessDenyConfirm;
+        let cfg = PlannerConfig {
+            mode: Mode::Background,
+            frontmost_exe: Some("notepad.exe".to_owned()),
+            max_turns: 3,
+            ..PlannerConfig::default()
+        };
+        let mut deps = AsyncPlannerDeps {
+            provider: &provider,
+            decider: &decider,
+            media: &media,
+            ax: &ax,
+            input: &input,
+            hooks: &hooks,
+            confirm: &confirm,
+            overlay: None,
+            speculative: None,
+            store: None,
+            redactor: None,
+            app_notes: None,
+            memory: None,
+            history: None,
+            logger: None,
+        };
+        let report =
+            run_session_async(&cfg, "write code", TaskOrigin::User, false, &mut deps).await;
+        assert_eq!(
+            report.stop_reason,
+            StopReason::Done {
+                summary: "Wrote Python code for pre-order tree traversal in Notepad".to_owned()
+            }
+        );
+        assert_eq!(report.turns.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn done_with_code_and_order_words_finishes_cleanly() {
+        use crate::{CaptureMediaSource, DryRunInput, HeadlessDenyConfirm};
+        let provider = ScriptedProvider(
+            "done \"Wrote Python code for pre-order tree traversal in Notepad\"\n",
+        );
+        let decider = LocalDecider::new();
+        let capture = FakeCaptureBackend::default();
+        let media = CaptureMediaSource(&capture);
+        let ax = FakeAxBackend::default();
+        let input = DryRunInput;
+        let hooks = FakeHookBackend::new();
+        let confirm = HeadlessDenyConfirm;
+        let cfg = PlannerConfig {
+            mode: Mode::Background,
+            frontmost_exe: Some("notepad.exe".to_owned()),
+            max_turns: 3,
+            ..PlannerConfig::default()
+        };
+        let mut deps = AsyncPlannerDeps {
+            provider: &provider,
+            decider: &decider,
+            media: &media,
+            ax: &ax,
+            input: &input,
+            hooks: &hooks,
+            confirm: &confirm,
+            overlay: None,
+            speculative: None,
+            store: None,
+            redactor: None,
+            app_notes: None,
+            memory: None,
+            history: None,
+            logger: None,
+        };
+        let report = run_session_async(&cfg, "write code", TaskOrigin::User, false, &mut deps).await;
+        assert_eq!(
+            report.stop_reason,
+            StopReason::Done {
+                summary: "Wrote Python code for pre-order tree traversal in Notepad".to_owned()
+            }
+        );
+        assert_eq!(report.turns.len(), 1);
     }
 }

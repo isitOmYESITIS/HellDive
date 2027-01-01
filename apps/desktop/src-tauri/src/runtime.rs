@@ -457,10 +457,13 @@ impl TauriConfirmHandler {
         let app = self.app.lock().ok().and_then(|g| g.clone());
         let emitter = self.emitter.lock().ok().and_then(|g| g.clone());
         if let Some(ref handle) = app {
-            if let Some(win) = handle.get_webview_window("confirm") {
-                win32_windows::configure_no_activate(&win);
-                let _ = win.show();
-            }
+            let handle_ui = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(win) = handle_ui.get_webview_window("confirm") {
+                    win32_windows::configure_no_activate(&win);
+                    let _ = win.show();
+                }
+            });
             if let Some(emit) = emitter {
                 emit(handle);
             }
@@ -479,9 +482,12 @@ impl TauriConfirmHandler {
         let app = self.app.lock().ok().and_then(|g| g.clone());
         let emitter = self.emitter.lock().ok().and_then(|g| g.clone());
         if let Some(ref handle) = app {
-            if let Some(win) = handle.get_webview_window("confirm") {
-                let _ = win.hide();
-            }
+            let handle_ui = handle.clone();
+            let _ = handle.run_on_main_thread(move || {
+                if let Some(win) = handle_ui.get_webview_window("confirm") {
+                    let _ = win.hide();
+                }
+            });
             if let Some(emit) = emitter {
                 emit(handle);
             }

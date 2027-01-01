@@ -9,6 +9,7 @@ import {
   getSnapshot,
   installSpeechModel,
   isTauriRuntime,
+  hideWindow,
   openWindow,
   removeSpeechModel,
   replyConfirm,
@@ -477,6 +478,7 @@ export default function App() {
               onComplete={() => {
                 patchSettings({ onboardingComplete: true });
                 void openWindow("popover");
+                void hideWindow("onboarding");
               }}
             />
           </div>

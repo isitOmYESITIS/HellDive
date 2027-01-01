@@ -158,9 +158,12 @@ pub fn run() {
                 let handle = app.handle().clone();
                 if let Ok(watcher) = helldive_win_backend::DisplayChangeWatcher::start(Some(
                     std::sync::Arc::new(move || {
-                        if let Some(overlay) = handle.get_webview_window("overlay") {
-                            win32_windows::size_overlay_to_virtual_screen(&overlay);
-                        }
+                        let handle_ui = handle.clone();
+                        let _ = handle.run_on_main_thread(move || {
+                            if let Some(overlay) = handle_ui.get_webview_window("overlay") {
+                                win32_windows::size_overlay_to_virtual_screen(&overlay);
+                            }
+                        });
                     }),
                 )) && let Ok(mut slot) = watcher_setup_slot.lock()
                 {
@@ -244,6 +247,7 @@ pub fn run() {
             commands::delete_api_key,
             commands::reply_confirm,
             commands::open_window,
+            commands::hide_window,
             commands::set_overlay_interactive,
             commands::refresh_overlay_layout,
             commands::set_popover_bounds,
