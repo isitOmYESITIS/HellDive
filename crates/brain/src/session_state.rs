@@ -17,7 +17,9 @@ use crate::planner::PlannerConfig;
 pub const DEFAULT_MAX_SECONDS: u64 = 120;
 
 /// Default max output tokens requested from a planner provider per turn.
-pub const DEFAULT_MAX_TOKENS: u32 = 600;
+/// Set generously because reasoning models (e.g. Gemini) count hidden thinking
+/// tokens against `maxOutputTokens`.
+pub const DEFAULT_MAX_TOKENS: u32 = 4_096;
 
 /// Default confirmation pill countdown (seconds). Timeout always equals NO.
 pub const DEFAULT_CONFIRM_COUNTDOWN_S: u32 = 60;

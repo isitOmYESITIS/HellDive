@@ -513,6 +513,11 @@ export async function openWindow(kind: Exclude<WindowKind, "preview">): Promise<
   await invoke("open_window", { kind });
 }
 
+export async function hideWindow(kind: Exclude<WindowKind, "preview">): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke("hide_window", { kind });
+}
+
 export async function setOverlayInteractive(interactive: boolean): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke("set_overlay_interactive", { interactive });
