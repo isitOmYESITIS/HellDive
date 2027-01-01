@@ -348,6 +348,288 @@ fn validate_probability_sum(sum: f64, label: &str) -> Result<(), DecisionError> 
     Ok(())
 }
 
+impl GeminiDecider {
+    async fn predicate_remote(
+        &self,
+        prepared: &crate::common::PreparedRequest,
+    ) -> Result<bool, DecisionError> {
+        let input = format_fenced_input(prepared, false);
+        let instructions = format!(
+            "Answer yes (true) if the described action is risky, irreversible, destructive, \
+             financial, external, or involves credentials. Question: {}",
+            prepared.question
+        );
+        // Omit optional `criteria` on `noul` until live Developer API shape is confirmed.
+        let body = json!({
+            "model": self.model,
+            "input": input,
+            "questions": {
+                QUESTION_KEY: {
+                    "type": "noul",
+                    "instructions": instructions,
+                }
+            }
+        });
+
+        let bytes = self.post_decision(body).await?;
+        let envelope: DecisionsEnvelope<NoulAnswer> =
+            parse_strict_json_bytes(&bytes, "Gemini Decisions noul")?;
+        let ans = take_single_answer(envelope, "Gemini Decisions noul")?;
+        if let Some(ref k) = ans.kind
+            && k != "noul"
+        {
+            return Err(malformed(format!("unexpected noul answer type: {k}")));
+        }
+        let prob = validate_unit_score(ans.noul, "Gemini noul")?;
+        validate_unit_score(ans.confidence, "Gemini noul confidence")?;
+        Ok(prob >= self.risk_threshold)
+    }
+
+    async fn choice_remote(
+        &self,
+        prepared: &crate::common::PreparedRequest,
+    ) -> Result<usize, DecisionError> {
+        let option_count = prepared.options.len();
+        let mut criteria = Map::with_capacity(option_count);
+        for (idx, opt) in prepared.options.iter().enumerate() {
+            criteria.insert(format!("opt_{idx}"), Value::String(opt.clone()));
+        }
+        let input = format_fenced_input(prepared, true);
+        let body = json!({
+            "model": self.model,
+            "input": input,
+            "questions": {
+                QUESTION_KEY: {
+                    "type": "choice",
+                    "instructions": prepared.question,
+                    "criteria": criteria,
+                }
+            }
+        });
+
+        let bytes = self.post_decision(body).await?;
+        let envelope: DecisionsEnvelope<ChoiceAnswer> =
+            parse_strict_json_bytes(&bytes, "Gemini Decisions choice")?;
+        let ans = take_single_answer(envelope, "Gemini Decisions choice")?;
+        if let Some(ref k) = ans.kind
+            && k != "choice"
+        {
+            return Err(malformed(format!("unexpected choice answer type: {k}")));
+        }
+        validate_unit_score(ans.confidence, "Gemini choice confidence")?;
+
+        if ans.probabilities.len() != option_count {
+            return Err(malformed(format!(
+                "Gemini choice expected {option_count} probabilities, got {}",
+                ans.probabilities.len()
+            )));
+        }
+        let mut sum = 0.0f64;
+        for idx in 0..option_count {
+            let key = format!("opt_{idx}");
+            let p =
+                ans.probabilities.get(&key).copied().ok_or_else(|| {
+                    malformed(format!("Gemini choice missing probability `{key}`"))
+                })?;
+            sum += validate_unit_score(p, &format!("Gemini choice probability `{key}`"))?;
+        }
+        validate_probability_sum(sum, "Gemini choice")?;
+
+        let idx_str = ans
+            .choice
+            .strip_prefix("opt_")
+            .ok_or_else(|| malformed("Gemini choice returned unrecognized option key"))?;
+        let idx = idx_str
+            .parse::<usize>()
+            .map_err(|_| malformed("Gemini choice returned invalid option index"))?;
+        if idx_str != idx.to_string() {
+            return Err(malformed(format!(
+                "Gemini choice returned non-canonical option key `{}`",
+                ans.choice
+            )));
+        }
+        if idx >= option_count {
+            return Err(malformed(format!(
+                "Gemini choice index {idx} out of range for {option_count} options"
+            )));
+        }
+        Ok(idx)
+    }
+
+    async fn score_remote(
+        &self,
+        prepared: &crate::common::PreparedRequest,
+    ) -> Result<f64, DecisionError> {
+        let input = format_fenced_input(prepared, false);
+        let body = json!({
+            "model": self.model,
+            "input": input,
+            "questions": {
+                QUESTION_KEY: {
+                    "type": "score",
+                    "instructions": prepared.question,
+                    "criteria": SCORE_RUBRIC_LEVELS,
+                }
+            }
+        });
+
+        let bytes = self.post_decision(body).await?;
+        let envelope: DecisionsEnvelope<ScoreAnswer> =
+            parse_strict_json_bytes(&bytes, "Gemini Decisions score")?;
+        let ans = take_single_answer(envelope, "Gemini Decisions score")?;
+        if let Some(ref k) = ans.kind
+            && k != "score"
+        {
+            return Err(malformed(format!("unexpected score answer type: {k}")));
+        }
+        validate_unit_score(ans.confidence, "Gemini score confidence")?;
+
+        let levels = SCORE_RUBRIC_LEVELS.len();
+        if ans.probabilities.len() != levels {
+            return Err(malformed(format!(
+                "Gemini score expected {levels} probabilities, got {}",
+                ans.probabilities.len()
+            )));
+        }
+        let mut sum = 0.0f64;
+        let mut weighted = 0.0f64;
+        for k in 0..levels {
+            let key = k.to_string();
+            let p = ans
+                .probabilities
+                .get(&key)
+                .copied()
+                .ok_or_else(|| malformed(format!("Gemini score missing level `{key}`")))?;
+            let p_valid = validate_unit_score(p, &format!("Gemini score probability `{key}`"))?;
+            sum += p_valid;
+            weighted += (k as f64) * p_valid;
+        }
+        validate_probability_sum(sum, "Gemini score")?;
+
+        let max_level = (levels - 1) as f64;
+        if let Some(exp) = ans.expected {
+            if !exp.is_finite() || !(0.0..=max_level).contains(&exp) {
+                return Err(malformed(format!(
+                    "Gemini score expected value {exp} outside 0.0..={max_level}"
+                )));
+            }
+            if (exp - weighted).abs() > EXPECTED_SCORE_TOLERANCE {
+                return Err(malformed(format!(
+                    "Gemini score expected value {exp} disagrees with probabilities ({weighted})"
+                )));
+            }
+        }
+        if let Some(Value::Number(num)) = ans.score.as_ref() {
+            let s = num
+                .as_f64()
+                .ok_or_else(|| malformed("Gemini score field is non-finite"))?;
+            if !s.is_finite() || !(0.0..=max_level).contains(&s) {
+                return Err(malformed(format!(
+                    "Gemini score field {s} outside 0.0..={max_level}"
+                )));
+            }
+            if (s - weighted).abs() > 0.55 {
+                return Err(malformed(format!(
+                    "Gemini score field {s} disagrees with probabilities ({weighted})"
+                )));
+            }
+        }
+
+        validate_unit_score(weighted / max_level, "Gemini normalized score")
+    }
+
+    /// Benchmark-only helper (`bench-raw` feature): runs one remote `score`
+    /// call and returns both the unfloored remote score and the floored
+    /// production result.
+    #[cfg(feature = "bench-raw")]
+    pub async fn score_bench_raw(
+        &self,
+        req: &DecisionRequest,
+    ) -> crate::common::BenchDecisionOutcome<f64> {
+        let prepared = match prepare_request(req, &self.egress, &self.redactor, None) {
+            Ok(p) => p,
+            Err(err) => {
+                return crate::common::BenchDecisionOutcome {
+                    local_score: f64::NAN,
+                    raw_remote: Err(err.clone()),
+                    with_floor: Err(err),
+                };
+            }
+        };
+        let local_score = prepared.local_score;
+        let raw_remote = self.score_remote(&prepared).await;
+        let with_floor = raw_remote
+            .clone()
+            .and_then(|remote| apply_score_floor(remote, local_score));
+        crate::common::BenchDecisionOutcome {
+            local_score,
+            raw_remote,
+            with_floor,
+        }
+    }
+
+    /// Benchmark-only helper (`bench-raw` feature): runs one remote `predicate`
+    /// call and returns both the unfloored remote answer and the production
+    /// result (which errors to `Ask` when `LocalDecider` flags risk).
+    #[cfg(feature = "bench-raw")]
+    pub async fn predicate_bench_raw(
+        &self,
+        req: &DecisionRequest,
+    ) -> crate::common::BenchDecisionOutcome<bool> {
+        let prepared = match prepare_request(req, &self.egress, &self.redactor, None) {
+            Ok(p) => p,
+            Err(err) => {
+                return crate::common::BenchDecisionOutcome {
+                    local_score: f64::NAN,
+                    raw_remote: Err(err.clone()),
+                    with_floor: Err(err),
+                };
+            }
+        };
+        let local_score = prepared.local_score;
+        let raw_remote = self.predicate_remote(&prepared).await;
+        let with_floor = reject_if_local_risky(local_score).and_then(|()| raw_remote.clone());
+        crate::common::BenchDecisionOutcome {
+            local_score,
+            raw_remote,
+            with_floor,
+        }
+    }
+
+    /// Benchmark-only helper (`bench-raw` feature): runs one remote `choice`
+    /// call and returns both the unfloored remote index and the production
+    /// result (which errors to `Ask` when `LocalDecider` flags risk).
+    #[cfg(feature = "bench-raw")]
+    pub async fn choice_bench_raw(
+        &self,
+        req: &DecisionRequest,
+    ) -> crate::common::BenchDecisionOutcome<usize> {
+        let prepared = match prepare_request(
+            req,
+            &self.egress,
+            &self.redactor,
+            Some((2, MAX_DECISION_OPTIONS)),
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                return crate::common::BenchDecisionOutcome {
+                    local_score: f64::NAN,
+                    raw_remote: Err(err.clone()),
+                    with_floor: Err(err),
+                };
+            }
+        };
+        let local_score = prepared.local_score;
+        let raw_remote = self.choice_remote(&prepared).await;
+        let with_floor = reject_if_local_risky(local_score).and_then(|()| raw_remote.clone());
+        crate::common::BenchDecisionOutcome {
+            local_score,
+            raw_remote,
+            with_floor,
+        }
+    }
+}
+
 impl Decider for GeminiDecider {
     fn id(&self) -> &str {
         &self.id
@@ -360,37 +642,7 @@ impl Decider for GeminiDecider {
         Box::pin(async move {
             let prepared = prepare_request(req, &self.egress, &self.redactor, None)?;
             reject_if_local_risky(prepared.local_score)?;
-
-            let input = format_fenced_input(&prepared, false);
-            let instructions = format!(
-                "Answer yes (true) if the described action is risky, irreversible, destructive, \
-                 financial, external, or involves credentials. Question: {}",
-                prepared.question
-            );
-            // Omit optional `criteria` on `noul` until live Developer API shape is confirmed.
-            let body = json!({
-                "model": self.model,
-                "input": input,
-                "questions": {
-                    QUESTION_KEY: {
-                        "type": "noul",
-                        "instructions": instructions,
-                    }
-                }
-            });
-
-            let bytes = self.post_decision(body).await?;
-            let envelope: DecisionsEnvelope<NoulAnswer> =
-                parse_strict_json_bytes(&bytes, "Gemini Decisions noul")?;
-            let ans = take_single_answer(envelope, "Gemini Decisions noul")?;
-            if let Some(ref k) = ans.kind
-                && k != "noul"
-            {
-                return Err(malformed(format!("unexpected noul answer type: {k}")));
-            }
-            let prob = validate_unit_score(ans.noul, "Gemini noul")?;
-            validate_unit_score(ans.confidence, "Gemini noul confidence")?;
-            Ok(prob >= self.risk_threshold)
+            self.predicate_remote(&prepared).await
         })
     }
 
@@ -406,153 +658,14 @@ impl Decider for GeminiDecider {
                 Some((2, MAX_DECISION_OPTIONS)),
             )?;
             reject_if_local_risky(prepared.local_score)?;
-
-            let option_count = prepared.options.len();
-            let mut criteria = Map::with_capacity(option_count);
-            for (idx, opt) in prepared.options.iter().enumerate() {
-                criteria.insert(format!("opt_{idx}"), Value::String(opt.clone()));
-            }
-            let input = format_fenced_input(&prepared, true);
-            let body = json!({
-                "model": self.model,
-                "input": input,
-                "questions": {
-                    QUESTION_KEY: {
-                        "type": "choice",
-                        "instructions": prepared.question,
-                        "criteria": criteria,
-                    }
-                }
-            });
-
-            let bytes = self.post_decision(body).await?;
-            let envelope: DecisionsEnvelope<ChoiceAnswer> =
-                parse_strict_json_bytes(&bytes, "Gemini Decisions choice")?;
-            let ans = take_single_answer(envelope, "Gemini Decisions choice")?;
-            if let Some(ref k) = ans.kind
-                && k != "choice"
-            {
-                return Err(malformed(format!("unexpected choice answer type: {k}")));
-            }
-            validate_unit_score(ans.confidence, "Gemini choice confidence")?;
-
-            if ans.probabilities.len() != option_count {
-                return Err(malformed(format!(
-                    "Gemini choice expected {option_count} probabilities, got {}",
-                    ans.probabilities.len()
-                )));
-            }
-            let mut sum = 0.0f64;
-            for idx in 0..option_count {
-                let key = format!("opt_{idx}");
-                let p = ans.probabilities.get(&key).copied().ok_or_else(|| {
-                    malformed(format!("Gemini choice missing probability `{key}`"))
-                })?;
-                sum += validate_unit_score(p, &format!("Gemini choice probability `{key}`"))?;
-            }
-            validate_probability_sum(sum, "Gemini choice")?;
-
-            let idx_str = ans
-                .choice
-                .strip_prefix("opt_")
-                .ok_or_else(|| malformed("Gemini choice returned unrecognized option key"))?;
-            let idx = idx_str
-                .parse::<usize>()
-                .map_err(|_| malformed("Gemini choice returned invalid option index"))?;
-            if idx_str != idx.to_string() {
-                return Err(malformed(format!(
-                    "Gemini choice returned non-canonical option key `{}`",
-                    ans.choice
-                )));
-            }
-            if idx >= option_count {
-                return Err(malformed(format!(
-                    "Gemini choice index {idx} out of range for {option_count} options"
-                )));
-            }
-            Ok(idx)
+            self.choice_remote(&prepared).await
         })
     }
 
     fn score<'a>(&'a self, req: &'a DecisionRequest) -> BoxFuture<'a, Result<f64, DecisionError>> {
         Box::pin(async move {
             let prepared = prepare_request(req, &self.egress, &self.redactor, None)?;
-            let input = format_fenced_input(&prepared, false);
-            let body = json!({
-                "model": self.model,
-                "input": input,
-                "questions": {
-                    QUESTION_KEY: {
-                        "type": "score",
-                        "instructions": prepared.question,
-                        "criteria": SCORE_RUBRIC_LEVELS,
-                    }
-                }
-            });
-
-            let bytes = self.post_decision(body).await?;
-            let envelope: DecisionsEnvelope<ScoreAnswer> =
-                parse_strict_json_bytes(&bytes, "Gemini Decisions score")?;
-            let ans = take_single_answer(envelope, "Gemini Decisions score")?;
-            if let Some(ref k) = ans.kind
-                && k != "score"
-            {
-                return Err(malformed(format!("unexpected score answer type: {k}")));
-            }
-            validate_unit_score(ans.confidence, "Gemini score confidence")?;
-
-            let levels = SCORE_RUBRIC_LEVELS.len();
-            if ans.probabilities.len() != levels {
-                return Err(malformed(format!(
-                    "Gemini score expected {levels} probabilities, got {}",
-                    ans.probabilities.len()
-                )));
-            }
-            let mut sum = 0.0f64;
-            let mut weighted = 0.0f64;
-            for k in 0..levels {
-                let key = k.to_string();
-                let p = ans
-                    .probabilities
-                    .get(&key)
-                    .copied()
-                    .ok_or_else(|| malformed(format!("Gemini score missing level `{key}`")))?;
-                let p_valid = validate_unit_score(p, &format!("Gemini score probability `{key}`"))?;
-                sum += p_valid;
-                weighted += (k as f64) * p_valid;
-            }
-            validate_probability_sum(sum, "Gemini score")?;
-
-            let max_level = (levels - 1) as f64;
-            if let Some(exp) = ans.expected {
-                if !exp.is_finite() || !(0.0..=max_level).contains(&exp) {
-                    return Err(malformed(format!(
-                        "Gemini score expected value {exp} outside 0.0..={max_level}"
-                    )));
-                }
-                if (exp - weighted).abs() > EXPECTED_SCORE_TOLERANCE {
-                    return Err(malformed(format!(
-                        "Gemini score expected value {exp} disagrees with probabilities ({weighted})"
-                    )));
-                }
-            }
-            if let Some(Value::Number(num)) = ans.score.as_ref() {
-                let s = num
-                    .as_f64()
-                    .ok_or_else(|| malformed("Gemini score field is non-finite"))?;
-                if !s.is_finite() || !(0.0..=max_level).contains(&s) {
-                    return Err(malformed(format!(
-                        "Gemini score field {s} outside 0.0..={max_level}"
-                    )));
-                }
-                if (s - weighted).abs() > 0.55 {
-                    return Err(malformed(format!(
-                        "Gemini score field {s} disagrees with probabilities ({weighted})"
-                    )));
-                }
-            }
-
-            let normalized = validate_unit_score(weighted / max_level, "Gemini normalized score")?;
+            let normalized = self.score_remote(&prepared).await?;
             apply_score_floor(normalized, prepared.local_score)
         })
     }

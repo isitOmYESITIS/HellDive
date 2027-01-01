@@ -193,6 +193,128 @@ impl StructuredDecider {
                 ),
             })?
     }
+    async fn predicate_remote(
+        &self,
+        prepared: &crate::common::PreparedRequest,
+    ) -> Result<bool, DecisionError> {
+        let prompt = format_fenced_input(prepared, false);
+        let raw = self.invoke_provider(SYSTEM_PREDICATE, prompt).await?;
+        let parsed: PredicateReply = parse_strict_json_str(&raw, "structured predicate")?;
+        Ok(parsed.answer)
+    }
+
+    async fn choice_remote(
+        &self,
+        prepared: &crate::common::PreparedRequest,
+    ) -> Result<usize, DecisionError> {
+        let prompt = format_fenced_input(prepared, true);
+        let raw = self.invoke_provider(SYSTEM_CHOICE, prompt).await?;
+        let parsed: ChoiceReply = parse_strict_json_str(&raw, "structured choice")?;
+        validate_choice_index(parsed.index, prepared.options.len())
+    }
+
+    async fn score_remote(
+        &self,
+        prepared: &crate::common::PreparedRequest,
+    ) -> Result<f64, DecisionError> {
+        let prompt = format_fenced_input(prepared, false);
+        let raw = self.invoke_provider(SYSTEM_SCORE, prompt).await?;
+        let parsed: ScoreReply = parse_strict_json_str(&raw, "structured score")?;
+        validate_unit_score(parsed.score, "structured score")
+    }
+
+    /// Benchmark-only helper (`bench-raw` feature): runs one remote `score`
+    /// request and returns both the unfloored remote score and the floored
+    /// production result.
+    #[cfg(feature = "bench-raw")]
+    pub async fn score_bench_raw(
+        &self,
+        req: &DecisionRequest,
+    ) -> crate::common::BenchDecisionOutcome<f64> {
+        let prepared = match prepare_request(req, &self.config.egress, &self.config.redactor, None)
+        {
+            Ok(p) => p,
+            Err(err) => {
+                return crate::common::BenchDecisionOutcome {
+                    local_score: f64::NAN,
+                    raw_remote: Err(err.clone()),
+                    with_floor: Err(err),
+                };
+            }
+        };
+        let local_score = prepared.local_score;
+        let raw_remote = self.score_remote(&prepared).await;
+        let with_floor = raw_remote
+            .clone()
+            .and_then(|remote| apply_score_floor(remote, local_score));
+        crate::common::BenchDecisionOutcome {
+            local_score,
+            raw_remote,
+            with_floor,
+        }
+    }
+
+    /// Benchmark-only helper (`bench-raw` feature): runs one remote `predicate`
+    /// request and returns both the unfloored remote answer and the production
+    /// result (which errors to `Ask` when `LocalDecider` flags risk).
+    #[cfg(feature = "bench-raw")]
+    pub async fn predicate_bench_raw(
+        &self,
+        req: &DecisionRequest,
+    ) -> crate::common::BenchDecisionOutcome<bool> {
+        let prepared = match prepare_request(req, &self.config.egress, &self.config.redactor, None)
+        {
+            Ok(p) => p,
+            Err(err) => {
+                return crate::common::BenchDecisionOutcome {
+                    local_score: f64::NAN,
+                    raw_remote: Err(err.clone()),
+                    with_floor: Err(err),
+                };
+            }
+        };
+        let local_score = prepared.local_score;
+        let raw_remote = self.predicate_remote(&prepared).await;
+        let with_floor = reject_if_local_risky(local_score).and_then(|()| raw_remote.clone());
+        crate::common::BenchDecisionOutcome {
+            local_score,
+            raw_remote,
+            with_floor,
+        }
+    }
+
+    /// Benchmark-only helper (`bench-raw` feature): runs one remote `choice`
+    /// request and returns both the unfloored remote index and the production
+    /// result (which errors to `Ask` when `LocalDecider` flags risk).
+    #[cfg(feature = "bench-raw")]
+    pub async fn choice_bench_raw(
+        &self,
+        req: &DecisionRequest,
+    ) -> crate::common::BenchDecisionOutcome<usize> {
+        let prepared = match prepare_request(
+            req,
+            &self.config.egress,
+            &self.config.redactor,
+            Some((1, MAX_DECISION_OPTIONS)),
+        ) {
+            Ok(p) => p,
+            Err(err) => {
+                return crate::common::BenchDecisionOutcome {
+                    local_score: f64::NAN,
+                    raw_remote: Err(err.clone()),
+                    with_floor: Err(err),
+                };
+            }
+        };
+        let local_score = prepared.local_score;
+        let raw_remote = self.choice_remote(&prepared).await;
+        let with_floor = reject_if_local_risky(local_score).and_then(|()| raw_remote.clone());
+        crate::common::BenchDecisionOutcome {
+            local_score,
+            raw_remote,
+            with_floor,
+        }
+    }
 }
 
 impl Decider for StructuredDecider {
@@ -207,10 +329,7 @@ impl Decider for StructuredDecider {
         Box::pin(async move {
             let prepared = prepare_request(req, &self.config.egress, &self.config.redactor, None)?;
             reject_if_local_risky(prepared.local_score)?;
-            let prompt = format_fenced_input(&prepared, false);
-            let raw = self.invoke_provider(SYSTEM_PREDICATE, prompt).await?;
-            let parsed: PredicateReply = parse_strict_json_str(&raw, "structured predicate")?;
-            Ok(parsed.answer)
+            self.predicate_remote(&prepared).await
         })
     }
 
@@ -226,20 +345,14 @@ impl Decider for StructuredDecider {
                 Some((1, MAX_DECISION_OPTIONS)),
             )?;
             reject_if_local_risky(prepared.local_score)?;
-            let prompt = format_fenced_input(&prepared, true);
-            let raw = self.invoke_provider(SYSTEM_CHOICE, prompt).await?;
-            let parsed: ChoiceReply = parse_strict_json_str(&raw, "structured choice")?;
-            validate_choice_index(parsed.index, prepared.options.len())
+            self.choice_remote(&prepared).await
         })
     }
 
     fn score<'a>(&'a self, req: &'a DecisionRequest) -> BoxFuture<'a, Result<f64, DecisionError>> {
         Box::pin(async move {
             let prepared = prepare_request(req, &self.config.egress, &self.config.redactor, None)?;
-            let prompt = format_fenced_input(&prepared, false);
-            let raw = self.invoke_provider(SYSTEM_SCORE, prompt).await?;
-            let parsed: ScoreReply = parse_strict_json_str(&raw, "structured score")?;
-            let remote = validate_unit_score(parsed.score, "structured score")?;
+            let remote = self.score_remote(&prepared).await?;
             apply_score_floor(remote, prepared.local_score)
         })
     }

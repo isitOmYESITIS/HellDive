@@ -144,6 +144,16 @@ pub(crate) struct PreparedRequest {
     pub(crate) local_score: f64,
 }
 
+/// Dual benchmark outcome produced from a single remote call when the
+/// default-OFF `bench-raw` Cargo feature is enabled.
+#[cfg(feature = "bench-raw")]
+#[derive(Debug, Clone)]
+pub struct BenchDecisionOutcome<T> {
+    pub local_score: f64,
+    pub raw_remote: Result<T, DecisionError>,
+    pub with_floor: Result<T, DecisionError>,
+}
+
 /// Runs egress check, rejects empty context/question, computes the local
 /// safety floor in-process, redacts all outbound text, and strips fence tags.
 pub(crate) fn prepare_request(
