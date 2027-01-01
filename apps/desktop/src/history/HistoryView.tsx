@@ -69,7 +69,7 @@ export function HistoryView(props: {
       }
     >
       {/* Sidebar */}
-      <aside class="flex w-[228px] shrink-0 flex-col border-r border-[var(--hd-hairline)] bg-hd-sunken">
+      <aside class="flex w-[228px] shrink-0 flex-col border-r border-white/[0.06] bg-black/20">
         <Show when={props.onBackToSettings}>
           <div class="px-[10px] pt-[10px]">
             <button
@@ -112,10 +112,10 @@ export function HistoryView(props: {
                           type="button"
                           aria-current={active() ? "true" : undefined}
                           onClick={() => setSelectedId(item.id)}
-                          class={`flex h-[38px] w-full items-center gap-[8px] rounded-[6px] px-[8px] text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
+                          class={`flex h-[38px] w-full items-center gap-[8px] rounded-[10px] px-[9px] text-left transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-hd-canopy/70 ${
                             active()
-                              ? "bg-hd-elevated text-hd-ink"
-                              : "text-hd-ink2 hover:bg-hd-hover/50 hover:text-hd-ink"
+                              ? "bg-white/[0.1] text-hd-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                              : "text-hd-ink2 hover:bg-white/[0.05] hover:text-hd-ink"
                           }`}
                         >
                           <StepGlyph status={item.status === "done" ? "done" : "failed"} />
@@ -142,7 +142,7 @@ export function HistoryView(props: {
       </aside>
 
       {/* Detail Pane */}
-      <main class="flex-1 overflow-y-auto bg-hd-surface p-[22px]">
+      <main class="min-h-0 flex-1 overflow-y-auto p-[22px]">
         <Show
           when={selected()}
           fallback={
@@ -178,7 +178,7 @@ export function HistoryView(props: {
                 </div>
 
                 <Show when={item().notes && item().notes!.length > 0}>
-                  <div class="rounded-[7px] border border-[var(--hd-hairline)] bg-hd-sunken p-[11px] text-[11.5px] text-hd-ink2">
+                  <div class="rounded-[12px] bg-white/[0.04] p-[12px] text-[11.5px] text-hd-ink2 ring-1 ring-white/[0.06]">
                     {item().notes!.join(" ")}
                   </div>
                 </Show>

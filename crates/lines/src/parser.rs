@@ -321,16 +321,25 @@ pub struct LineParser<S: TypedTextSink> {
     sink: S,
     buffer: String,
     discarding_long_line: bool,
+    private_mode: bool,
 }
 
 impl<S: TypedTextSink> LineParser<S> {
     /// Creates a new incremental line parser bound to `sink`.
     #[must_use]
     pub fn new(sink: S) -> Self {
+        Self::with_private_mode(sink, false)
+    }
+
+    /// Creates a new incremental line parser with explicit Private-mode rules
+    /// (for example blocking `mailto:` targets inside `open`).
+    #[must_use]
+    pub fn with_private_mode(sink: S, private_mode: bool) -> Self {
         Self {
             sink,
             buffer: String::new(),
             discarding_long_line: false,
+            private_mode,
         }
     }
 
@@ -376,7 +385,11 @@ impl<S: TypedTextSink> LineParser<S> {
 
             self.buffer.push_str(segment);
             let line = self.buffer.trim_end_matches('\r');
-            outcomes.push(parse_line(line, &mut self.sink));
+            outcomes.push(parse_line_with_options(
+                line,
+                &mut self.sink,
+                self.private_mode,
+            ));
             self.buffer.clear();
         }
 
@@ -409,7 +422,7 @@ impl<S: TypedTextSink> LineParser<S> {
         }
 
         let line = self.buffer.trim_end_matches('\r');
-        let result = parse_line(line, &mut self.sink);
+        let result = parse_line_with_options(line, &mut self.sink, self.private_mode);
         self.buffer.clear();
         Some(result)
     }
@@ -480,6 +493,15 @@ pub fn parse_line<S: TypedTextSink + ?Sized>(
     line: &str,
     sink: &mut S,
 ) -> Result<LineOutcome, ParseError> {
+    parse_line_with_options(line, sink, false)
+}
+
+/// Parses a single line leniently with explicit `private_mode` enforcement.
+pub fn parse_line_with_options<S: TypedTextSink + ?Sized>(
+    line: &str,
+    sink: &mut S,
+    private_mode: bool,
+) -> Result<LineOutcome, ParseError> {
     let raw_trimmed = line.trim();
     if raw_trimmed.is_empty() {
         return Ok(LineOutcome::Empty);
@@ -530,7 +552,7 @@ pub fn parse_line<S: TypedTextSink + ?Sized>(
         "task" => parse_task(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
         "note" => parse_quoted_only(rest, "note", true)
             .map(|text| (Command::Note { text }, RedactedSource::raw(raw_trimmed))),
-        "open" => parse_open(rest).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
+        "open" => parse_open(rest, private_mode).map(|cmd| (cmd, RedactedSource::raw(raw_trimmed))),
         "ink" => {
             let (sub_raw, sub_rest) = split_verb(rest.trim_start()).unwrap_or(("", ""));
             let sub_lower = sub_raw.to_ascii_lowercase();
@@ -1092,9 +1114,9 @@ fn parse_quoted_or_rest(
     Ok(Some(tail.to_owned()))
 }
 
-fn parse_open(rest: &str) -> Result<Command, ParseError> {
+fn parse_open(rest: &str, private_mode: bool) -> Result<Command, ParseError> {
     let raw = parse_quoted_only(rest, "open", true)?;
-    let target = validate_open_target(&raw, false).map_err(ParseError::InvalidOpen)?;
+    let target = validate_open_target(&raw, private_mode).map_err(ParseError::InvalidOpen)?;
     Ok(Command::Open { target })
 }
 

@@ -12,13 +12,15 @@ name = "helldive"
 path = "src/main.rs"
 
 [dependencies]
-helldive-audio = { version = "0.1.0", path = "../audio" }
+helldive-audio = { version = "0.1.0", path = "../audio", features = ["cloud-stt"] }
 helldive-brain = { version = "0.1.0", path = "../brain" }
 helldive-config = { version = "0.1.0", path = "../config" }
 helldive-decide = { version = "0.1.0", path = "../decide" }
+helldive-gate = { version = "0.1.0", path = "../gate" }
 helldive-privacy = { version = "0.1.0", path = "../privacy" }
 helldive-protocol = { version = "0.1.0", path = "../protocol" }
 helldive-providers = { version = "0.1.0", path = "../providers" }
+helldive-server = { version = "0.1.0", path = "../server" }
 helldive-storage = { version = "0.1.0", path = "../storage" }
 helldive-win-backend = { version = "0.1.0", path = "../win-backend" }
 serde_json.workspace = true

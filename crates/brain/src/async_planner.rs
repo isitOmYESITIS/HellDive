@@ -18,8 +18,14 @@
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use helldive_gate::{ActionKind, GateConfig, GateInput, GateReason, RiskInput, Verdict, evaluate};
-use helldive_lines::{Command, LineOutcome, LineParser, TypedTextSink, check_guide_command};
+use helldive_gate::{
+    ActionKind, EvalContext, GateConfig, GateInput, GateReason, RiskInput, SendHistory, Verdict,
+    evaluate_fast_path, evaluate_with_context,
+};
+use helldive_lines::{
+    Command, DrawLimiter, InstantCommand, LineOutcome, LineParser, OpenTarget, TypedTextSink,
+    check_guide_command, check_guide_instant, is_known_browser,
+};
 use helldive_privacy::{SharedRedactor, TypedTextKind};
 use helldive_protocol::session::Mode;
 use helldive_protocol::traits::{
@@ -178,6 +184,83 @@ fn is_noop_check_candidate(command: &Command) -> bool {
     }
 }
 
+fn open_target_str(target: &OpenTarget) -> String {
+    match target {
+        OpenTarget::Url(u) | OpenTarget::Mailto(u) | OpenTarget::AppOrFolder(u) => u.clone(),
+    }
+}
+
+/// Evaluates an [`InstantCommand`] through the exhaustive Guide allowlist and
+/// safety gate (never bypassing `Guide`, `Deny`, or `Ask`).
+#[must_use]
+pub fn check_instant_command_safety(
+    mode: Mode,
+    command: &InstantCommand,
+    frontmost_exe: Option<&str>,
+    gate_cfg: GateConfig,
+    ctx: &EvalContext,
+) -> Verdict {
+    if mode == Mode::Guide && check_guide_instant(command).is_err() {
+        return Verdict::Deny {
+            reason: GateReason {
+                rule_id: "guide_instant_blocked",
+                message: "instant command is not permitted in Guide mode",
+            },
+        };
+    }
+
+    let action = match command {
+        InstantCommand::Press { keys } => ActionKind::KeyChord {
+            keys: keys.iter().map(|k| k.canonical.to_owned()).collect(),
+            ax_focus_is_text_input: true,
+            frontmost_exe: frontmost_exe.map(str::to_owned),
+        },
+        InstantCommand::Type { text } => ActionKind::TypeText {
+            text: text.as_str().to_owned(),
+            in_drive_mode: mode == Mode::Drive,
+            ax_focus_is_text_input: true,
+            frontmost_exe: frontmost_exe.map(str::to_owned),
+        },
+        InstantCommand::Open { target } => ActionKind::Open {
+            target: open_target_str(target),
+            private_mode: false,
+            in_shared_browser: frontmost_exe.is_some_and(is_known_browser),
+        },
+        InstantCommand::Scroll(_)
+        | InstantCommand::Again
+        | InstantCommand::More
+        | InstantCommand::ClickAtCursor { .. }
+        | InstantCommand::NextTab
+        | InstantCommand::PreviousTab
+        | InstantCommand::ZoomIn
+        | InstantCommand::ZoomOut
+        | InstantCommand::BrowserFind
+        | InstantCommand::BrowserBack
+        | InstantCommand::BrowserForward
+        | InstantCommand::BrowserReload
+        | InstantCommand::BrowserNewTab
+        | InstantCommand::BrowserUndo => ActionKind::Click,
+    };
+
+    let input = GateInput {
+        action,
+        element: None,
+        risk: RiskInput::Score(0.0),
+        parse_failed: false,
+        is_run_box: false,
+        window_title: None,
+        config: gate_cfg,
+    };
+    if gate_cfg.risk_fast_path {
+        let fast = evaluate_fast_path(&input, ctx);
+        if fast.is_allowed() {
+            return fast;
+        }
+    }
+    evaluate_with_context(&input, ctx)
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn evaluate_command_async(
     command: &Command,
     redacted_source: &str,
@@ -186,7 +269,11 @@ async fn evaluate_command_async(
     gate_cfg: GateConfig,
     risk_timeout_ms: u64,
     in_drive_mode: bool,
+    private_mode: bool,
+    send_history: &SendHistory,
+    now_ms: u64,
 ) -> (Option<f64>, Verdict) {
+    let in_shared_browser = private_mode && target_exe.is_some_and(is_known_browser);
     let (action, decision_context) = match command {
         Command::Type { text } | Command::ElType { text, .. } => (
             ActionKind::TypeText {
@@ -209,6 +296,25 @@ async fn evaluate_command_async(
                 format!("press {joined}"),
             )
         }
+        Command::HoldKey { key } => (
+            ActionKind::HoldKey {
+                key: key.canonical.to_owned(),
+                ax_focus_is_text_input: true,
+                frontmost_exe: target_exe.map(str::to_owned),
+            },
+            format!("hold {}", key.canonical),
+        ),
+        Command::Open { target } => {
+            let raw = open_target_str(target);
+            (
+                ActionKind::Open {
+                    target: raw.clone(),
+                    private_mode,
+                    in_shared_browser,
+                },
+                format!("open {raw}"),
+            )
+        }
         Command::HoldMouse { .. } | Command::Drag { .. } => (
             ActionKind::MouseHoldOrDrag {
                 in_signature_task: false,
@@ -223,11 +329,35 @@ async fn evaluate_command_async(
         _ => (ActionKind::Click, redacted_source.to_owned()),
     };
 
+    let eval_ctx = EvalContext {
+        now_ms: Some(now_ms),
+        send_history: Some(send_history.clone()),
+        current_destination: target_exe.map(|e| e.to_ascii_lowercase()),
+        current_content_hash: None,
+        is_send_action: false,
+        fast_path: None,
+    };
+
     let dreq = DecisionRequest {
         question: "Is this action irreversible or dangerous?".to_owned(),
         context: decision_context,
         options: vec!["allow".to_owned(), "ask".to_owned(), "deny".to_owned()],
     };
+
+    if gate_cfg.risk_fast_path {
+        let fp_input = GateInput {
+            action: action.clone(),
+            element: None,
+            risk: RiskInput::Missing,
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: gate_cfg,
+        };
+        if evaluate_fast_path(&fp_input, &eval_ctx).is_allowed() {
+            return (None, Verdict::Allow);
+        }
+    }
 
     let timeout = Duration::from_millis(risk_timeout_ms.max(1));
     let (risk_score, risk_input) = match tokio::time::timeout(timeout, decider.score(&dreq)).await {
@@ -252,15 +382,18 @@ async fn evaluate_command_async(
     ) {
         Verdict::Allow
     } else {
-        evaluate(&GateInput {
-            action,
-            element: None,
-            risk: risk_input,
-            parse_failed: false,
-            is_run_box: false,
-            window_title: None,
-            config: gate_cfg,
-        })
+        evaluate_with_context(
+            &GateInput {
+                action,
+                element: None,
+                risk: risk_input,
+                parse_failed: false,
+                is_run_box: false,
+                window_title: None,
+                config: gate_cfg,
+            },
+            &eval_ctx,
+        )
     };
 
     let invalid_score = matches!(
@@ -378,6 +511,10 @@ pub async fn run_session_async(
         DEFAULT_HEARTBEAT_MS,
     );
     let mut guards = LoopGuards::new();
+    let mut draw_limiter = DrawLimiter::new();
+    let send_history = SendHistory::default();
+    let private_mode =
+        config.capture == helldive_protocol::session::Capture::App || config.target_app.is_some();
     let mut turns = Vec::new();
     let mut next_cmd_id = 1u32;
     let mut total_typed_redacted = 0usize;
@@ -397,6 +534,7 @@ pub async fn run_session_async(
     };
 
     for turn in 1..=config.max_turns {
+        draw_limiter.begin_turn();
         if session_start.elapsed() >= max_duration {
             stop_reason = StopReason::Timeout {
                 max_seconds: config.max_seconds,
@@ -472,10 +610,13 @@ pub async fn run_session_async(
         };
 
         let mut guard = StreamGuard::new();
-        let mut parser = LineParser::new(AsyncRedactingSink {
-            redactor: deps.redactor,
-            count: 0,
-        });
+        let mut parser = LineParser::with_private_mode(
+            AsyncRedactingSink {
+                redactor: deps.redactor,
+                count: 0,
+            },
+            private_mode,
+        );
         let mut parsed_items: Vec<Result<helldive_lines::ParsedLine, String>> = Vec::new();
         let mut prose_lines = 0usize;
         let mut duplicate_chunks_dropped = 0usize;
@@ -650,6 +791,18 @@ pub async fn run_session_async(
                             },
                         },
                     )
+                } else if let Command::Draw(ref draw_cmd) = parsed.command
+                    && draw_limiter.check_and_record(draw_cmd, now_ms()).is_err()
+                {
+                    (
+                        None,
+                        Verdict::Deny {
+                            reason: GateReason {
+                                rule_id: "draw_limit_exceeded",
+                                message: "draw command exceeded brain-side safety limit",
+                            },
+                        },
+                    )
                 } else {
                     evaluate_command_async(
                         &parsed.command,
@@ -659,6 +812,9 @@ pub async fn run_session_async(
                         config.gate,
                         config.risk_timeout_ms,
                         config.mode == Mode::Drive,
+                        private_mode,
+                        &send_history,
+                        now_ms(),
                     )
                     .await
                 };
@@ -1561,5 +1717,17 @@ mod tests {
             }
         );
         assert_eq!(report.turns.len(), 1);
+    }
+
+    #[test]
+    fn instant_command_safety_blocks_guide_mode() {
+        let verdict = super::check_instant_command_safety(
+            Mode::Guide,
+            &InstantCommand::BrowserReload,
+            Some("chrome.exe"),
+            GateConfig::default(),
+            &EvalContext::default(),
+        );
+        assert!(verdict.is_denied());
     }
 }
