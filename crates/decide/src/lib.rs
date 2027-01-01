@@ -23,12 +23,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bench;
 pub mod common;
 pub mod fake;
 pub mod gemini;
 pub mod local;
 pub mod structured;
 
+#[cfg(feature = "bench-raw")]
+pub use common::BenchDecisionOutcome;
 pub use common::{
     DEFAULT_DECISION_TIMEOUT, DeciderEgress, DeciderEndpoint, MAX_DECISION_OPTIONS,
     MAX_DECISION_RESPONSE_BYTES, UNTRUSTED_CONTEXT_CLOSE, UNTRUSTED_CONTEXT_OPEN,
