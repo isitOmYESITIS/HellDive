@@ -163,11 +163,6 @@ const BLOCKED_OPEN_APPS: &[&str] = &[
     "zsh",
 ];
 
-const MODIFIER_KEYS: &[&str] = &[
-    "ctrl", "control", "lctrl", "rctrl", "shift", "lshift", "rshift", "alt", "menu", "lalt",
-    "ralt", "win", "lwin", "rwin", "super", "meta", "windows", "cmd", "command",
-];
-
 const OPEN_EXEC_EXTENSIONS: &[&str] = &[
     ".exe", ".com", ".bat", ".cmd", ".ps1", ".msc", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
     ".hta", ".cpl", ".scr", ".lnk", ".pif", ".msi", ".msp",
@@ -1390,7 +1385,7 @@ fn check_layer2(
                     return chord_v;
                 }
                 verdict = combine(verdict, chord_v);
-                if expanded.iter().any(|k| MODIFIER_KEYS.contains(&k.as_str())) {
+                if expanded.iter().any(|k| canonical_key_token(k).1) {
                     verdict = combine(
                         verdict,
                         ask(
@@ -1481,17 +1476,16 @@ fn check_key_chord(
     config: &GateConfig,
 ) -> Verdict {
     let mut verdict = Verdict::Allow;
-    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
-    let has = |name: &str| lower.iter().any(|k| k == name);
+    let parsed: Vec<(String, bool)> = keys.iter().map(|k| canonical_key_token(k)).collect();
+    let has = |name: &str| parsed.iter().any(|(k, _)| k == name);
     let has_any = |names: &[&str]| names.iter().any(|n| has(n));
 
-    let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl"]);
+    let has_ctrl = has_any(&["ctrl", "lctrl", "rctrl"]);
     let has_shift = has_any(&["shift", "lshift", "rshift"]);
-    let has_alt = has_any(&["alt", "menu", "lalt", "ralt"]);
-    let has_win = has_any(&["win", "lwin", "rwin", "super", "meta", "windows"]);
-    let has_cmd = has_any(&["cmd", "command"]);
-    let has_del = has_any(&["del", "delete"]);
-    let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
+    let has_alt = has_any(&["alt", "lalt", "ralt"]);
+    let has_win = has_any(&["win", "lwin", "rwin"]);
+    let has_del = has("delete");
+    let has_enter = has("enter");
 
     if has_ctrl && has_alt && has_del {
         return deny("win.system_chord_blocked", "Blocked Ctrl+Alt+Del chord.");
@@ -1505,7 +1499,7 @@ fn check_key_chord(
                 "Shift+Delete permanently deletes without Recycle Bin and always requires confirmation.",
             ),
         );
-    } else if has_del && lower.len() == 1 && target != TargetKind::PlainTextEditor {
+    } else if has_del && parsed.len() == 1 && target != TargetKind::PlainTextEditor {
         verdict = combine(
             verdict,
             ask(
@@ -1515,7 +1509,7 @@ fn check_key_chord(
         );
     }
 
-    if (has_ctrl || has_cmd) && has_enter {
+    if has_ctrl && has_enter {
         verdict = combine(
             verdict,
             ask(
@@ -1527,7 +1521,7 @@ fn check_key_chord(
 
     if (has_alt && has("f4"))
         || (has_ctrl && has("f4"))
-        || ((has_ctrl || has_cmd || has_win) && has_any(&["w", "q"]))
+        || ((has_ctrl || has_win) && has_any(&["w", "q"]))
     {
         verdict = combine(
             verdict,
@@ -1558,8 +1552,8 @@ fn check_key_chord(
         );
     }
 
-    let is_single_enter = lower.len() == 1 && has_enter;
-    let is_ctrl_m_or_j = lower.len() == 2 && (has_ctrl || has_cmd) && has_any(&["m", "j"]);
+    let is_single_enter = parsed.len() == 1 && has_enter;
+    let is_ctrl_m_or_j = parsed.len() == 2 && has_ctrl && has_any(&["m", "j"]);
     let is_enter_equiv = is_single_enter || is_ctrl_m_or_j;
 
     if target == TargetKind::CommandContext {
@@ -1573,9 +1567,9 @@ fn check_key_chord(
             );
         }
 
-        let is_paste = (lower.len() == 2 && (has_ctrl || has_cmd) && has("v"))
-            || (lower.len() == 3 && (has_ctrl || has_cmd) && has_shift && has("v"))
-            || (lower.len() == 2 && has_shift && has_any(&["insert", "ins"]));
+        let is_paste = (parsed.len() == 2 && has_ctrl && has("v"))
+            || (parsed.len() == 3 && has_ctrl && has_shift && has("v"))
+            || (parsed.len() == 2 && has_shift && has("insert"));
         if is_paste {
             verdict = combine(
                 verdict,
@@ -1586,9 +1580,8 @@ fn check_key_chord(
             );
         }
 
-        let is_history = (lower.len() == 1
-            && has_any(&["up", "arrowup", "down", "arrowdown", "f7", "f8"]))
-            || (lower.len() == 2 && (has_ctrl || has_cmd) && has("r"));
+        let is_history = (parsed.len() == 1 && has_any(&["up", "down", "f7", "f8"]))
+            || (parsed.len() == 2 && has_ctrl && has("r"));
         if is_history {
             verdict = combine(
                 verdict,
@@ -1732,6 +1725,20 @@ fn normalize_key_token(raw: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Resolves a key token through the single shared alias table in `helldive-lines`.
+/// Returns `(canonical_name, is_modifier)`, falling back to the cleaned raw
+/// token when unrecognized so unknown tokens are never silently dropped.
+fn canonical_key_token(raw: &str) -> (String, bool) {
+    let cleaned = normalize_key_token(raw);
+    if cleaned.is_empty() {
+        return (cleaned, false);
+    }
+    match helldive_lines::parse_single_key(&cleaned) {
+        Ok(mapped) => (mapped.canonical.to_owned(), mapped.is_modifier),
+        Err(_) => (cleaned, false),
+    }
+}
+
 fn expand_hold_keys(raw: &str) -> Vec<String> {
     let cleaned = normalize_key_token(raw);
     if cleaned.is_empty() {
@@ -1872,19 +1879,19 @@ fn is_key_chord_send_candidate(
     ax_focus_is_text_input: bool,
     target: TargetKind,
 ) -> bool {
-    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
-    let has = |name: &str| lower.iter().any(|k| k == name);
+    let parsed: Vec<(String, bool)> = keys.iter().map(|k| canonical_key_token(k)).collect();
+    let has = |name: &str| parsed.iter().any(|(k, _)| k == name);
     let has_any = |names: &[&str]| names.iter().any(|n| has(n));
-    let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl", "cmd", "command"]);
-    let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
-    let is_ctrl_m_or_j = lower.len() == 2 && has_ctrl && has_any(&["m", "j"]);
+    let has_ctrl = has_any(&["ctrl", "lctrl", "rctrl"]);
+    let has_enter = has("enter");
+    let is_ctrl_m_or_j = parsed.len() == 2 && has_ctrl && has_any(&["m", "j"]);
 
     if has_ctrl && has_enter {
         return true;
     }
     target == TargetKind::TextApp
         && ax_focus_is_text_input
-        && ((lower.len() == 1 && has_enter) || is_ctrl_m_or_j)
+        && ((parsed.len() == 1 && has_enter) || is_ctrl_m_or_j)
 }
 
 fn check_repeat_send(ctx: &EvalContext, window_ms: Option<u64>) -> Verdict {

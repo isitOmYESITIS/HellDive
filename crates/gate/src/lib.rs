@@ -1639,4 +1639,92 @@ mod tests {
         assert!(evaluate(&hold(Some("notepad.exe"), "numpad+")).is_allowed());
         assert!(evaluate(&hold(Some("notepad.exe"), "+")).is_allowed());
     }
+
+    #[test]
+    fn h1_all_lines_modifier_aliases_are_enforced_in_key_chords_and_hold_key() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+        let hold = |key: &str| GateInput {
+            action: ActionKind::HoldKey {
+                key: key.to_owned(),
+                ax_focus_is_text_input: true,
+                frontmost_exe: Some("notepad.exe".to_owned()),
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+
+        // Every modifier alias accepted by helldive_lines::parse_single_key must Ask on HoldKey.
+        for alias in [
+            "ctl",
+            "leftctrl",
+            "lcontrol",
+            "rightctrl",
+            "rcontrol",
+            "leftshift",
+            "rightshift",
+            "option",
+            "opt",
+            "leftalt",
+            "lmenu",
+            "rightalt",
+            "rmenu",
+            "altgr",
+            "leftwin",
+            "rightwin",
+        ] {
+            assert!(
+                evaluate(&hold(alias)).requires_confirmation(),
+                "HoldKey `{alias}` should require confirmation"
+            );
+        }
+
+        // Ctrl+Alt+Del via missing aliases must Deny.
+        assert!(
+            evaluate(&key_in_exe(
+                Some("notepad.exe"),
+                &["ctl", "alt", "del"],
+                false
+            ))
+            .is_denied()
+        );
+        assert!(
+            evaluate(&key_in_exe(
+                Some("notepad.exe"),
+                &["leftctrl", "option", "delete"],
+                false
+            ))
+            .is_denied()
+        );
+        // Shift+Delete, Ctrl+Enter, Ctrl+V in cmd.exe, Win+R, Alt+F4 via missing aliases must Ask.
+        assert!(
+            evaluate(&key_in_exe(
+                Some("cmd.exe"),
+                &["leftshift", "delete"],
+                false
+            ))
+            .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("chrome.exe"), &["ctl", "enter"], true))
+                .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("cmd.exe"), &["ctl", "v"], false)).requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("notepad.exe"), &["leftwin", "r"], false))
+                .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("notepad.exe"), &["option", "f4"], false))
+                .requires_confirmation()
+        );
+    }
 }
