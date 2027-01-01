@@ -86,13 +86,28 @@ pub(crate) static CREDENTIAL_TERM_RE: LazyLock<Regex> = LazyLock::new(|| {
     .expect("valid static regex")
 });
 
-// Lookaround pattern using `fancy-regex` so `"add to cart"` does not trigger
-// payment confirmation even when paired with payment phrasing nearby.
+// Exact `"add to cart"` exclusion (linear-time) paired with the payment verb
+// matcher below. Replacing only `\badd\s+to\s+cart\b` avoids blanket
+// lookarounds such as `(?<!add to )...(?!\s+to\s+cart)` that suppressed real
+// payment verbs (`"add to pay 50"`, `"pay to cart 50"`, `"transfer to cart"`).
+pub(crate) static ADD_TO_CART_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\badd\s+to\s+cart\b").expect("valid static regex"));
+
 pub(crate) static PAY_TERM_EXCLUDING_CART_RE: LazyLock<FancyRegex> = LazyLock::new(|| {
     build_fancy(
-        r"(?<!add to )\b(?:pay|payment|buy|purchase|checkout|place order|order|subscribe|charge|transfer|withdraw|deposit|donate|refund|tip|billing|invoice)\b(?!\s+to\s+cart)",
+        r"\b(?:pay|payment|buy|purchase|checkout|place order|order|subscribe|charge|transfer|withdraw|deposit|donate|refund|tip|billing|invoice)\b",
     )
 });
+
+/// Matches payment terms after removing only exact `\badd\s+to\s+cart\b`
+/// phrases, failing closed to `Err(GateReason)` on regex engine errors.
+pub(crate) fn matches_pay_term(text: &str) -> Result<bool, GateReason> {
+    if !ADD_TO_CART_RE.is_match(text) {
+        return fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, text);
+    }
+    let stripped = ADD_TO_CART_RE.replace_all(text, " ");
+    fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, &stripped)
+}
 
 pub(crate) static SAFE_BACKOUT_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(?:cancel|close|no|dismiss|never\s*mind|back)$").expect("valid static regex")

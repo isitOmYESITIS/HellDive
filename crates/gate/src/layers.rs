@@ -24,9 +24,9 @@ use crate::normalize::{NormalizedText, normalize_for_gate};
 use crate::patterns::{
     CREDENTIAL_TERM_RE, DEFENDER_FLAG_RE, DELETE_TERM_RE, DIALOG_DELETE_TERM_RE, FETCH_EXEC_RE,
     FORK_BOMB_RE, HINGLISH_CREDENTIAL_RE, HINGLISH_DELETE_RE, HINGLISH_GENERIC_DO_RE,
-    HINGLISH_PAY_RE, HINGLISH_SEND_RE, NEGATED_RISK_RE, PAY_TERM_EXCLUDING_CART_RE, POSIX_DD_IF_RE,
-    POSIX_MKFS_RE, PS_ENCODED_FLAG_RE, SAFE_BACKOUT_LABEL_RE, SEND_TERM_RE, SHELL_ARG_HINT_RE,
-    UNEXPANDED_VAR_RE, fancy_is_match,
+    HINGLISH_PAY_RE, HINGLISH_SEND_RE, NEGATED_RISK_RE, POSIX_DD_IF_RE, POSIX_MKFS_RE,
+    PS_ENCODED_FLAG_RE, SAFE_BACKOUT_LABEL_RE, SEND_TERM_RE, SHELL_ARG_HINT_RE, UNEXPANDED_VAR_RE,
+    matches_pay_term,
 };
 
 /// Maximum input byte length evaluated before failing closed with
@@ -895,7 +895,7 @@ pub fn is_irreversible_candidate(
                 || DIALOG_DELETE_TERM_RE.is_match(&el_text)
                 || CREDENTIAL_TERM_RE.is_match(&el_text)
                 || matches_hinglish_or_negation(&el_text)
-                || fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, &el_text)?
+                || matches_pay_term(&el_text)?
             {
                 return Ok(true);
             }
@@ -908,7 +908,7 @@ pub fn is_irreversible_candidate(
                 || DELETE_TERM_RE.is_match(view)
                 || CREDENTIAL_TERM_RE.is_match(view)
                 || matches_hinglish_or_negation(view)
-                || fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, view)?
+                || matches_pay_term(view)?
             {
                 return Ok(true);
             }
@@ -1426,7 +1426,7 @@ fn check_layer2(
                     ),
                 );
             }
-            match fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, view) {
+            match matches_pay_term(view) {
                 Ok(true) => {
                     verdict = combine(
                         verdict,
@@ -2161,7 +2161,7 @@ fn check_layer4(element: &ElementContext, is_safe_backout: bool) -> Verdict {
             "Target element or enclosing dialog contains a Hinglish or negated risk phrase.",
         );
     }
-    match fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, &combined) {
+    match matches_pay_term(&combined) {
         Ok(true) => ask(
             "gate.layer4_payment_element",
             "Target element or enclosing dialog indicates a payment or order.",

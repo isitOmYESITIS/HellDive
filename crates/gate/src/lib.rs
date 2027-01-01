@@ -1727,4 +1727,42 @@ mod tests {
                 .requires_confirmation()
         );
     }
+
+    #[test]
+    fn h2_payment_verbs_near_add_to_cart_still_require_confirmation() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        for text in ["pay to cart 50", "add to pay 50", "add to cart then pay"] {
+            let mut input = type_in_exe(Some("chrome.exe"), text, false, RiskInput::Score(1.0));
+            input.config = cfg;
+            assert!(
+                evaluate(&input).requires_confirmation(),
+                "payment phrase `{text}` must require confirmation even near cart words"
+            );
+        }
+
+        let click_transfer = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "Transfer to cart".to_owned(),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Score(1.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(
+            evaluate(&click_transfer).requires_confirmation(),
+            "element title `Transfer to cart` must require confirmation"
+        );
+
+        let mut cart = type_in_exe(Some("chrome.exe"), "Add to cart", false, RiskInput::Missing);
+        cart.config = cfg;
+        assert!(evaluate(&cart).is_allowed());
+    }
 }
