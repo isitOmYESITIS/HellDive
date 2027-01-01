@@ -11,8 +11,10 @@
 //! - [`gemini::GeminiDecider`]: Google Gemini Decisions API
 //!   (`POST /v1beta/decisions`) adapter with fixed origin binding, header-only
 //!   auth, per-call egress gating, redaction, fencing, and a monotonic
-//!   `LocalDecider` safety floor (**schema marked unverified until a live call
-//!   confirms the response shape**).
+//!   `LocalDecider` safety floor (**`gemini-decision-2` checked with one
+//!   harmless live request each for `score`, `predicate`, and `choice`; error
+//!   responses and risky inputs are still untested live; `gemini-decision-1`
+//!   remains unverified**).
 //!
 //! # Fail-Closed Caller Contract
 //! **Callers must treat every [`helldive_protocol::traits::DecisionError`]

@@ -1,12 +1,13 @@
 //! Google Gemini Decisions API adapter (`POST /v1beta/decisions`).
 //!
 //! # Schema Verification Status
-//! **UNVERIFIED against a live Gemini Decisions API call.** Built strictly
-//! from official Google AI / Vertex AI documentation summaries
-//! (`gemini-decision-2` / `gemini-decision-1`), which differed slightly on
-//! `score` response fields (`score` integer vs `expected` float, `legend`) and
-//! optional `noul` `criteria`. Do not rely on this adapter in production until a
-//! real call confirms the exact response shape.
+//! - **`gemini-decision-2`:** checked with one harmless live request each for
+//!   `score`, `predicate`, and `choice` (all three parsed and succeeded). Error
+//!   responses and risky inputs are still untested against the live API.
+//! - **`gemini-decision-1`:** **unverified** against a live call.
+//! - Built from official Google AI / Vertex AI documentation summaries, which
+//!   differed slightly on `score` response fields (`score` integer vs
+//!   `expected` float, `legend`) and optional `noul` `criteria`.
 //!
 //! # Data Retention & Safety Notes
 //! - Sends **no** `"store": false` field because support for that parameter on
@@ -170,7 +171,9 @@ impl GeminiDeciderConfig {
 
 /// Google Gemini Decisions API adapter (`id() == "gemini-decision:<model>"`).
 ///
-/// **Response schema is unverified against a live call.**
+/// **`gemini-decision-2`** was checked with one harmless live request each for
+/// `score`, `predicate`, and `choice`; error responses and risky inputs remain
+/// untested live. **`gemini-decision-1`** remains unverified.
 pub struct GeminiDecider {
     id: String,
     model: String,

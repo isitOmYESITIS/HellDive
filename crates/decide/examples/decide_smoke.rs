@@ -4,7 +4,7 @@
 //!   cargo run -p helldive-decide --example decide_smoke -- <mode> <model> [options]
 //!
 //! Modes & key env vars (keys are never accepted on the CLI and never printed):
-//!   gemini                  GEMINI_API_KEY (Gemini Decisions API — schema unverified)
+//!   gemini                  GEMINI_API_KEY (gemini-decision-2 harmless-only checked; error/risky untested; gemini-decision-1 unverified)
 //!   structured:openai       OPENAI_API_KEY
 //!   structured:anthropic    ANTHROPIC_API_KEY
 //!   structured:gemini       GEMINI_API_KEY
@@ -49,7 +49,7 @@ fn usage() {
         "Usage: cargo run -p helldive-decide --example decide_smoke -- <mode> <model> [options]\n\
          \n\
          Modes:\n\
-           gemini                 (reads GEMINI_API_KEY; Decisions API schema unverified)\n\
+           gemini                 (reads GEMINI_API_KEY; decision-2 harmless-only checked, decision-1 unverified)\n\
            structured:openai      (reads OPENAI_API_KEY)\n\
            structured:anthropic   (reads ANTHROPIC_API_KEY)\n\
            structured:gemini      (reads GEMINI_API_KEY)\n\
