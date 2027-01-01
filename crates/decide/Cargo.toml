@@ -7,6 +7,16 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+# Exposes benchmark-only helpers returning both raw remote answers (without the
+# LocalDecider floor) and production floored results. Never enable in production.
+bench-raw = []
+
+[[example]]
+name = "decide_bench"
+required-features = ["bench-raw"]
+
 [dependencies]
 helldive-gate = { version = "0.1.0", path = "../gate" }
 helldive-privacy = { version = "0.1.0", path = "../privacy" }

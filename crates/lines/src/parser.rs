@@ -415,17 +415,14 @@ impl<S: TypedTextSink> LineParser<S> {
     }
 
     fn record_partial_type_from_buffer_and_segment(&mut self, segment: &str) {
-        let mut combined = String::with_capacity(
-            self.buffer
-                .len()
-                .saturating_add(segment.len())
-                .min(MAX_LINE_BUFFER_BYTES.saturating_add(64)),
-        );
-        combined.push_str(&self.buffer);
-        combined.push_str(segment);
+        let cap = MAX_LINE_BUFFER_BYTES.saturating_add(64);
+        let mut combined =
+            String::with_capacity(self.buffer.len().saturating_add(segment.len()).min(cap));
+        push_bounded_utf8(&mut combined, &self.buffer, cap);
+        push_bounded_utf8(&mut combined, segment, cap);
 
         let cleaned = preprocess_line(&combined);
-        let Some((verb, rest)) = split_verb(&cleaned) else {
+        let Some((verb, rest)) = split_verb_or_paren(&cleaned) else {
             return;
         };
         let lower = verb.to_ascii_lowercase();
@@ -437,13 +434,42 @@ impl<S: TypedTextSink> LineParser<S> {
         if after.starts_with('#')
             && let Some((_id, tail)) = split_verb(after)
         {
-            after = tail.trim_start();
+            after = tail.trim_start().trim_start_matches(',').trim_start();
         }
-        if let Some(payload) = strip_opening_quote(after)
-            && !payload.is_empty()
-        {
-            self.sink.record_typed_text(payload);
-        }
+        record_quoted_payload_if_present(after, &mut self.sink);
+    }
+}
+
+fn push_bounded_utf8(dst: &mut String, src: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(dst.len());
+    if remaining == 0 {
+        return;
+    }
+    if src.len() <= remaining {
+        dst.push_str(src);
+        return;
+    }
+    let mut end = remaining;
+    while end > 0 && !src.is_char_boundary(end) {
+        end -= 1;
+    }
+    dst.push_str(&src[..end]);
+}
+
+fn split_verb_or_paren(input: &str) -> Option<(&str, &str)> {
+    let idx = input.find(|c: char| c.is_ascii_whitespace() || c == '(')?;
+    let verb = &input[..idx];
+    let rest = &input[idx + input[idx..].chars().next()?.len_utf8()..];
+    Some((verb, rest))
+}
+
+fn record_quoted_payload_if_present<S: TypedTextSink + ?Sized>(rest: &str, sink: &mut S) {
+    let payload = match parse_quoted_string(rest, "type") {
+        Ok((decoded, _)) => decoded,
+        Err((_, partial)) => partial,
+    };
+    if !payload.is_empty() {
+        sink.record_typed_text(&payload);
     }
 }
 
@@ -617,16 +643,6 @@ fn matching_closing_quote(open: char) -> char {
         '“' => '”',
         '‘' => '’',
         other => other,
-    }
-}
-
-fn strip_opening_quote(input: &str) -> Option<&str> {
-    let mut chars = input.chars();
-    let first = chars.next()?;
-    if matches!(first, '"' | '“' | '\'' | '‘') {
-        Some(&input[first.len_utf8()..])
-    } else {
-        None
     }
 }
 
@@ -884,7 +900,13 @@ fn parse_type_or_el_type<S: TypedTextSink + ?Sized>(
     let trimmed = rest.trim_start();
     let (element_id, payload_rest) = if trimmed.starts_with('#') {
         let (id_tok, tail) = split_verb(trimmed).unwrap_or((trimmed, ""));
-        let id = parse_element_id(id_tok)?;
+        let id = match parse_element_id(id_tok) {
+            Ok(id) => id,
+            Err(err) => {
+                record_quoted_payload_if_present(tail, sink);
+                return Err(err);
+            }
+        };
         (Some(id), tail)
     } else {
         (None, trimmed)
@@ -1107,10 +1129,14 @@ pub(crate) fn parse_quoted_string<'a>(
     let content = &trimmed[open_char.len_utf8()..];
     let mut out = String::new();
     let mut chars = content.char_indices();
+    let mut saw_invalid_escape = false;
 
     while let Some((idx, ch)) = chars.next() {
         if ch == close_char || (close_char == '”' && ch == '"') || (close_char == '’' && ch == '\'')
         {
+            if saw_invalid_escape {
+                return Err((ParseError::InvalidEscape { verb }, out));
+            }
             let trailing = &content[idx + ch.len_utf8()..];
             return Ok((out, trailing));
         }
@@ -1124,20 +1150,36 @@ pub(crate) fn parse_quoted_string<'a>(
                 Some((_, 'r')) => out.push('\r'),
                 Some((_, 't')) => out.push('\t'),
                 Some((_, other)) => {
+                    // Preserve the backslash and literal char, then continue to
+                    // the closing quote so trailing tokens are never included.
+                    saw_invalid_escape = true;
+                    out.push('\\');
                     out.push(other);
-                    if let Some((next_idx, _)) = chars.next() {
-                        out.push_str(&content[next_idx..]);
-                    }
-                    return Err((ParseError::InvalidEscape { verb }, out));
                 }
-                None => return Err((ParseError::UnterminatedQuote { verb }, out)),
+                None => {
+                    return Err((
+                        if saw_invalid_escape {
+                            ParseError::InvalidEscape { verb }
+                        } else {
+                            ParseError::UnterminatedQuote { verb }
+                        },
+                        out,
+                    ));
+                }
             }
         } else {
             out.push(ch);
         }
     }
 
-    Err((ParseError::UnterminatedQuote { verb }, out))
+    Err((
+        if saw_invalid_escape {
+            ParseError::InvalidEscape { verb }
+        } else {
+            ParseError::UnterminatedQuote { verb }
+        },
+        out,
+    ))
 }
 
 fn parse_wait(rest: &str) -> Result<Command, ParseError> {
@@ -1509,5 +1551,65 @@ mod tests {
         assert!(!debug_str.contains(secret), "leaked: {debug_str}");
         assert!(debug_str.contains("[typed 15 chars]"));
         assert_eq!(sink.recorded, vec![secret]);
+    }
+
+    #[test]
+    fn h16_records_typed_text_on_invalid_id_overflow_call_syntax_and_invalid_escape() {
+        // 1) Invalid element IDs must still record the quoted payload.
+        for line in [
+            "type #0 \"canary-pw-zero\"",
+            "type #abc \"canary-pw-alpha\"",
+        ] {
+            let mut sink = RecordingSink::default();
+            assert!(parse_line(line, &mut sink).is_err());
+            assert_eq!(
+                sink.recorded.len(),
+                1,
+                "invalid id line `{line}` must still record typed text"
+            );
+            assert!(
+                sink.recorded[0].starts_with("canary-pw-"),
+                "unexpected recorded text: {:?}",
+                sink.recorded
+            );
+        }
+
+        // 2) Oversized `type("...` call syntax without closing `)` must record payload
+        //    and strip escape sequences / stop before closing quote.
+        let mut parser = LineParser::new(RecordingSink::default());
+        let oversized_call = format!("type(\"canary-call-{}\"", "x".repeat(MAX_LINE_BUFFER_BYTES));
+        let res = parser.push(&oversized_call);
+        assert_eq!(
+            res,
+            vec![Err(ParseError::LineTooLong {
+                max_bytes: MAX_LINE_BUFFER_BYTES,
+            })]
+        );
+        assert_eq!(parser.sink().recorded.len(), 1);
+        assert!(parser.sink().recorded[0].starts_with("canary-call-"));
+
+        // 3) Invalid escape must preserve the backslash literal and stop at closing quote.
+        let mut esc_sink = RecordingSink::default();
+        assert_eq!(
+            parse_line("type \"canary\\z123\" trailing", &mut esc_sink),
+            Err(ParseError::InvalidEscape { verb: "type" })
+        );
+        assert_eq!(esc_sink.recorded, vec!["canary\\z123"]);
+
+        // 4) Unterminated quote on overflow with valid escape still stops at closing quote
+        //    and bounds buffer copy.
+        let mut parser2 = LineParser::new(RecordingSink::default());
+        let huge = format!(
+            "write \"canary\\\"mid\" {}",
+            "z".repeat(MAX_LINE_BUFFER_BYTES * 2)
+        );
+        let res2 = parser2.push(&huge);
+        assert_eq!(
+            res2,
+            vec![Err(ParseError::LineTooLong {
+                max_bytes: MAX_LINE_BUFFER_BYTES,
+            })]
+        );
+        assert_eq!(parser2.sink().recorded, vec!["canary\"mid"]);
     }
 }

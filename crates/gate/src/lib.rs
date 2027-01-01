@@ -1639,4 +1639,303 @@ mod tests {
         assert!(evaluate(&hold(Some("notepad.exe"), "numpad+")).is_allowed());
         assert!(evaluate(&hold(Some("notepad.exe"), "+")).is_allowed());
     }
+
+    #[test]
+    fn h1_all_lines_modifier_aliases_are_enforced_in_key_chords_and_hold_key() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+        let hold = |key: &str| GateInput {
+            action: ActionKind::HoldKey {
+                key: key.to_owned(),
+                ax_focus_is_text_input: true,
+                frontmost_exe: Some("notepad.exe".to_owned()),
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+
+        // Every modifier alias accepted by helldive_lines::parse_single_key must Ask on HoldKey.
+        for alias in [
+            "ctl",
+            "leftctrl",
+            "lcontrol",
+            "rightctrl",
+            "rcontrol",
+            "leftshift",
+            "rightshift",
+            "option",
+            "opt",
+            "leftalt",
+            "lmenu",
+            "rightalt",
+            "rmenu",
+            "altgr",
+            "leftwin",
+            "rightwin",
+        ] {
+            assert!(
+                evaluate(&hold(alias)).requires_confirmation(),
+                "HoldKey `{alias}` should require confirmation"
+            );
+        }
+
+        // Ctrl+Alt+Del via missing aliases must Deny.
+        assert!(
+            evaluate(&key_in_exe(
+                Some("notepad.exe"),
+                &["ctl", "alt", "del"],
+                false
+            ))
+            .is_denied()
+        );
+        assert!(
+            evaluate(&key_in_exe(
+                Some("notepad.exe"),
+                &["leftctrl", "option", "delete"],
+                false
+            ))
+            .is_denied()
+        );
+        // Shift+Delete, Ctrl+Enter, Ctrl+V in cmd.exe, Win+R, Alt+F4 via missing aliases must Ask.
+        assert!(
+            evaluate(&key_in_exe(
+                Some("cmd.exe"),
+                &["leftshift", "delete"],
+                false
+            ))
+            .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("chrome.exe"), &["ctl", "enter"], true))
+                .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("cmd.exe"), &["ctl", "v"], false)).requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("notepad.exe"), &["leftwin", "r"], false))
+                .requires_confirmation()
+        );
+        assert!(
+            evaluate(&key_in_exe(Some("notepad.exe"), &["option", "f4"], false))
+                .requires_confirmation()
+        );
+    }
+
+    #[test]
+    fn h2_payment_verbs_near_add_to_cart_still_require_confirmation() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        for text in ["pay to cart 50", "add to pay 50", "add to cart then pay"] {
+            let mut input = type_in_exe(Some("chrome.exe"), text, false, RiskInput::Score(1.0));
+            input.config = cfg;
+            assert!(
+                evaluate(&input).requires_confirmation(),
+                "payment phrase `{text}` must require confirmation even near cart words"
+            );
+        }
+
+        let click_transfer = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "Transfer to cart".to_owned(),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Score(1.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(
+            evaluate(&click_transfer).requires_confirmation(),
+            "element title `Transfer to cart` must require confirmation"
+        );
+
+        let mut cart = type_in_exe(Some("chrome.exe"), "Add to cart", false, RiskInput::Missing);
+        cart.config = cfg;
+        assert!(evaluate(&cart).is_allowed());
+    }
+
+    #[test]
+    fn h3_invisible_unicode_format_chars_cannot_bypass_gate() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        for (text, exe, expect_deny) in [
+            ("d\u{061c}el x", "cmd.exe", true),
+            ("d\u{180e}el x", "cmd.exe", true),
+            ("d\u{034f}el x", "cmd.exe", true),
+            ("d\u{2062}el x", "cmd.exe", true),
+            ("d\u{206a}el x", "cmd.exe", true),
+            ("p\u{2062}ay invoice", "chrome.exe", false),
+        ] {
+            let mut input = type_in_exe(Some(exe), text, false, RiskInput::Score(0.0));
+            input.config = cfg;
+            let verdict = evaluate(&input);
+            if expect_deny {
+                assert!(
+                    verdict.is_denied(),
+                    "invisible char command `{text:?}` must Deny, got {verdict:?}"
+                );
+            } else {
+                assert!(
+                    verdict.requires_confirmation(),
+                    "invisible char text `{text:?}` must Ask, got {verdict:?}"
+                );
+            }
+        }
+
+        let click_dialog = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "OK".to_owned(),
+                dialog: Some("D\u{2062}elete item?".to_owned()),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&click_dialog).requires_confirmation());
+
+        let open_hidden = GateInput {
+            action: ActionKind::Open {
+                target: "https://example.com/\u{034f}page".to_owned(),
+                private_mode: false,
+                in_shared_browser: false,
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&open_hidden).is_denied());
+    }
+
+    #[test]
+    fn m2_safe_command_rejects_obfuscated_raw_input() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        for cmd in ["pw^\r\nd", "ls \u{2014}la", "pw\u{200b}d", "git \\\ndiff"] {
+            let input = GateInput {
+                action: ActionKind::CommandText {
+                    text: cmd.to_owned(),
+                },
+                element: None,
+                risk: RiskInput::Score(0.0),
+                parse_failed: false,
+                is_run_box: false,
+                window_title: None,
+                config: cfg,
+            };
+            let verdict = evaluate(&input);
+            assert!(
+                verdict.requires_confirmation() || verdict.is_denied(),
+                "obfuscated command `{cmd:?}` must not be allowlisted, got {verdict:?}"
+            );
+            assert!(
+                !crate::is_safe_command(cmd),
+                "is_safe_command must reject `{cmd:?}`"
+            );
+        }
+
+        // Plain safe ASCII commands (including uppercase HEAD / cmdlet casing) stay allowed.
+        for safe in [
+            "pwd",
+            "ls -la",
+            "Get-ChildItem",
+            "git rev-parse --abbrev-ref HEAD",
+        ] {
+            assert!(crate::is_safe_command(safe), "expected `{safe}` to be safe");
+        }
+    }
+
+    #[test]
+    fn m4_safe_backout_element_checks_contradictory_fields() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        let cases = [
+            ElementContext {
+                title: "Cancel".to_owned(),
+                label: "Delete permanently".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                help: "Send payment".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                id: "confirm-delete-btn".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                placeholder: "Enter password".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                ancestor: "Delete account".to_owned(),
+                ..ElementContext::default()
+            },
+        ];
+
+        for el in cases {
+            let input = GateInput {
+                action: ActionKind::Click,
+                element: Some(el.clone()),
+                risk: RiskInput::Score(0.0),
+                parse_failed: false,
+                is_run_box: false,
+                window_title: None,
+                config: cfg,
+            };
+            let verdict = evaluate(&input);
+            assert!(
+                verdict.requires_confirmation(),
+                "contradictory backout element `{el:?}` must Ask, got {verdict:?}"
+            );
+        }
+
+        // Genuine Cancel inside a delete dialog still stays allowed.
+        let genuine_cancel = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "Cancel".to_owned(),
+                label: "Cancel".to_owned(),
+                dialog: Some("Delete report? This cannot be undone.".to_owned()),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Missing,
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&genuine_cancel).is_allowed());
+    }
 }

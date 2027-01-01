@@ -54,6 +54,10 @@ pub struct OllamaConfig {
     pub model: String,
     pub base_url: String,
     pub api_key: Option<String>,
+    /// Required when `api_key` is `Some`: binds the key to an exact origin
+    /// (scheme, host, and effective port) so it can never be forwarded to a
+    /// different endpoint.
+    pub key_bound_origin: Option<KeyOrigin>,
     pub think: Option<bool>,
     pub coord_space: DeclaredCoordSpace,
     pub allow_cleartext_remote: bool,
@@ -69,6 +73,7 @@ impl fmt::Debug for OllamaConfig {
             .field("model", &self.model)
             .field("base_url", &self.base_url)
             .field("api_key", &key_dbg)
+            .field("key_bound_origin", &self.key_bound_origin)
             .field("think", &self.think)
             .field("coord_space", &self.coord_space)
             .field("allow_cleartext_remote", &self.allow_cleartext_remote)
@@ -86,6 +91,7 @@ impl OllamaConfig {
             model: model.into(),
             base_url: OLLAMA_DEFAULT_BASE_URL.to_owned(),
             api_key: None,
+            key_bound_origin: None,
             think: None,
             coord_space: DeclaredCoordSpace::Pixels,
             allow_cleartext_remote: false,
@@ -213,6 +219,12 @@ impl OllamaProvider {
 
         let base_url = validate_base_url(&config.base_url, config.allow_cleartext_remote)
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
+        validate_key_origin(
+            &base_url,
+            api_key.is_some(),
+            config.key_bound_origin.as_ref(),
+        )
+        .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
         let client = build_http_client(&base_url, config.request_timeout)
             .map_err(|e| scrub_error(&redactor, e.kind, &e.message))?;
 
@@ -1015,6 +1027,8 @@ mod tests {
         })
         .await;
         let mut acfg = OllamaConfig::new("gemma4");
+        acfg.key_bound_origin =
+            Some(super::KeyOrigin::parse(&auth_url).expect("valid auth_url origin"));
         acfg.base_url = auth_url;
         acfg.api_key = Some(fake_key.to_owned());
         let ap =
@@ -1311,5 +1325,38 @@ mod tests {
             .await,
             OllamaLocality::Unknown
         );
+    }
+
+    #[test]
+    fn h12_ollama_provider_rejects_unbound_api_key() {
+        let mut cfg = OllamaConfig::new("gemma4");
+        cfg.api_key = Some("fake-ollama-unbound-KEY-901".to_owned());
+        let err = OllamaProvider::new(cfg, SharedRedactor::new(PrivacyRedactor::new()))
+            .expect_err("keyed OllamaProvider without key_bound_origin must fail closed");
+        assert_eq!(err.kind, ProviderErrorKind::Auth);
+        assert!(!err.message.contains("fake-ollama"));
+
+        let bound = super::KeyOrigin::parse("https://ollama.example.com:443").expect("origin");
+        for bad_url in [
+            "http://127.0.0.1:11434",
+            "https://ollama.example.com:8443",
+            "https://ollama.example.com.evil.test",
+            "https://other.example.com",
+        ] {
+            let mut mcfg = OllamaConfig::new("gemma4");
+            mcfg.base_url = bad_url.to_owned();
+            mcfg.api_key = Some("fake-ollama-bound-KEY-902".to_owned());
+            mcfg.key_bound_origin = Some(bound.clone());
+            let err = OllamaProvider::new(mcfg, SharedRedactor::new(PrivacyRedactor::new()))
+                .expect_err("mismatched key_bound_origin must fail closed");
+            assert_eq!(err.kind, ProviderErrorKind::Auth, "url `{bad_url}`");
+            assert!(!err.message.contains("fake-ollama"));
+        }
+
+        let mut ok_cfg = OllamaConfig::new("gemma4");
+        ok_cfg.base_url = "https://ollama.example.com".to_owned();
+        ok_cfg.api_key = Some("fake-ollama-ok-KEY-903".to_owned());
+        ok_cfg.key_bound_origin = Some(bound);
+        assert!(OllamaProvider::new(ok_cfg, SharedRedactor::new(PrivacyRedactor::new())).is_ok());
     }
 }

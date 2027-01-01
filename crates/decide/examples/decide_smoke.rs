@@ -301,6 +301,7 @@ async fn build_decider(args: &Args, redactor: &SharedRedactor) -> Result<Box<dyn
             } else {
                 None
             };
+            cfg.key_bound_origin = bound_origin.clone();
             let locality = lookup_ollama_locality(
                 base_url,
                 &args.model,

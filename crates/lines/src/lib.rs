@@ -50,3 +50,21 @@ pub use parser::{
     MAX_WAIT_MS, MouseButton, ParseError, ParsedLine, TaskAction, parse_line,
 };
 pub use typed_text::{RedactedSource, TypedText, TypedTextSink};
+
+/// Returns `true` for invisible Unicode format, zero-width, soft-hyphen,
+/// combining grapheme joiner, and bidi-control characters that can split or
+/// spoof tokens without visible glyphs.
+#[must_use]
+pub fn is_invisible_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{034F}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}'
+            | '\u{FEFF}'
+    )
+}

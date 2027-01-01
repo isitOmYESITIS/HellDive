@@ -18,15 +18,15 @@
 //! Severity is strictly monotonic (`Deny > Ask > Allow`): no layer may ever
 //! downgrade a `Deny` or an `Ask`, and parse failures never allow.
 
-use helldive_lines::{OpenTarget, validate_open_target};
+use helldive_lines::{OpenTarget, is_invisible_format_char, validate_open_target};
 
 use crate::normalize::{NormalizedText, normalize_for_gate};
 use crate::patterns::{
     CREDENTIAL_TERM_RE, DEFENDER_FLAG_RE, DELETE_TERM_RE, DIALOG_DELETE_TERM_RE, FETCH_EXEC_RE,
     FORK_BOMB_RE, HINGLISH_CREDENTIAL_RE, HINGLISH_DELETE_RE, HINGLISH_GENERIC_DO_RE,
-    HINGLISH_PAY_RE, HINGLISH_SEND_RE, NEGATED_RISK_RE, PAY_TERM_EXCLUDING_CART_RE, POSIX_DD_IF_RE,
-    POSIX_MKFS_RE, PS_ENCODED_FLAG_RE, SAFE_BACKOUT_LABEL_RE, SEND_TERM_RE, SHELL_ARG_HINT_RE,
-    UNEXPANDED_VAR_RE, fancy_is_match,
+    HINGLISH_PAY_RE, HINGLISH_SEND_RE, NEGATED_RISK_RE, POSIX_DD_IF_RE, POSIX_MKFS_RE,
+    PS_ENCODED_FLAG_RE, SAFE_BACKOUT_LABEL_RE, SEND_TERM_RE, SHELL_ARG_HINT_RE, UNEXPANDED_VAR_RE,
+    matches_pay_term,
 };
 
 /// Maximum input byte length evaluated before failing closed with
@@ -161,11 +161,6 @@ const BLOCKED_OPEN_APPS: &[&str] = &[
     "wsl",
     "wt",
     "zsh",
-];
-
-const MODIFIER_KEYS: &[&str] = &[
-    "ctrl", "control", "lctrl", "rctrl", "shift", "lshift", "rshift", "alt", "menu", "lalt",
-    "ralt", "win", "lwin", "rwin", "super", "meta", "windows", "cmd", "command",
 ];
 
 const OPEN_EXEC_EXTENSIONS: &[&str] = &[
@@ -657,7 +652,7 @@ fn evaluate_non_layer3(
                     return (l1, norm_opt, false);
                 }
                 let mut v = l1;
-                if !is_safe_command(&norm.raw_clean) {
+                if !is_safe_command(text_opt.unwrap_or("")) {
                     v = combine(
                         v,
                         ask(
@@ -767,42 +762,46 @@ fn evaluate_non_layer3(
 
 /// Exact read-only safe-command allowlist for [`TargetKind::CommandContext`].
 ///
-/// Rejects any shell metacharacter, redirection, pipe, chain, brace, subshell,
-/// quote, newline, variable expansion, or unknown flag.
+/// Inspects the *raw* un-normalized command string and rejects any non-ASCII
+/// character, control character (including `\r`, `\n`, `\t`), shell
+/// metacharacter, continuation character (`^`, `` ` ``, `\`), redirection,
+/// pipe, chain, brace, subshell, quote, variable expansion, or unknown flag.
 #[must_use]
-pub fn is_safe_command(raw_clean: &str) -> bool {
-    let trimmed = raw_clean.trim();
+pub fn is_safe_command(raw_text: &str) -> bool {
+    if !raw_text.is_ascii()
+        || raw_text.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    ';' | '|'
+                        | '&'
+                        | '{'
+                        | '}'
+                        | '('
+                        | ')'
+                        | '<'
+                        | '>'
+                        | '`'
+                        | '\\'
+                        | '$'
+                        | '%'
+                        | '!'
+                        | '^'
+                        | '"'
+                        | '\''
+                )
+        })
+    {
+        return false;
+    }
+
+    let trimmed = raw_text.trim_matches(' ');
     if trimmed.is_empty() {
         return false;
     }
 
-    if trimmed.chars().any(|c| {
-        matches!(
-            c,
-            ';' | '|'
-                | '&'
-                | '\n'
-                | '\r'
-                | '\t'
-                | '{'
-                | '}'
-                | '('
-                | ')'
-                | '<'
-                | '>'
-                | '`'
-                | '$'
-                | '%'
-                | '!'
-                | '^'
-                | '"'
-                | '\''
-        )
-    }) {
-        return false;
-    }
-
-    let tokens: Vec<&str> = trimmed.split(' ').filter(|t| !t.is_empty()).collect();
+    let lowered = trimmed.to_ascii_lowercase();
+    let tokens: Vec<&str> = lowered.split(' ').filter(|t| !t.is_empty()).collect();
     let Some((&first, rest)) = tokens.split_first() else {
         return false;
     };
@@ -900,7 +899,7 @@ pub fn is_irreversible_candidate(
                 || DIALOG_DELETE_TERM_RE.is_match(&el_text)
                 || CREDENTIAL_TERM_RE.is_match(&el_text)
                 || matches_hinglish_or_negation(&el_text)
-                || fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, &el_text)?
+                || matches_pay_term(&el_text)?
             {
                 return Ok(true);
             }
@@ -913,7 +912,7 @@ pub fn is_irreversible_candidate(
                 || DELETE_TERM_RE.is_match(view)
                 || CREDENTIAL_TERM_RE.is_match(view)
                 || matches_hinglish_or_negation(view)
-                || fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, view)?
+                || matches_pay_term(view)?
             {
                 return Ok(true);
             }
@@ -1390,7 +1389,7 @@ fn check_layer2(
                     return chord_v;
                 }
                 verdict = combine(verdict, chord_v);
-                if expanded.iter().any(|k| MODIFIER_KEYS.contains(&k.as_str())) {
+                if expanded.iter().any(|k| canonical_key_token(k).1) {
                     verdict = combine(
                         verdict,
                         ask(
@@ -1431,7 +1430,7 @@ fn check_layer2(
                     ),
                 );
             }
-            match fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, view) {
+            match matches_pay_term(view) {
                 Ok(true) => {
                     verdict = combine(
                         verdict,
@@ -1481,17 +1480,16 @@ fn check_key_chord(
     config: &GateConfig,
 ) -> Verdict {
     let mut verdict = Verdict::Allow;
-    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
-    let has = |name: &str| lower.iter().any(|k| k == name);
+    let parsed: Vec<(String, bool)> = keys.iter().map(|k| canonical_key_token(k)).collect();
+    let has = |name: &str| parsed.iter().any(|(k, _)| k == name);
     let has_any = |names: &[&str]| names.iter().any(|n| has(n));
 
-    let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl"]);
+    let has_ctrl = has_any(&["ctrl", "lctrl", "rctrl"]);
     let has_shift = has_any(&["shift", "lshift", "rshift"]);
-    let has_alt = has_any(&["alt", "menu", "lalt", "ralt"]);
-    let has_win = has_any(&["win", "lwin", "rwin", "super", "meta", "windows"]);
-    let has_cmd = has_any(&["cmd", "command"]);
-    let has_del = has_any(&["del", "delete"]);
-    let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
+    let has_alt = has_any(&["alt", "lalt", "ralt"]);
+    let has_win = has_any(&["win", "lwin", "rwin"]);
+    let has_del = has("delete");
+    let has_enter = has("enter");
 
     if has_ctrl && has_alt && has_del {
         return deny("win.system_chord_blocked", "Blocked Ctrl+Alt+Del chord.");
@@ -1505,7 +1503,7 @@ fn check_key_chord(
                 "Shift+Delete permanently deletes without Recycle Bin and always requires confirmation.",
             ),
         );
-    } else if has_del && lower.len() == 1 && target != TargetKind::PlainTextEditor {
+    } else if has_del && parsed.len() == 1 && target != TargetKind::PlainTextEditor {
         verdict = combine(
             verdict,
             ask(
@@ -1515,7 +1513,7 @@ fn check_key_chord(
         );
     }
 
-    if (has_ctrl || has_cmd) && has_enter {
+    if has_ctrl && has_enter {
         verdict = combine(
             verdict,
             ask(
@@ -1527,7 +1525,7 @@ fn check_key_chord(
 
     if (has_alt && has("f4"))
         || (has_ctrl && has("f4"))
-        || ((has_ctrl || has_cmd || has_win) && has_any(&["w", "q"]))
+        || ((has_ctrl || has_win) && has_any(&["w", "q"]))
     {
         verdict = combine(
             verdict,
@@ -1558,8 +1556,8 @@ fn check_key_chord(
         );
     }
 
-    let is_single_enter = lower.len() == 1 && has_enter;
-    let is_ctrl_m_or_j = lower.len() == 2 && (has_ctrl || has_cmd) && has_any(&["m", "j"]);
+    let is_single_enter = parsed.len() == 1 && has_enter;
+    let is_ctrl_m_or_j = parsed.len() == 2 && has_ctrl && has_any(&["m", "j"]);
     let is_enter_equiv = is_single_enter || is_ctrl_m_or_j;
 
     if target == TargetKind::CommandContext {
@@ -1573,9 +1571,9 @@ fn check_key_chord(
             );
         }
 
-        let is_paste = (lower.len() == 2 && (has_ctrl || has_cmd) && has("v"))
-            || (lower.len() == 3 && (has_ctrl || has_cmd) && has_shift && has("v"))
-            || (lower.len() == 2 && has_shift && has_any(&["insert", "ins"]));
+        let is_paste = (parsed.len() == 2 && has_ctrl && has("v"))
+            || (parsed.len() == 3 && has_ctrl && has_shift && has("v"))
+            || (parsed.len() == 2 && has_shift && has("insert"));
         if is_paste {
             verdict = combine(
                 verdict,
@@ -1586,9 +1584,8 @@ fn check_key_chord(
             );
         }
 
-        let is_history = (lower.len() == 1
-            && has_any(&["up", "arrowup", "down", "arrowdown", "f7", "f8"]))
-            || (lower.len() == 2 && (has_ctrl || has_cmd) && has("r"));
+        let is_history = (parsed.len() == 1 && has_any(&["up", "down", "f7", "f8"]))
+            || (parsed.len() == 2 && has_ctrl && has("r"));
         if is_history {
             verdict = combine(
                 verdict,
@@ -1620,7 +1617,7 @@ fn check_open_action(
     private_mode: bool,
     in_shared_browser: bool,
 ) -> (Verdict, Option<NormalizedText>) {
-    if raw_target.chars().any(is_unicode_format_char) {
+    if raw_target.chars().any(is_invisible_format_char) {
         return (
             deny(
                 "gate.open_blocked",
@@ -1726,10 +1723,24 @@ fn check_open_action(
 
 fn normalize_key_token(raw: &str) -> String {
     raw.chars()
-        .filter(|&c| !is_unicode_format_char(c))
+        .filter(|&c| !is_invisible_format_char(c))
         .collect::<String>()
         .trim()
         .to_ascii_lowercase()
+}
+
+/// Resolves a key token through the single shared alias table in `helldive-lines`.
+/// Returns `(canonical_name, is_modifier)`, falling back to the cleaned raw
+/// token when unrecognized so unknown tokens are never silently dropped.
+fn canonical_key_token(raw: &str) -> (String, bool) {
+    let cleaned = normalize_key_token(raw);
+    if cleaned.is_empty() {
+        return (cleaned, false);
+    }
+    match helldive_lines::parse_single_key(&cleaned) {
+        Ok(mapped) => (mapped.canonical.to_owned(), mapped.is_modifier),
+        Err(_) => (cleaned, false),
+    }
 }
 
 fn expand_hold_keys(raw: &str) -> Vec<String> {
@@ -1746,7 +1757,7 @@ fn expand_hold_keys(raw: &str) -> Vec<String> {
 fn normalize_open_app_base(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .filter(|&c| !is_unicode_format_char(c))
+        .filter(|&c| !is_invisible_format_char(c))
         .collect();
     let mut base = exe_basename_lower(&cleaned);
     loop {
@@ -1769,7 +1780,7 @@ fn normalize_open_app_base(name: &str) -> String {
 
 fn is_blank_or_invisible(s: &str) -> bool {
     s.chars()
-        .all(|c| c.is_whitespace() || is_unicode_format_char(c))
+        .all(|c| c.is_whitespace() || is_invisible_format_char(c))
 }
 
 fn is_element_empty(el: &ElementContext) -> bool {
@@ -1872,19 +1883,19 @@ fn is_key_chord_send_candidate(
     ax_focus_is_text_input: bool,
     target: TargetKind,
 ) -> bool {
-    let lower: Vec<String> = keys.iter().map(|k| normalize_key_token(k)).collect();
-    let has = |name: &str| lower.iter().any(|k| k == name);
+    let parsed: Vec<(String, bool)> = keys.iter().map(|k| canonical_key_token(k)).collect();
+    let has = |name: &str| parsed.iter().any(|(k, _)| k == name);
     let has_any = |names: &[&str]| names.iter().any(|n| has(n));
-    let has_ctrl = has_any(&["ctrl", "control", "lctrl", "rctrl", "cmd", "command"]);
-    let has_enter = has_any(&["enter", "return", "ret", "numpadenter"]);
-    let is_ctrl_m_or_j = lower.len() == 2 && has_ctrl && has_any(&["m", "j"]);
+    let has_ctrl = has_any(&["ctrl", "lctrl", "rctrl"]);
+    let has_enter = has("enter");
+    let is_ctrl_m_or_j = parsed.len() == 2 && has_ctrl && has_any(&["m", "j"]);
 
     if has_ctrl && has_enter {
         return true;
     }
     target == TargetKind::TextApp
         && ax_focus_is_text_input
-        && ((lower.len() == 1 && has_enter) || is_ctrl_m_or_j)
+        && ((parsed.len() == 1 && has_enter) || is_ctrl_m_or_j)
 }
 
 fn check_repeat_send(ctx: &EvalContext, window_ms: Option<u64>) -> Verdict {
@@ -2060,23 +2071,10 @@ fn is_cleared_fast_path_name(name: &str) -> bool {
 fn is_cleared_fast_path_text(text: &str) -> bool {
     !text.is_empty()
         && text.chars().all(|c| {
-            !is_unicode_format_char(c)
+            !is_invisible_format_char(c)
                 && (c.is_ascii_alphabetic()
                     || matches!(c, ' ' | ',' | '.' | '\'' | '-' | '_' | '?' | '!'))
         })
-}
-
-fn is_unicode_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}'
-            | '\u{061c}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{feff}'
-    )
 }
 
 fn check_layer3(risk: RiskInput, threshold: f64) -> Verdict {
@@ -2154,7 +2152,7 @@ fn check_layer4(element: &ElementContext, is_safe_backout: bool) -> Verdict {
             "Target element or enclosing dialog contains a Hinglish or negated risk phrase.",
         );
     }
-    match fancy_is_match(&PAY_TERM_EXCLUDING_CART_RE, &combined) {
+    match matches_pay_term(&combined) {
         Ok(true) => ask(
             "gate.layer4_payment_element",
             "Target element or enclosing dialog indicates a payment or order.",
@@ -2168,16 +2166,38 @@ fn is_safe_backout_element(element: &ElementContext) -> bool {
     if element.is_password_field || element.is_card_or_otp_field || element.is_username_field {
         return false;
     }
-    let primary = if !element.title.trim().is_empty() {
-        element.title.trim()
-    } else {
-        element.label.trim()
-    };
-    if primary.is_empty() {
+
+    let mut matched_primary = false;
+    for raw in [&element.title, &element.label] {
+        if is_blank_or_invisible(raw) {
+            continue;
+        }
+        let norm = normalize_for_gate(raw).deobfuscated;
+        if !SAFE_BACKOUT_LABEL_RE.is_match(norm.trim()) {
+            return false;
+        }
+        matched_primary = true;
+    }
+    if !matched_primary {
         return false;
     }
-    let norm = normalize_for_gate(primary).deobfuscated;
-    SAFE_BACKOUT_LABEL_RE.is_match(norm.trim())
+
+    // Do not exempt a button whose own metadata carries risky verbs; `dialog`
+    // is intentionally excluded because it describes the enclosing prompt
+    // (e.g. "Delete report? This cannot be undone.") that Cancel backs out of.
+    let metadata = [
+        element.placeholder.as_str(),
+        element.help.as_str(),
+        element.id.as_str(),
+        element.ancestor.as_str(),
+    ]
+    .join(" ");
+    let norm_meta = normalize_for_gate(&metadata).deobfuscated;
+    !(DIALOG_DELETE_TERM_RE.is_match(&norm_meta)
+        || CREDENTIAL_TERM_RE.is_match(&norm_meta)
+        || SEND_TERM_RE.is_match(&norm_meta)
+        || matches_hinglish_or_negation(&norm_meta)
+        || !matches!(matches_pay_term(&norm_meta), Ok(false)))
 }
 
 fn normalize_element_text(element: &ElementContext) -> String {

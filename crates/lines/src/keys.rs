@@ -105,7 +105,7 @@ pub fn parse_single_key(raw: &str) -> Result<MappedKey, KeyError> {
         "rwin" | "rightwin" => ("rwin", 0x5C, true),
 
         // Core editing and navigation.
-        "enter" | "return" | "ret" => ("enter", 0x0D, false),
+        "enter" | "return" | "ret" | "numpadenter" => ("enter", 0x0D, false),
         "esc" | "escape" => ("esc", 0x1B, false),
         "space" | "spacebar" => ("space", 0x20, false),
         "tab" => ("tab", 0x09, false),
