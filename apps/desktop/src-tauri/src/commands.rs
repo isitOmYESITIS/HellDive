@@ -164,7 +164,15 @@ fn default_settings_path() -> Option<PathBuf> {
     Some(PathBuf::from(base).join("HellDive").join("settings.json"))
 }
 
+const MAX_SETTINGS_FILE_BYTES: u64 = 256 * 1024;
+
 fn load_persisted_settings(path: &Path, snap: &mut AppStateSnapshot) {
+    let Ok(meta) = fs::metadata(path) else {
+        return;
+    };
+    if !meta.is_file() || meta.len() > MAX_SETTINGS_FILE_BYTES {
+        return;
+    }
     let Ok(raw) = fs::read_to_string(path) else {
         return;
     };
@@ -192,7 +200,10 @@ fn save_persisted_settings(path: &Path, settings: &Value) -> Result<(), String> 
         .map_err(|e| format!("serialize settings failed: {e}"))?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json).map_err(|e| format!("write settings tmp failed: {e}"))?;
-    fs::rename(&tmp, path).map_err(|e| format!("rename settings failed: {e}"))?;
+    if let Err(err) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename settings failed: {err}"));
+    }
     Ok(())
 }
 

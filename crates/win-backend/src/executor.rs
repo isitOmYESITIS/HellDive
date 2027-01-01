@@ -125,6 +125,7 @@ fn unquote_type_arg(raw: &str) -> String {
         if ch == '\\' {
             match chars.next() {
                 Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
                 Some('t') => out.push('\t'),
                 Some('\\') => out.push('\\'),
                 Some(c) if c == q => out.push(c),
@@ -680,17 +681,21 @@ mod sys {
         }
     }
 
-    fn is_text_editor_class(name: &str) -> bool {
+    fn is_rich_editor_class(name: &str) -> bool {
         name.eq_ignore_ascii_case("RichEditD2DPT")
-            || name.eq_ignore_ascii_case("Edit")
             || name.eq_ignore_ascii_case("RICHEDIT50W")
             || name.eq_ignore_ascii_case("RichEdit20W")
             || name.eq_ignore_ascii_case("RICHEDIT")
     }
 
+    struct TextChildSearch {
+        rich: Option<HWND>,
+        plain_edit: Option<HWND>,
+    }
+
     unsafe extern "system" fn enum_visible_text_child(child: HWND, lparam: LPARAM) -> i32 {
-        // SAFETY: `lparam` points to `Option<HWND>` valid for the duration of `EnumChildWindows`.
-        let slot = unsafe { &mut *(lparam as *mut Option<HWND>) };
+        // SAFETY: `lparam` points to `TextChildSearch` valid for the duration of `EnumChildWindows`.
+        let search = unsafe { &mut *(lparam as *mut TextChildSearch) };
         // SAFETY: Win32 visibility and class-name queries on the enumerated child HWND.
         if unsafe { IsWindowVisible(child) } == 0 {
             return 1;
@@ -699,25 +704,31 @@ mod sys {
         let len = unsafe { GetClassNameW(child, buf.as_mut_ptr(), buf.len() as i32) };
         if len > 0 {
             let class_name = String::from_utf16_lossy(&buf[..len as usize]);
-            if is_text_editor_class(&class_name) {
-                *slot = Some(child);
+            if is_rich_editor_class(&class_name) {
+                search.rich = Some(child);
                 return 0;
+            }
+            if search.plain_edit.is_none() && class_name.eq_ignore_ascii_case("Edit") {
+                search.plain_edit = Some(child);
             }
         }
         1
     }
 
-    /// Targets the visible inner editor control (e.g. Windows 11 Notepad's
-    /// active-tab `RichEditD2DPT` or classic `Edit`) so background `WM_CHAR` /
-    /// key messages actually reach the text box instead of the outer frame.
+    /// Targets the visible inner editor control (preferring Windows 11 Notepad's
+    /// active-tab `RichEditD2DPT`/RichEdit over plain `Edit` boxes like Find)
+    /// so background `WM_CHAR` / key messages reach the document editor.
     fn resolve_background_text_hwnd(hwnd: HWND) -> HWND {
-        let mut found: Option<HWND> = None;
-        let ptr = (&mut found as *mut Option<HWND>) as LPARAM;
-        // SAFETY: `hwnd` is a verified live window and `found` outlives the synchronous call.
+        let mut search = TextChildSearch {
+            rich: None,
+            plain_edit: None,
+        };
+        let ptr = (&mut search as *mut TextChildSearch) as LPARAM;
+        // SAFETY: `hwnd` is a verified live window and `search` outlives the synchronous call.
         unsafe {
             EnumChildWindows(hwnd, Some(enum_visible_text_child), ptr);
         }
-        found.unwrap_or(hwnd)
+        search.rich.or(search.plain_edit).unwrap_or(hwnd)
     }
 
     fn send_inputs(inputs: &[INPUT]) -> Result<(), BackendError> {
