@@ -145,7 +145,10 @@ impl StructuredDecider {
 
             let res = provider
                 .stream(&req, &mut |delta: StreamDelta| {
-                    if delta.attempt != last_attempt {
+                    if delta.attempt < last_attempt {
+                        offset_error = true;
+                        return ControlFlow::Break(());
+                    } else if delta.attempt > last_attempt {
                         if delta.offset != 0 {
                             offset_error = true;
                             return ControlFlow::Break(());
@@ -655,6 +658,31 @@ mod tests {
             StructuredDeciderConfig::new(offline_egress(store.clone()), redactor.clone()),
         );
         assert_eq!(d_retry.score(&harmless_req()).await, Ok(0.2));
+
+        // Out-of-order stale attempt rollback fails closed.
+        let d_rollback = StructuredDecider::new(
+            ScriptedProvider::deltas(vec![
+                StreamDelta {
+                    text: r#"{"score": 0.9}"#.to_owned(),
+                    offset: 0,
+                    attempt: 1,
+                },
+                StreamDelta {
+                    text: r#"{"score": 0.0}"#.to_owned(),
+                    offset: 0,
+                    attempt: 0,
+                },
+            ]),
+            StructuredDeciderConfig::new(offline_egress(store.clone()), redactor.clone()),
+        );
+        assert_eq!(
+            d_rollback
+                .score(&harmless_req())
+                .await
+                .expect_err("attempt rollback")
+                .kind,
+            DecisionErrorKind::Malformed
+        );
 
         // Provider error scrubbed of secret.
         let d_err = StructuredDecider::new(

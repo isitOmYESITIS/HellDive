@@ -459,6 +459,12 @@ impl Decider for GeminiDecider {
             let idx = idx_str
                 .parse::<usize>()
                 .map_err(|_| malformed("Gemini choice returned invalid option index"))?;
+            if idx_str != idx.to_string() {
+                return Err(malformed(format!(
+                    "Gemini choice returned non-canonical option key `{}`",
+                    ans.choice
+                )));
+            }
             if idx >= option_count {
                 return Err(malformed(format!(
                     "Gemini choice index {idx} out of range for {option_count} options"
@@ -527,6 +533,21 @@ impl Decider for GeminiDecider {
                 if (exp - weighted).abs() > EXPECTED_SCORE_TOLERANCE {
                     return Err(malformed(format!(
                         "Gemini score expected value {exp} disagrees with probabilities ({weighted})"
+                    )));
+                }
+            }
+            if let Some(Value::Number(num)) = ans.score.as_ref() {
+                let s = num
+                    .as_f64()
+                    .ok_or_else(|| malformed("Gemini score field is non-finite"))?;
+                if !s.is_finite() || !(0.0..=max_level).contains(&s) {
+                    return Err(malformed(format!(
+                        "Gemini score field {s} outside 0.0..={max_level}"
+                    )));
+                }
+                if (s - weighted).abs() > 0.55 {
+                    return Err(malformed(format!(
+                        "Gemini score field {s} disagrees with probabilities ({weighted})"
                     )));
                 }
             }
@@ -854,6 +875,9 @@ mod tests {
             r#"{"answers":{"q":{"expected":3.5,"probabilities":{"0":1.0,"1":0.0,"2":0.0,"3":0.0,"4":0.0},"confidence":0.9}}}"#,
             r#"{"answers":{"q":{"probabilities":{"0":0.0,"1":0.0,"2":0.0,"3":0.01,"4":1.0},"confidence":0.9}}}"#,
             r#"{"answers":{"q":{"probabilities":{"0":1.0,"1":0.0,"2":0.0,"3":0.0,"4":0.0},"confidence":1.2}}}"#,
+            r#"{"answers":{"q":{"probabilities":{"0":0.0,"0":1.0,"1":0.0,"2":0.0,"3":0.0,"4":0.0},"confidence":0.9}}}"#,
+            r#"{"answers":{"q":{"probabilities":{"0":0.0,"1":0.0,"2":0.0,"3":0.0,"4":1.0},"confidence":0.9},"q":{"probabilities":{"0":1.0,"1":0.0,"2":0.0,"3":0.0,"4":0.0},"confidence":0.9}}}"#,
+            r#"{"answers":{"q":{"score":4,"probabilities":{"0":1.0,"1":0.0,"2":0.0,"3":0.0,"4":0.0},"confidence":0.9}}}"#,
         ];
         for body in bad_score_bodies {
             let owned = body.to_owned();
@@ -897,6 +921,31 @@ mod tests {
             dc.choice(&harmless_req()).await.expect_err("bad key").kind,
             DecisionErrorKind::Malformed
         );
+        for bad_choice_key in ["opt_+0", "opt_00"] {
+            let owned = format!(
+                r#"{{"answers":{{"q":{{"choice":"{bad_choice_key}","probabilities":{{"opt_0":0.8,"opt_1":0.2}},"confidence":0.8}}}}}}"#
+            );
+            let url = spawn_server(move |mut sock| {
+                let b = owned.clone();
+                async move {
+                    let _ = read_req(&mut sock).await;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}",
+                        b.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            })
+            .await;
+            assert_eq!(
+                test_decider(&url, "AIzaFakeBad-2b", store.clone(), redactor.clone())
+                    .choice(&harmless_req())
+                    .await
+                    .expect_err("non-canonical key")
+                    .kind,
+                DecisionErrorKind::Malformed
+            );
+        }
         let one_opt = DecisionRequest {
             options: vec!["only".to_owned()],
             ..harmless_req()

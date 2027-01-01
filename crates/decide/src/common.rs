@@ -17,6 +17,8 @@
 //!     the caller asks instead of combining booleans.
 //! - **Callers must treat every [`DecisionError`] as `Ask`, never as safe.**
 
+use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,7 +29,7 @@ use helldive_privacy::{
 use helldive_protocol::traits::{
     DecisionError, DecisionErrorKind, DecisionRequest, ProviderError, ProviderErrorKind,
 };
-use serde::de::DeserializeOwned;
+use serde::de::{self, DeserializeOwned, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 
 use crate::local::{DEFAULT_RISK_THRESHOLD, LocalDecider};
 
@@ -272,8 +274,115 @@ pub(crate) fn parse_strict_json_bytes<T: DeserializeOwned>(
     parse_strict_json_str(text, label)
 }
 
-/// Rejects empty text and markdown code fences before strict `serde_json`
-/// deserialization.
+/// Maximum JSON nesting depth accepted before failing closed.
+const MAX_DECISION_JSON_DEPTH: usize = 32;
+
+struct UniqueJsonSeed {
+    depth: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for UniqueJsonSeed {
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        if self.depth > MAX_DECISION_JSON_DEPTH {
+            return Err(de::Error::custom("JSON nesting depth limit exceeded"));
+        }
+        deserializer.deserialize_any(UniqueJsonVisitor { depth: self.depth })
+    }
+}
+
+struct UniqueJsonVisitor {
+    depth: usize,
+}
+
+impl<'de> Visitor<'de> for UniqueJsonVisitor {
+    type Value = ();
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("valid JSON with unique object keys")
+    }
+
+    fn visit_bool<E>(self, _v: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E>(self, _v: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E>(self, _v: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> Result<(), E> {
+        if v.is_finite() {
+            Ok(())
+        } else {
+            Err(de::Error::custom("non-finite JSON number"))
+        }
+    }
+
+    fn visit_str<E>(self, _v: &str) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_string<E>(self, _v: String) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_none<E>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<(), A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while seq
+            .next_element_seed(UniqueJsonSeed {
+                depth: self.depth + 1,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<(), A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut seen = BTreeSet::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if !seen.insert(key) {
+                return Err(de::Error::custom("duplicate JSON object key"));
+            }
+            map.next_value_seed(UniqueJsonSeed {
+                depth: self.depth + 1,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+fn validate_unique_json_keys(trimmed: &str, label: &str) -> Result<(), DecisionError> {
+    let mut de = serde_json::Deserializer::from_str(trimmed);
+    UniqueJsonSeed { depth: 0 }
+        .deserialize(&mut de)
+        .map_err(|e| malformed(format!("{label} returned malformed JSON: {e}")))?;
+    de.end()
+        .map_err(|e| malformed(format!("{label} returned trailing JSON tokens: {e}")))
+}
+
+/// Rejects empty text, markdown code fences, and duplicate keys (including
+/// inside `BTreeMap` fields) before strict `serde_json` deserialization.
 pub(crate) fn parse_strict_json_str<T: DeserializeOwned>(
     raw: &str,
     label: &str,
@@ -287,6 +396,7 @@ pub(crate) fn parse_strict_json_str<T: DeserializeOwned>(
             "{label} returned markdown-fenced JSON (rejected)"
         )));
     }
+    validate_unique_json_keys(trimmed, label)?;
     serde_json::from_str(trimmed)
         .map_err(|e| malformed(format!("{label} returned malformed JSON: {e}")))
 }
@@ -398,5 +508,26 @@ pub(crate) fn malformed(message: impl Into<String>) -> DecisionError {
     DecisionError {
         kind: DecisionErrorKind::Malformed,
         message: message.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::Deserialize;
+
+    use super::parse_strict_json_str;
+
+    #[derive(Deserialize)]
+    struct MapWrap {
+        #[allow(dead_code)]
+        answers: std::collections::BTreeMap<String, f64>,
+    }
+
+    #[test]
+    fn rejects_duplicate_keys_trailing_tokens_and_excess_depth() {
+        assert!(parse_strict_json_str::<MapWrap>(r#"{"answers":{"q":0.9,"q":0.1}}"#, "t").is_err());
+        assert!(parse_strict_json_str::<MapWrap>(r#"{"answers":{"q":0.1}} {}"#, "t").is_err());
+        let deep = format!("{}0{}", "[".repeat(40), "]".repeat(40));
+        assert!(parse_strict_json_str::<serde_json::Value>(&deep, "t").is_err());
     }
 }
