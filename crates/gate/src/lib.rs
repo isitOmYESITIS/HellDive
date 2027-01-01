@@ -1868,4 +1868,74 @@ mod tests {
             assert!(crate::is_safe_command(safe), "expected `{safe}` to be safe");
         }
     }
+
+    #[test]
+    fn m4_safe_backout_element_checks_contradictory_fields() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        let cases = [
+            ElementContext {
+                title: "Cancel".to_owned(),
+                label: "Delete permanently".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                help: "Send payment".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                id: "confirm-delete-btn".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                placeholder: "Enter password".to_owned(),
+                ..ElementContext::default()
+            },
+            ElementContext {
+                title: "Cancel".to_owned(),
+                ancestor: "Delete account".to_owned(),
+                ..ElementContext::default()
+            },
+        ];
+
+        for el in cases {
+            let input = GateInput {
+                action: ActionKind::Click,
+                element: Some(el.clone()),
+                risk: RiskInput::Score(0.0),
+                parse_failed: false,
+                is_run_box: false,
+                window_title: None,
+                config: cfg,
+            };
+            let verdict = evaluate(&input);
+            assert!(
+                verdict.requires_confirmation(),
+                "contradictory backout element `{el:?}` must Ask, got {verdict:?}"
+            );
+        }
+
+        // Genuine Cancel inside a delete dialog still stays allowed.
+        let genuine_cancel = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "Cancel".to_owned(),
+                label: "Cancel".to_owned(),
+                dialog: Some("Delete report? This cannot be undone.".to_owned()),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Missing,
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&genuine_cancel).is_allowed());
+    }
 }

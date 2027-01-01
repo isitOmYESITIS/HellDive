@@ -2166,16 +2166,38 @@ fn is_safe_backout_element(element: &ElementContext) -> bool {
     if element.is_password_field || element.is_card_or_otp_field || element.is_username_field {
         return false;
     }
-    let primary = if !element.title.trim().is_empty() {
-        element.title.trim()
-    } else {
-        element.label.trim()
-    };
-    if primary.is_empty() {
+
+    let mut matched_primary = false;
+    for raw in [&element.title, &element.label] {
+        if is_blank_or_invisible(raw) {
+            continue;
+        }
+        let norm = normalize_for_gate(raw).deobfuscated;
+        if !SAFE_BACKOUT_LABEL_RE.is_match(norm.trim()) {
+            return false;
+        }
+        matched_primary = true;
+    }
+    if !matched_primary {
         return false;
     }
-    let norm = normalize_for_gate(primary).deobfuscated;
-    SAFE_BACKOUT_LABEL_RE.is_match(norm.trim())
+
+    // Do not exempt a button whose own metadata carries risky verbs; `dialog`
+    // is intentionally excluded because it describes the enclosing prompt
+    // (e.g. "Delete report? This cannot be undone.") that Cancel backs out of.
+    let metadata = [
+        element.placeholder.as_str(),
+        element.help.as_str(),
+        element.id.as_str(),
+        element.ancestor.as_str(),
+    ]
+    .join(" ");
+    let norm_meta = normalize_for_gate(&metadata).deobfuscated;
+    !(DIALOG_DELETE_TERM_RE.is_match(&norm_meta)
+        || CREDENTIAL_TERM_RE.is_match(&norm_meta)
+        || SEND_TERM_RE.is_match(&norm_meta)
+        || matches_hinglish_or_negation(&norm_meta)
+        || !matches!(matches_pay_term(&norm_meta), Ok(false)))
 }
 
 fn normalize_element_text(element: &ElementContext) -> String {
