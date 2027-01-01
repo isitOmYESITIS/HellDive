@@ -1827,4 +1827,45 @@ mod tests {
         };
         assert!(evaluate(&open_hidden).is_denied());
     }
+
+    #[test]
+    fn m2_safe_command_rejects_obfuscated_raw_input() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        for cmd in ["pw^\r\nd", "ls \u{2014}la", "pw\u{200b}d", "git \\\ndiff"] {
+            let input = GateInput {
+                action: ActionKind::CommandText {
+                    text: cmd.to_owned(),
+                },
+                element: None,
+                risk: RiskInput::Score(0.0),
+                parse_failed: false,
+                is_run_box: false,
+                window_title: None,
+                config: cfg,
+            };
+            let verdict = evaluate(&input);
+            assert!(
+                verdict.requires_confirmation() || verdict.is_denied(),
+                "obfuscated command `{cmd:?}` must not be allowlisted, got {verdict:?}"
+            );
+            assert!(
+                !crate::is_safe_command(cmd),
+                "is_safe_command must reject `{cmd:?}`"
+            );
+        }
+
+        // Plain safe ASCII commands (including uppercase HEAD / cmdlet casing) stay allowed.
+        for safe in [
+            "pwd",
+            "ls -la",
+            "Get-ChildItem",
+            "git rev-parse --abbrev-ref HEAD",
+        ] {
+            assert!(crate::is_safe_command(safe), "expected `{safe}` to be safe");
+        }
+    }
 }

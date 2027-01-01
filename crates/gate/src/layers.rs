@@ -652,7 +652,7 @@ fn evaluate_non_layer3(
                     return (l1, norm_opt, false);
                 }
                 let mut v = l1;
-                if !is_safe_command(&norm.raw_clean) {
+                if !is_safe_command(text_opt.unwrap_or("")) {
                     v = combine(
                         v,
                         ask(
@@ -762,42 +762,46 @@ fn evaluate_non_layer3(
 
 /// Exact read-only safe-command allowlist for [`TargetKind::CommandContext`].
 ///
-/// Rejects any shell metacharacter, redirection, pipe, chain, brace, subshell,
-/// quote, newline, variable expansion, or unknown flag.
+/// Inspects the *raw* un-normalized command string and rejects any non-ASCII
+/// character, control character (including `\r`, `\n`, `\t`), shell
+/// metacharacter, continuation character (`^`, `` ` ``, `\`), redirection,
+/// pipe, chain, brace, subshell, quote, variable expansion, or unknown flag.
 #[must_use]
-pub fn is_safe_command(raw_clean: &str) -> bool {
-    let trimmed = raw_clean.trim();
+pub fn is_safe_command(raw_text: &str) -> bool {
+    if !raw_text.is_ascii()
+        || raw_text.chars().any(|c| {
+            c.is_control()
+                || matches!(
+                    c,
+                    ';' | '|'
+                        | '&'
+                        | '{'
+                        | '}'
+                        | '('
+                        | ')'
+                        | '<'
+                        | '>'
+                        | '`'
+                        | '\\'
+                        | '$'
+                        | '%'
+                        | '!'
+                        | '^'
+                        | '"'
+                        | '\''
+                )
+        })
+    {
+        return false;
+    }
+
+    let trimmed = raw_text.trim_matches(' ');
     if trimmed.is_empty() {
         return false;
     }
 
-    if trimmed.chars().any(|c| {
-        matches!(
-            c,
-            ';' | '|'
-                | '&'
-                | '\n'
-                | '\r'
-                | '\t'
-                | '{'
-                | '}'
-                | '('
-                | ')'
-                | '<'
-                | '>'
-                | '`'
-                | '$'
-                | '%'
-                | '!'
-                | '^'
-                | '"'
-                | '\''
-        )
-    }) {
-        return false;
-    }
-
-    let tokens: Vec<&str> = trimmed.split(' ').filter(|t| !t.is_empty()).collect();
+    let lowered = trimmed.to_ascii_lowercase();
+    let tokens: Vec<&str> = lowered.split(' ').filter(|t| !t.is_empty()).collect();
     let Some((&first, rest)) = tokens.split_first() else {
         return false;
     };
