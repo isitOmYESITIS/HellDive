@@ -555,7 +555,13 @@ name = "helldive-decide"
 version = "0.1.0"
 dependencies = [
  "helldive-gate",
+ "helldive-privacy",
  "helldive-protocol",
+ "helldive-providers",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

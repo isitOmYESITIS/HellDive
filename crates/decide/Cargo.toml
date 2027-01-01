@@ -9,4 +9,13 @@ publish.workspace = true
 
 [dependencies]
 helldive-gate = { version = "0.1.0", path = "../gate" }
+helldive-privacy = { version = "0.1.0", path = "../privacy" }
 helldive-protocol = { version = "0.1.0", path = "../protocol" }
+helldive-providers = { version = "0.1.0", path = "../providers" }
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["time"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
