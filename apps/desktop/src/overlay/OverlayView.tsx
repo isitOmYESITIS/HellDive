@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, onCleanup, onMount } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from "solid-js";
 import { Copy, CornerDownLeft, Lock, Pause, Square, X } from "lucide-solid";
 import type { CompanionSnapshot, CompanionState, DrawItem } from "../shared/types";
 import { HellDiveMark } from "../shared/components/HellDiveMark";
@@ -91,15 +91,32 @@ export function OverlayView(props: {
   onInteractiveChange?: (interactive: boolean) => void;
   contained?: boolean;
 }) {
-  let hoveringInteractive = false;
-  const interactiveEnter = () => {
-    hoveringInteractive = true;
-    props.onInteractiveChange?.(true);
+  const hoveredIds = new Set<string>();
+  const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const interactiveEnter = (id: string) => {
+    const wasEmpty = hoveredIds.size === 0;
+    hoveredIds.add(id);
+    if (wasEmpty) props.onInteractiveChange?.(true);
   };
-  const interactiveLeave = () => {
-    if (!hoveringInteractive) return;
-    hoveringInteractive = false;
+  const interactiveLeave = (id: string) => {
+    if (!hoveredIds.delete(id)) return;
+    if (hoveredIds.size === 0) props.onInteractiveChange?.(false);
+  };
+  const clearAllInteractive = () => {
+    if (hoveredIds.size === 0) return;
+    hoveredIds.clear();
     props.onInteractiveChange?.(false);
+  };
+  const handleCopyAnswer = (id: string, value: string) => {
+    navigator.clipboard?.writeText(value).catch(() => {});
+    setCopiedId(id);
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyTimer = undefined;
+      setCopiedId(null);
+    }, 1500);
   };
 
   const limited = createMemo(() => enforceDrawLimits(props.drawings));
@@ -118,35 +135,45 @@ export function OverlayView(props: {
   );
 
   // Prevent full-screen overlay from staying click-blocking if a hovered card
-  // disappears on Esc/clear or secure-field masking.
-  let prevVisibleCount = 0;
+  // or LabelPill disappears on Esc/clear, idle transition, or secure-field masking.
   createEffect(() => {
-    const count = visibleDrawings().length;
-    if (props.secureFieldBlocked || (prevVisibleCount > 0 && count === 0)) {
-      interactiveLeave();
+    const activeIds = new Set<string>();
+    for (const d of visibleDrawings()) {
+      if (d.kind === "card" || d.kind === "answer") activeIds.add(d.id);
     }
-    prevVisibleCount = count;
+    if (props.companion.state !== "idle") activeIds.add("__label_pill__");
+    if (props.secureFieldBlocked) {
+      clearAllInteractive();
+      return;
+    }
+    for (const id of [...hoveredIds]) {
+      if (!activeIds.has(id)) hoveredIds.delete(id);
+    }
+    if (hoveredIds.size === 0) props.onInteractiveChange?.(false);
   });
 
   onMount(() => {
     if (props.contained) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && visibleDrawings().length > 0 && props.onClearDrawings) {
-        interactiveLeave();
+        clearAllInteractive();
         props.onClearDrawings();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     onCleanup(() => {
       window.removeEventListener("keydown", onKeyDown);
-      interactiveLeave();
+      clearAllInteractive();
     });
   });
 
-  onCleanup(() => interactiveLeave());
+  onCleanup(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+    clearAllInteractive();
+  });
 
   const handleClear = () => {
-    interactiveLeave();
+    clearAllInteractive();
     props.onClearDrawings?.();
   };
 
@@ -375,14 +402,14 @@ export function OverlayView(props: {
 
               <Show when={d.kind === "card"}>
                 <div
-                  class="hd-floating-surface pointer-events-auto absolute rounded-[8px] p-3 text-[11px] text-hd-ink2"
+                  class="hd-floating-surface pointer-events-auto absolute max-w-[calc(100%-8px)] rounded-[8px] p-3 text-[11px] text-hd-ink2"
                   style={{
                     left: `${Math.max(4, d.x ?? 0)}px`,
                     top: `${Math.max(4, d.y ?? 0)}px`,
                     width: `${d.w ?? 240}px`,
                   }}
-                  onMouseEnter={interactiveEnter}
-                  onMouseLeave={interactiveLeave}
+                  onMouseEnter={() => interactiveEnter(d.id)}
+                  onMouseLeave={() => interactiveLeave(d.id)}
                 >
                   <div class="whitespace-pre-line leading-relaxed">{text()}</div>
                   <Show when={props.onClearDrawings}>
@@ -400,24 +427,24 @@ export function OverlayView(props: {
 
               <Show when={d.kind === "answer"}>
                 <div
-                  class="hd-popover-shell pointer-events-auto absolute rounded-[8px] p-3 text-[11px] text-hd-ink"
+                  class="hd-popover-shell pointer-events-auto absolute max-w-[calc(100%-8px)] rounded-[8px] p-3 text-[11px] text-hd-ink"
                   style={{
                     left: `${Math.max(4, d.x ?? 0)}px`,
                     top: `${Math.max(4, d.y ?? 0)}px`,
                     width: `${d.w ?? 290}px`,
                   }}
-                  onMouseEnter={interactiveEnter}
-                  onMouseLeave={interactiveLeave}
+                  onMouseEnter={() => interactiveEnter(d.id)}
+                  onMouseLeave={() => interactiveLeave(d.id)}
                 >
                   <div class="mb-1.5 flex items-center justify-between text-[10px] font-medium uppercase tracking-[0.04em] text-hd-ink3">
                     <span>Answer</span>
                     <div class="flex items-center gap-1 normal-case tracking-normal">
                       <button
                         type="button"
-                        onClick={() => navigator.clipboard?.writeText(text()).catch(() => {})}
+                        onClick={() => handleCopyAnswer(d.id, text())}
                         class="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-hd-ink3 hover:bg-hd-hover hover:text-hd-ink cursor-pointer"
                       >
-                        <Copy class="h-2.5 w-2.5" /> Copy
+                        <Copy class="h-2.5 w-2.5" /> {copiedId() === d.id ? "Copied" : "Copy"}
                       </button>
                       <Show when={props.onInsertAnswer}>
                         <button
@@ -462,8 +489,8 @@ export function OverlayView(props: {
             state={props.companion.state}
             label={props.companion.label}
             onStop={props.onStop}
-            onMouseEnter={interactiveEnter}
-            onMouseLeave={interactiveLeave}
+            onMouseEnter={() => interactiveEnter("__label_pill__")}
+            onMouseLeave={() => interactiveLeave("__label_pill__")}
           />
         </Show>
       </div>

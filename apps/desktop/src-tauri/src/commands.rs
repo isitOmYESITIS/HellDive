@@ -1471,7 +1471,7 @@ pub(crate) struct PopoverBounds {
 }
 
 /// Computes logical window bounds for the popover in collapsed (`76×76` dot)
-/// or expanded (`448×636` dot + popover) state at free normalized coordinates
+/// or expanded (`464×636` dot + popover) state at free normalized coordinates
 /// `(dot_x, dot_y)`, clamped inside the monitor.
 pub(crate) fn compute_popover_bounds(
     collapsed: bool,
@@ -1536,7 +1536,7 @@ fn compute_popover_bounds_inner(
         });
     }
 
-    let win_w = 448.0_f64.min(mon_width);
+    let win_w = 464.0_f64.min(mon_width);
     let win_h = 636.0_f64.min(mon_height);
     let open_left = open_left_override.unwrap_or(dot_x >= 0.5);
     let raw_x = if open_left {
@@ -2067,7 +2067,17 @@ mod tests {
 
         let e =
             compute_popover_bounds(false, 1.0, 1.0, 0.0, 0.0, 1920.0, 1080.0).expect("expanded");
-        assert_eq!((e.w, e.h), (448.0, 636.0));
+        assert_eq!((e.w, e.h), (464.0, 636.0));
+        assert!(
+            e.dot_rel_x >= 372.0 + 12.0 + 8.0,
+            "right-edge popover must clear dot"
+        );
+        let e_left =
+            compute_popover_bounds(false, 0.0, 0.5, 0.0, 0.0, 1920.0, 1080.0).expect("left");
+        assert!(
+            e_left.dot_rel_x + 52.0 + 12.0 + 372.0 <= e_left.w,
+            "left-edge popover must fit inside window"
+        );
         assert!(e.x >= 0.0 && e.x + e.w <= 1920.0);
         assert!(e.y >= 0.0 && e.y + e.h <= 1080.0);
         // Dot screen position matches identically between collapsed & expanded.

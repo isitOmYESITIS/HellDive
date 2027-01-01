@@ -60,9 +60,14 @@ export function ShowcaseView(props: {
   const [overlayPaused, setOverlayPaused] = createSignal(false);
   const [overlaySecureBlocked, setOverlaySecureBlocked] = createSignal(false);
 
+  let toastTimer: ReturnType<typeof setTimeout> | undefined;
   const flash = (msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(null), 2000);
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastTimer = undefined;
+      setToast(null);
+    }, 2000);
   };
 
   let benchRaf = 0;
@@ -138,7 +143,10 @@ export function ShowcaseView(props: {
     benchRaf = requestAnimationFrame(tick);
   });
 
-  onCleanup(() => stopBench());
+  onCleanup(() => {
+    if (toastTimer) clearTimeout(toastTimer);
+    stopBench();
+  });
 
   return (
     <div class="min-h-screen w-full bg-hd-void text-hd-ink flex flex-col">
@@ -216,7 +224,9 @@ export function ShowcaseView(props: {
                   {(entry) => (
                     <button
                       type="button"
-                      onClick={() => setDotState(entry.state)}
+                      onClick={() =>
+                        setDotState((cur) => (cur === entry.state ? undefined : entry.state))
+                      }
                       class={`h-[24px] rounded-[6px] border px-2.5 text-[10.5px] transition-colors cursor-pointer ${
                         dotState() === entry.state
                           ? "border-hd-canopy/60 bg-hd-canopy/14 font-semibold text-hd-ink"

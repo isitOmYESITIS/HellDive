@@ -36,6 +36,7 @@
         "width": 700,
         "height": 640,
         "resizable": false,
+        "maximizable": false,
         "center": true,
         "visible": false
       },

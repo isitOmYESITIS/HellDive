@@ -20,17 +20,18 @@ export function ConfirmPill(props: {
 
   const radius = 9;
   const circumference = 2 * Math.PI * radius;
+  const remaining = () => Math.max(0, props.prompt.countdownS);
   const progress = () =>
-    Math.max(0, Math.min(1, props.prompt.countdownS / Math.max(1, props.prompt.totalS)));
+    Math.max(0, Math.min(1, remaining() / Math.max(1, props.prompt.totalS)));
   const dashOffset = () => circumference * (1 - progress());
-  const urgent = () => props.prompt.countdownS <= 10;
+  const urgent = () => remaining() <= 10;
 
   return (
     <div
       role="alertdialog"
       aria-live="assertive"
       aria-atomic="true"
-      aria-label={`Confirm action: ${props.prompt.summary}, cancels in ${props.prompt.countdownS} seconds`}
+      aria-label={`Confirm action: ${props.prompt.summary}, cancels in ${remaining()} seconds`}
       title={props.prompt.alwaysAsk ? "Always asks before running" : props.prompt.detail}
       class="hd-floating-surface inline-flex h-[34px] max-w-[460px] items-center gap-[8px] rounded-full pl-[6px] pr-[5px] text-hd-ink animate-hd-fade-up select-none"
     >
@@ -58,7 +59,7 @@ export function ConfirmPill(props: {
           />
         </svg>
         <span class="absolute text-[9px] font-bold tabular-nums text-hd-ink">
-          {props.prompt.countdownS}
+          {remaining()}
         </span>
       </div>
 
@@ -66,14 +67,14 @@ export function ConfirmPill(props: {
         {props.prompt.summary}
       </span>
       <span class="shrink-0 text-[10.5px] tabular-nums text-hd-ink3">
-        in {props.prompt.countdownS} s
+        in {remaining()} s
       </span>
 
       <span class="h-[16px] w-px shrink-0 bg-[var(--hd-hairline-strong)]" aria-hidden="true" />
 
       <button
         type="button"
-        disabled={!armed()}
+        disabled={!armed() || remaining() <= 0}
         onClick={() => props.onReply(props.prompt.confirmId, false)}
         class="h-[24px] shrink-0 rounded-full bg-hd-elevated px-[11px] text-[11px] font-medium text-hd-ink hover:bg-hd-hover disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
       >
@@ -81,7 +82,7 @@ export function ConfirmPill(props: {
       </button>
       <button
         type="button"
-        disabled={!armed()}
+        disabled={!armed() || remaining() <= 0}
         onClick={() => props.onReply(props.prompt.confirmId, true)}
         class="h-[24px] shrink-0 rounded-full border border-hd-canopy/35 bg-hd-canopy/14 px-[11px] text-[11px] font-semibold text-hd-canopy-hi hover:bg-hd-canopy/22 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed transition-colors"
       >

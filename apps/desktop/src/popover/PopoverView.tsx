@@ -1,4 +1,4 @@
-import { For, Show, createSignal } from "solid-js";
+import { For, Show, createEffect, createSignal, onCleanup } from "solid-js";
 import {
   ArrowUp,
   ChevronDown,
@@ -61,6 +61,35 @@ export function PopoverView(props: {
 }) {
   const [prompt, setPrompt] = createSignal("");
   const [pickerOpen, setPickerOpen] = createSignal(false);
+  const [copiedAnswer, setCopiedAnswer] = createSignal(false);
+
+  let footerRef: HTMLElement | undefined;
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+
+  onCleanup(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
+
+  createEffect(() => {
+    if (!pickerOpen()) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (footerRef && !footerRef.contains(e.target as Node)) {
+        setPickerOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    onCleanup(() => document.removeEventListener("mousedown", onPointerDown));
+  });
+
+  const handleCopyAnswer = (text: string) => {
+    navigator.clipboard?.writeText(text).catch(() => {});
+    setCopiedAnswer(true);
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyTimer = undefined;
+      setCopiedAnswer(false);
+    }, 1500);
+  };
 
   const handleSubmit = (e?: Event) => {
     e?.preventDefault();
@@ -81,9 +110,9 @@ export function PopoverView(props: {
       : MODE_META[props.snapshot.mode].note;
 
   return (
-    <div class="hd-popover-shell flex w-[372px] flex-col overflow-hidden rounded-[20px] text-hd-ink">
+    <div class="hd-popover-shell flex max-h-[608px] w-[372px] flex-col overflow-hidden rounded-[20px] text-hd-ink">
       {/* Header */}
-      <header class="flex items-center gap-2.5 px-4 pt-4 pb-2.5">
+      <header class="flex shrink-0 items-center gap-2.5 px-4 pt-4 pb-2.5">
         <HellDiveMark
           size={22}
           state={
@@ -138,7 +167,10 @@ export function PopoverView(props: {
           type="button"
           aria-label="History"
           title="History"
-          onClick={props.onOpenHistory}
+          onClick={() => {
+            setPickerOpen(false);
+            props.onOpenHistory();
+          }}
           class="flex h-[28px] w-[28px] items-center justify-center rounded-full text-hd-ink3 hover:bg-white/[0.08] hover:text-hd-ink transition-colors cursor-pointer"
         >
           <Clock class="h-[14px] w-[14px]" />
@@ -147,7 +179,10 @@ export function PopoverView(props: {
           type="button"
           aria-label="Settings"
           title="Settings"
-          onClick={props.onOpenSettings}
+          onClick={() => {
+            setPickerOpen(false);
+            props.onOpenSettings();
+          }}
           class="flex h-[28px] w-[28px] items-center justify-center rounded-full text-hd-ink3 hover:bg-white/[0.08] hover:text-hd-ink transition-colors cursor-pointer"
         >
           <Settings class="h-[14px] w-[14px]" />
@@ -155,7 +190,7 @@ export function PopoverView(props: {
       </header>
 
       {/* Hero Ask Command Bar */}
-      <div class="px-4 pt-1">
+      <div class="shrink-0 px-4 pt-1">
         <form
           onSubmit={handleSubmit}
           class="hd-ask-bar flex h-[46px] items-center gap-2.5 rounded-[14px] pl-2 pr-2"
@@ -214,7 +249,7 @@ export function PopoverView(props: {
       </div>
 
       {/* Mode Selector */}
-      <div class="px-4 pt-3 pb-1">
+      <div class="shrink-0 px-4 pt-3 pb-1">
         <div
           role="tablist"
           aria-label="Execution mode"
@@ -256,6 +291,8 @@ export function PopoverView(props: {
         <p class="mt-2 px-1 text-[11px] leading-snug text-hd-ink2">{activeModeNote()}</p>
       </div>
 
+      {/* Scrollable middle section prevents clipping footer inside the 636 px expanded window */}
+      <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
       {/* Optional Answer / Problem Card */}
       <Show when={props.snapshot.answer}>
         {(ans) => (
@@ -279,9 +316,9 @@ export function PopoverView(props: {
               <div class="mt-2.5 flex items-center gap-1.5">
                 <SecondaryButton
                   class="rounded-full bg-white/[0.07] border-transparent hover:bg-white/[0.12]"
-                  onClick={() => navigator.clipboard?.writeText(ans()).catch(() => {})}
+                  onClick={() => handleCopyAnswer(ans())}
                 >
-                  Copy
+                  {copiedAnswer() ? "Copied" : "Copy"}
                 </SecondaryButton>
                 <Show when={!props.snapshot.answerIsProblem}>
                   <SecondaryButton
@@ -404,9 +441,14 @@ export function PopoverView(props: {
         </div>
       </Show>
 
+      </div>
+
       {/* Bottom Dock Row */}
       <footer
-        class="relative mt-2 flex items-center justify-between gap-2 px-4 pt-2 pb-3.5 text-[10.5px] text-hd-ink3"
+        ref={(el) => {
+          footerRef = el;
+        }}
+        class="relative mt-2 flex shrink-0 items-center justify-between gap-2 px-4 pt-2 pb-3.5 text-[10.5px] text-hd-ink3"
         onKeyDown={(e) => {
           if (e.key === "Escape" && pickerOpen()) {
             e.stopPropagation();
