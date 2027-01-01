@@ -542,6 +542,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "helldive-cli"
+version = "0.1.0"
+dependencies = [
+ "helldive-audio",
+ "helldive-brain",
+ "helldive-config",
+ "helldive-decide",
+ "helldive-privacy",
+ "helldive-protocol",
+ "helldive-providers",
+ "helldive-storage",
+ "helldive-win-backend",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "helldive-config"
 version = "0.1.0"
 dependencies = [
