@@ -578,6 +578,7 @@ async fn main() -> ExitCode {
                             } else {
                                 None
                             };
+                            cfg.key_bound_origin = bound.clone();
                             let loc = lookup_ollama_locality(
                                 &base_url,
                                 model,

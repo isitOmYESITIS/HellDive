@@ -29,8 +29,9 @@ use std::process::ExitCode;
 use helldive_privacy::{PrivacyRedactor, SharedRedactor};
 use helldive_protocol::traits::{Provider, ProviderRequest, StreamDelta};
 use helldive_providers::{
-    AnthropicConfig, AnthropicProvider, FakeProvider, GeminiConfig, GeminiProvider, OllamaConfig,
-    OllamaProvider, OpenAiConfig, OpenAiProvider, OpenRouterConfig, OpenRouterProvider,
+    AnthropicConfig, AnthropicProvider, FakeProvider, GeminiConfig, GeminiProvider, KeyOrigin,
+    OllamaConfig, OllamaProvider, OpenAiConfig, OpenAiProvider, OpenRouterConfig,
+    OpenRouterProvider,
 };
 
 const DEFAULT_PROMPT: &str = "Reply with the single word: ok";
@@ -252,6 +253,11 @@ fn build_provider(args: &Args, redactor: &SharedRedactor) -> Result<SelectedProv
             if let Some(ref url) = args.base_url {
                 cfg.base_url = url.clone();
             }
+            cfg.key_bound_origin = if cfg.api_key.is_some() {
+                Some(KeyOrigin::parse(&cfg.base_url).map_err(|e| e.message)?)
+            } else {
+                None
+            };
             cfg.think = args.think;
             let p = OllamaProvider::new(cfg, redactor.clone()).map_err(|e| e.message)?;
             Ok(SelectedProvider::Generic(Box::new(p)))
