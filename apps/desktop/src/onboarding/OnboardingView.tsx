@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 import {
   AlertTriangle,
   Check,
@@ -44,7 +44,7 @@ const STEP_COPY: Record<StepId, { title: string; subtitle: string; primary: stri
   },
   4: {
     title: "Voice setup",
-    subtitle: "Hold Ctrl+Space from any Windows app to talk, or keep speech 100% on this PC.",
+    subtitle: "Hold your talk shortcut from any Windows app to talk, or keep speech 100% on this PC.",
     primary: "Continue",
   },
   5: {
@@ -56,6 +56,7 @@ const STEP_COPY: Record<StepId, { title: string; subtitle: string; primary: stri
 
 export function OnboardingView(props: {
   snapshot: UiSnapshot;
+  fullWindow?: boolean;
   onSaveKey: (provider: string, key: string) => void;
   onSelectProvider: (provider: string, model: string) => void;
   onAcceptConsent: () => void;
@@ -65,9 +66,16 @@ export function OnboardingView(props: {
   const [step, setStep] = createSignal<StepId>(1);
   const [provider, setProvider] = createSignal(props.snapshot.settings.provider);
   const [model, setModel] = createSignal(props.snapshot.settings.model);
+  const [selectionEdited, setSelectionEdited] = createSignal(false);
   const [apiKeyDraft, setApiKeyDraft] = createSignal("");
   const [keySaved, setKeySaved] = createSignal(false);
   const [dryRunDone, setDryRunDone] = createSignal(false);
+
+  createEffect(() => {
+    if (selectionEdited()) return;
+    setProvider(props.snapshot.settings.provider);
+    setModel(props.snapshot.settings.model);
+  });
 
   const selectedProvider = createMemo(
     () => PROVIDER_CATALOG.find((p) => p.id === provider()) ?? PROVIDER_CATALOG[0],
@@ -82,6 +90,7 @@ export function OnboardingView(props: {
   };
 
   const handleProviderChange = (next: string) => {
+    setSelectionEdited(true);
     setProvider(next);
     const meta = PROVIDER_CATALOG.find((p) => p.id === next);
     if (meta) setModel(meta.defaultModel);
@@ -113,9 +122,15 @@ export function OnboardingView(props: {
   };
 
   return (
-    <div class="hd-popover-shell flex w-full max-w-[700px] min-h-[600px] flex-col overflow-hidden rounded-[12px] text-hd-ink">
+    <div
+      class={
+        props.fullWindow
+          ? "hd-popover-shell flex h-full w-full flex-col overflow-hidden text-hd-ink shadow-none"
+          : "hd-popover-shell flex w-full max-w-[700px] min-h-[600px] flex-col overflow-hidden rounded-[12px] text-hd-ink"
+      }
+    >
       {/* Top bar */}
-      <header class="flex items-center justify-between bg-hd-surface px-[24px] py-[16px]">
+      <header class="flex shrink-0 items-center justify-between bg-hd-surface px-[24px] py-[16px]">
         <div class="flex items-center gap-2">
           <HellDiveMark size={18} state="idle" />
           <span class="text-[14px] font-bold tracking-[-0.02em] text-hd-ink">HellDive</span>
@@ -191,7 +206,7 @@ export function OnboardingView(props: {
       </div>
 
       {/* Main body */}
-      <main class="flex-1 bg-hd-surface px-[36px] pt-[24px] pb-[20px]">
+      <main class="min-h-0 flex-1 overflow-y-auto bg-hd-surface px-[36px] pt-[24px] pb-[20px]">
         {/* Thin progress ticks */}
         <div class="mb-[14px] flex items-center gap-[5px]">
           <For each={[1, 2, 3, 4, 5]}>
@@ -217,12 +232,20 @@ export function OnboardingView(props: {
           {STEP_COPY[step()].title}
         </h2>
         <p class="mt-[6px] max-w-[560px] text-[12px] leading-relaxed text-hd-ink2">
-          {STEP_COPY[step()].subtitle}
+          {step() === 4
+            ? `Hold ${props.snapshot.settings.pttShortcut} from any Windows app to talk, or keep speech 100% on this PC.`
+            : STEP_COPY[step()].subtitle}
         </p>
 
         {/* STEP 1: Pick a model (single CTA lives in footer!) */}
         <Show when={step() === 1}>
-          <div class="mt-[18px] animate-hd-fade-up">
+          <form
+            class="mt-[18px] animate-hd-fade-up"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handlePrimary();
+            }}
+          >
             <div class="flex flex-col gap-[8px] sm:flex-row sm:items-center">
               <div class="shrink-0 sm:w-[160px]">
                 <SelectField
@@ -236,7 +259,10 @@ export function OnboardingView(props: {
                 <TextField
                   label="Model ID"
                   value={model()}
-                  onInput={setModel}
+                  onInput={(next) => {
+                    setSelectionEdited(true);
+                    setModel(next);
+                  }}
                   placeholder={selectedProvider().defaultModel}
                 />
               </div>
@@ -280,7 +306,8 @@ export function OnboardingView(props: {
                 </Badge>
               </Show>
             </div>
-          </div>
+            <button type="submit" class="hidden" aria-hidden="true" tabindex={-1} />
+          </form>
         </Show>
 
         {/* STEP 2: What leaves your PC */}
@@ -412,7 +439,7 @@ export function OnboardingView(props: {
       </main>
 
       {/* Single consistent footer action bar */}
-      <footer class="flex items-center justify-between border-t border-[var(--hd-hairline)] bg-hd-surface px-[36px] py-[12px]">
+      <footer class="flex shrink-0 items-center justify-between border-t border-[var(--hd-hairline)] bg-hd-surface px-[36px] py-[12px]">
         <button
           type="button"
           disabled={step() === 1}

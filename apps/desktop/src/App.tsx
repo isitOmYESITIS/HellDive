@@ -48,15 +48,52 @@ function detectWindowKind(): WindowKind {
   return isTauriRuntime() ? "popover" : "preview";
 }
 
+const SETTINGS_VIEW_KEY = "hd-settings-view-request";
+
+function readRequestedSettingsView(): "settings" | "history" | null {
+  try {
+    const raw = window.localStorage.getItem(SETTINGS_VIEW_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { view?: unknown };
+    if (parsed.view === "history" || parsed.view === "settings") {
+      return parsed.view;
+    }
+  } catch {
+    // Ignore storage errors in restricted webviews.
+  }
+  return null;
+}
+
+function requestSettingsWindow(view: "settings" | "history"): void {
+  try {
+    window.localStorage.setItem(SETTINGS_VIEW_KEY, JSON.stringify({ view, ts: Date.now() }));
+  } catch {
+    // Ignore storage errors.
+  }
+  void openWindow("settings");
+}
+
 export default function App() {
   const kind = createMemo(() => detectWindowKind());
   const [snap, setSnap] = createSignal<UiSnapshot>(structuredClone(INITIAL_MOCK_SNAPSHOT));
-  const [showHistoryInSettings, setShowHistoryInSettings] = createSignal(false);
+  const [showHistoryInSettings, setShowHistoryInSettings] = createSignal(
+    readRequestedSettingsView() === "history",
+  );
 
   onMount(() => {
     const k = kind();
     document.body.classList.toggle("hd-transparent", k === "overlay" || k === "confirm" || k === "popover");
     document.body.classList.toggle("hd-solid", k === "preview" || k === "onboarding" || k === "settings");
+
+    if (k === "settings") {
+      const onStorage = (e: StorageEvent) => {
+        if (e.key !== SETTINGS_VIEW_KEY) return;
+        const next = readRequestedSettingsView();
+        if (next) setShowHistoryInSettings(next === "history");
+      };
+      window.addEventListener("storage", onStorage);
+      onCleanup(() => window.removeEventListener("storage", onStorage));
+    }
 
     if (!isTauriRuntime()) return;
 
@@ -364,11 +401,11 @@ export default function App() {
                 onToggleMic={handleMic}
                 onOpenSettings={() => {
                   setShowHistoryInSettings(false);
-                  void openWindow("settings");
+                  requestSettingsWindow("settings");
                 }}
                 onOpenHistory={() => {
                   setShowHistoryInSettings(true);
-                  void openWindow("settings");
+                  requestSettingsWindow("history");
                 }}
                 onDismissAnswer={handleDismissAnswer}
               />
@@ -399,11 +436,11 @@ export default function App() {
             onToggleMic={handleMic}
             onOpenSettings={() => {
               setShowHistoryInSettings(false);
-              void openWindow("settings");
+              requestSettingsWindow("settings");
             }}
             onOpenHistory={() => {
               setShowHistoryInSettings(true);
-              void openWindow("settings");
+              requestSettingsWindow("history");
             }}
             onDismissAnswer={handleDismissAnswer}
           />
@@ -411,12 +448,12 @@ export default function App() {
       </Show>
 
       <Show when={kind() === "onboarding"}>
-        <div class="flex min-h-screen flex-col items-center justify-center gap-2 bg-hd-void p-4">
+        <div class="flex h-screen w-screen flex-col overflow-hidden bg-hd-void">
           <Show when={snap().answerIsProblem && snap().answer}>
             {(msg) => (
               <div
                 role="alert"
-                class="flex w-full max-w-[700px] items-center justify-between gap-3 rounded-[8px] border border-hd-cutaway/40 bg-hd-cutaway/12 px-3 py-2 text-[11px] text-hd-ink"
+                class="flex shrink-0 items-center justify-between gap-3 border-b border-hd-cutaway/35 bg-hd-cutaway/12 px-4 py-2 text-[11px] text-hd-ink"
               >
                 <span class="min-w-0 truncate">{msg()}</span>
                 <button
@@ -429,17 +466,20 @@ export default function App() {
               </div>
             )}
           </Show>
-          <OnboardingView
-            snapshot={snap()}
-            onSaveKey={handleSaveKey}
-            onSelectProvider={(provider, model) => patchSettings({ provider, model })}
-            onAcceptConsent={() => patchSettings({ consentAccepted: true })}
-            onInstallSpeech={handleInstallSpeech}
-            onComplete={() => {
-              patchSettings({ onboardingComplete: true });
-              void openWindow("popover");
-            }}
-          />
+          <div class="min-h-0 flex-1 overflow-hidden">
+            <OnboardingView
+              fullWindow
+              snapshot={snap()}
+              onSaveKey={handleSaveKey}
+              onSelectProvider={(provider, model) => patchSettings({ provider, model })}
+              onAcceptConsent={() => patchSettings({ consentAccepted: true })}
+              onInstallSpeech={handleInstallSpeech}
+              onComplete={() => {
+                patchSettings({ onboardingComplete: true });
+                void openWindow("popover");
+              }}
+            />
+          </div>
         </div>
       </Show>
 
@@ -470,6 +510,17 @@ export default function App() {
                   fullWindow
                   snapshot={snap()}
                   onReplay={(item) => handleSubmit(item.title, "dry-run")}
+                  onBackToSettings={() => {
+                    setShowHistoryInSettings(false);
+                    try {
+                      window.localStorage.setItem(
+                        SETTINGS_VIEW_KEY,
+                        JSON.stringify({ view: "settings", ts: Date.now() }),
+                      );
+                    } catch {
+                      // Ignore storage errors.
+                    }
+                  }}
                 />
               }
             >
@@ -502,7 +553,7 @@ export default function App() {
 
       <Show when={kind() === "confirm" && snap().confirm}>
         {(prompt) => (
-          <div class="flex min-h-screen items-center justify-center p-2">
+          <div class="flex h-screen w-screen items-center justify-center overflow-hidden p-2">
             <ConfirmPill prompt={prompt()} onReply={handleConfirm} />
           </div>
         )}

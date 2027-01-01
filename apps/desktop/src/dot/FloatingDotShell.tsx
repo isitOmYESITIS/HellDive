@@ -11,7 +11,7 @@ export const GENIE_DURATION_MS = 420;
 const DOT_SIZE_PX = 52;
 const LOGO_SIZE_PX = 44;
 const STAGE_EDGE_MARGIN = 14;
-const PANEL_GAP_PX = 14;
+const PANEL_GAP_PX = 12;
 const PANEL_WIDTH_PX = 372;
 const DRAG_THRESHOLD_PX = 5;
 const GENIE_SLICE_COUNT = 22;
@@ -35,15 +35,40 @@ function prefersReducedMotion(): boolean {
   );
 }
 
-function stripIds(root: HTMLElement): void {
+function uniquifyCloneIds(root: HTMLElement, suffix: string): void {
+  const idMap = new Map<string, string>();
+  const grads = root.querySelectorAll("linearGradient[id], radialGradient[id]");
+  for (let i = 0; i < grads.length; i++) {
+    const el = grads[i];
+    const oldId = el.getAttribute("id");
+    if (!oldId) continue;
+    const nextId = `${oldId}-g-${suffix}-${i}`;
+    idMap.set(oldId, nextId);
+    el.setAttribute("id", nextId);
+  }
+  if (idMap.size > 0) {
+    const styled = root.querySelectorAll("[fill*='url(#'], [stroke*='url(#']");
+    for (let i = 0; i < styled.length; i++) {
+      const node = styled[i];
+      for (const attr of ["fill", "stroke"]) {
+        const val = node.getAttribute(attr);
+        if (!val) continue;
+        let updated = val;
+        idMap.forEach((nextId, oldId) => {
+          updated = updated.replaceAll(`url(#${oldId})`, `url(#${nextId})`);
+        });
+        if (updated !== val) node.setAttribute(attr, updated);
+      }
+    }
+  }
   root.removeAttribute("id");
   const all = root.querySelectorAll("[id]");
   for (let i = 0; i < all.length; i++) {
-    all[i].removeAttribute("id");
-  }
-  const grads = root.querySelectorAll("linearGradient[id], radialGradient[id]");
-  for (let i = 0; i < grads.length; i++) {
-    grads[i].removeAttribute("id");
+    const el = all[i];
+    const tag = el.tagName.toLowerCase();
+    if (tag !== "lineargradient" && tag !== "radialgradient") {
+      el.removeAttribute("id");
+    }
   }
 }
 
@@ -94,7 +119,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
   const [dragging, setDragging] = createSignal(false);
   const [dragPos, setDragPos] = createSignal<{ x: number; y: number } | null>(null);
   const [stageSize, setStageSize] = createSignal<{ w: number; h: number }>({
-    w: props.contained ? 860 : 448,
+    w: props.contained ? 860 : 464,
     h: props.contained ? 660 : 636,
   });
   const [dotPop, setDotPop] = createSignal(false);
@@ -318,7 +343,7 @@ export function FloatingDotShell(props: FloatingDotShellProps) {
       slice.style.transformOrigin = `${midX.toFixed(2)}px ${(rectH / 2).toFixed(2)}px`;
 
       const copy = sourceNode.cloneNode(true) as HTMLElement;
-      stripIds(copy);
+      uniquifyCloneIds(copy, `${token}-${i}`);
       // Flatten per-slice box-shadow so the host's single shadow wraps the funnel silhouette cleanly.
       copy.style.boxShadow = "0 0 0 1px rgba(255, 255, 255, 0.08)";
       copy.style.pointerEvents = "none";

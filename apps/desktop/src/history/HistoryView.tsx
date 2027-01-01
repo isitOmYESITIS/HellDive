@@ -1,5 +1,5 @@
-import { For, Show, createMemo, createSignal } from "solid-js";
-import { Check, Search, X } from "lucide-solid";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { ArrowLeft, Check, Search, X } from "lucide-solid";
 import type { HistoryClockStep, HistoryItem, UiSnapshot } from "../shared/types";
 import { SecondaryButton, StepGlyph } from "../shared/components/Primitives";
 
@@ -17,11 +17,17 @@ export function HistoryView(props: {
   snapshot: UiSnapshot;
   onReplay: (item: HistoryItem) => void;
   fullWindow?: boolean;
+  onBackToSettings?: () => void;
 }) {
   const [query, setQuery] = createSignal("");
   const [selectedId, setSelectedId] = createSignal<string | null>(
     props.snapshot.history[0]?.id ?? null,
   );
+  const [copiedLog, setCopiedLog] = createSignal(false);
+  let copyTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (copyTimer) clearTimeout(copyTimer);
+  });
 
   const filtered = createMemo(() => {
     const term = query().trim().toLowerCase();
@@ -46,6 +52,12 @@ export function HistoryView(props: {
       .map((a) => `${a.line}\t${(a.totalMs / 1000).toFixed(2)} s`)
       .join("\n");
     navigator.clipboard?.writeText(log).catch(() => {});
+    setCopiedLog(true);
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copyTimer = undefined;
+      setCopiedLog(false);
+    }, 1500);
   };
 
   return (
@@ -58,6 +70,18 @@ export function HistoryView(props: {
     >
       {/* Sidebar */}
       <aside class="flex w-[228px] shrink-0 flex-col border-r border-[var(--hd-hairline)] bg-hd-sunken">
+        <Show when={props.onBackToSettings}>
+          <div class="px-[10px] pt-[10px]">
+            <button
+              type="button"
+              onClick={props.onBackToSettings}
+              class="inline-flex h-[26px] items-center gap-1.5 rounded-[8px] px-2 text-[11px] font-medium text-hd-ink2 hover:bg-white/[0.06] hover:text-hd-ink transition-colors cursor-pointer"
+            >
+              <ArrowLeft class="h-3 w-3" />
+              Back to Settings
+            </button>
+          </div>
+        </Show>
         <div class="p-[10px]">
           <div class="relative">
             <Search class="pointer-events-none absolute left-2.5 top-1/2 h-[12px] w-[12px] -translate-y-1/2 text-hd-ink3" />
@@ -128,7 +152,13 @@ export function HistoryView(props: {
           }
         >
           {(item) => {
-            const scale = () => Math.max(1, ...item().actions.map((a) => a.totalMs));
+            const scale = () =>
+              Math.max(
+                1,
+                ...item().actions.map((a) =>
+                  Math.max(a.totalMs, a.clocks.reduce((sum, c) => sum + c, 0)),
+                ),
+              );
             const totalWaited = () =>
               item().actions.reduce((acc, a) => acc + (a.waitedMs ?? 0), 0);
 
@@ -194,7 +224,9 @@ export function HistoryView(props: {
                   >
                     Replay in Dry-run
                   </SecondaryButton>
-                  <SecondaryButton onClick={() => copyLog(item())}>Copy log</SecondaryButton>
+                  <SecondaryButton onClick={() => copyLog(item())}>
+                    {copiedLog() ? "Copied" : "Copy log"}
+                  </SecondaryButton>
                 </div>
               </div>
             );
@@ -206,8 +238,7 @@ export function HistoryView(props: {
 }
 
 function ActionRow(props: { index: number; step: HistoryClockStep; scale: number }) {
-  const barWidth = 220;
-  const segWidth = (ms: number) => Math.max(0, (ms / props.scale) * barWidth);
+  const segPct = (ms: number) => Math.max(0, Math.min(100, (ms / props.scale) * 100));
 
   return (
     <div
@@ -228,37 +259,40 @@ function ActionRow(props: { index: number; step: HistoryClockStep; scale: number
         <Check class="h-[11px] w-[11px] shrink-0 stroke-[2.8] text-hd-canopy" />
       </Show>
 
-      <div class="flex flex-col gap-[2px]">
+      <div class="flex min-w-[100px] max-w-[220px] flex-1 flex-col gap-[2px]">
         <div
           role="img"
           aria-label={`Timing breakdown: ${CLOCK_NAMES.map((n, i) => `${n} ${props.step.clocks[i]} milliseconds`).join(", ")}${
             (props.step.waitedMs ?? 0) > 0 ? `, waited ${props.step.waitedMs} milliseconds` : ""
           }`}
-          class="flex h-[9px] items-center gap-[1px]"
-          style={{ width: `${barWidth}px` }}
+          class="flex h-[9px] w-full items-center gap-[1px] overflow-hidden"
         >
           <For each={props.step.clocks}>
             {(ms, i) => {
-              const w = () => segWidth(ms);
+              const pct = () => segPct(ms);
               const waited = () => (i() === 3 ? props.step.waitedMs ?? 0 : 0);
-              const waitW = () => Math.min(w(), segWidth(waited()));
+              const waitPct = () =>
+                pct() > 0 ? Math.min(100, (Math.max(0, waited()) / Math.max(1, ms)) * 100) : 0;
               return (
-                <Show when={w() > 0}>
+                <Show when={pct() > 0}>
                   <Show
                     when={waited() > 0}
                     fallback={
                       <span
                         class="h-full rounded-[1.5px]"
-                        style={{ width: `${Math.max(1.5, w())}px`, background: CLOCK_COLORS[i()] }}
+                        style={{ width: `${Math.max(0.8, pct())}%`, background: CLOCK_COLORS[i()] }}
                       />
                     }
                   >
-                    <span class="flex h-full items-center overflow-hidden rounded-[1.5px]">
+                    <span
+                      class="flex h-full items-center overflow-hidden rounded-[1.5px]"
+                      style={{ width: `${Math.max(0.8, pct())}%` }}
+                    >
                       <span
                         class="h-full"
-                        style={{ width: `${Math.max(1, w() - waitW())}px`, background: CLOCK_COLORS[3] }}
+                        style={{ width: `${Math.max(0, 100 - waitPct())}%`, background: CLOCK_COLORS[3] }}
                       />
-                      <span class="hd-hatch h-full" style={{ width: `${waitW()}px` }} />
+                      <span class="hd-hatch h-full" style={{ width: `${waitPct()}%` }} />
                     </span>
                   </Show>
                 </Show>
