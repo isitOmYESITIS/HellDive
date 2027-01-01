@@ -1420,8 +1420,9 @@ pub fn spawn_task_session(
                                 | EgressDenyReason::ConsentDenied(
                                     ConsentDenyReason::OllamaLocalityUnknown,
                                 ),
-                            ) => " Could not verify Ollama locality via /api/tags (failing closed)."
-                                .to_owned(),
+                            ) => format!(
+                                " Could not verify Ollama model '{model}' via /api/tags at {base_url} (make sure Ollama is running and '{model}' is pulled, e.g. `ollama pull {model}` — failing closed)."
+                            ),
                             _ => String::new(),
                         };
                         return Err(format!("Egress policy blocked request: {reason}.{extra}"));

@@ -37,7 +37,8 @@ use crate::frame_ring::{DEFAULT_CHANGE_THRESHOLD, DEFAULT_HEARTBEAT_MS, FrameRin
 use crate::guards::{ActingLock, DEFAULT_MAX_TURNS, LoopGuards, StopReason, is_adopt_never};
 use crate::stream_guard::{GuardDecision, StreamGuard};
 use crate::{
-    StepStatus, evaluate_command_with_config, poll_ready, safe_command_label, to_wire_command,
+    StepStatus, evaluate_command_with_config, is_non_input_command, poll_ready, safe_command_label,
+    to_wire_command,
 };
 
 /// Concise command-syntax and quoting contract shared by sync and async planners.
@@ -55,15 +56,17 @@ Commands (double quotes required around text arguments):
   focus #ID | inspect X Y | copy X Y | wait MS
   say \"brief status\"
   done \"short summary\"
+Emit done \"short summary\" as soon as the request is complete. Never repeat a step from Previous turn summary that already succeeded.
 Example:
-say \"Checking the window\"
-done \"Finished\"";
+type \"hello\"
+done \"Typed hello\"";
 
 pub(crate) fn format_turn_note(
     turn: u32,
     executed: usize,
     refused: usize,
     noop: usize,
+    executed_labels: &[String],
     parse_errors: &[String],
 ) -> String {
     let mut note = if noop > 0 {
@@ -71,6 +74,12 @@ pub(crate) fn format_turn_note(
     } else {
         format!("turn {turn}: executed={executed}, refused={refused}")
     };
+    if !executed_labels.is_empty() {
+        note.push_str(&format!(
+            ", ran: {} (already completed — do not repeat; emit done \"summary\" if finished)",
+            executed_labels.join("; ")
+        ));
+    }
     if !parse_errors.is_empty() {
         note.push_str(&format!(
             ", parse_errors={} ({}) — wrap text arguments in double quotes, e.g. say \"hi\" and done \"summary\"",
@@ -564,6 +573,7 @@ pub fn run_session(
         let mut steps = Vec::with_capacity(parsed_items.len());
         let mut executed_count = 0usize;
         let mut refused_count = 0usize;
+        let mut executed_labels: Vec<String> = Vec::new();
         let mut parse_errors: Vec<String> = Vec::new();
         let mut turn_stop: Option<StopReason> = None;
 
@@ -631,13 +641,32 @@ pub fn run_session(
 
             let (step_status, result) = match verdict {
                 Verdict::Allow => {
-                    let wire = to_wire_command(id, &parsed.command, parsed.source.as_str());
                     let disp_start = Instant::now();
-                    let res = poll_ready(deps.input.execute(config.mode, &wire)).ok();
+                    let res =
+                        if config.mode != Mode::DryRun && is_non_input_command(&parsed.command) {
+                            Some(CommandResult {
+                                id,
+                                ok: true,
+                                at: None,
+                                error: None,
+                                via: Some("brain-meta".to_owned()),
+                            })
+                        } else {
+                            let wire = to_wire_command(
+                                id,
+                                &parsed.command,
+                                parsed.source.as_str(),
+                                config.mode,
+                            );
+                            poll_ready(deps.input.execute(config.mode, &wire)).ok()
+                        };
                     clock.mark_disp(disp_start.elapsed());
                     let ok = res.as_ref().is_some_and(|r| r.ok);
                     if ok {
                         executed_count += 1;
+                        if executed_labels.len() < 4 {
+                            executed_labels.push(safe_label.clone());
+                        }
                         ring.trigger_post_action_burst(now_ms());
                         if let Command::Done { summary } = &parsed.command {
                             turn_stop = Some(StopReason::Done {
@@ -710,6 +739,7 @@ pub fn run_session(
             executed_count,
             refused_count,
             0,
+            &executed_labels,
             &parse_errors,
         ));
         turns.push(TurnRecord {

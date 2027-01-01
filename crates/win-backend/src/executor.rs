@@ -517,10 +517,11 @@ mod sys {
         MOUSEINPUT, SendInput, VK_CONTROL, VK_MENU, VK_SHIFT, VkKeyScanExW,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, GetSystemMetrics, GetWindowThreadProcessId, PostMessageW,
-        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_CHAR,
-        WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-        WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        EnumChildWindows, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
+        GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SM_CXVIRTUALSCREEN,
+        SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+        WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_RBUTTONDOWN,
+        WM_RBUTTONUP,
     };
 
     use super::{
@@ -646,9 +647,10 @@ mod sys {
                 Ok("win32-postmessage")
             }
             ExecutorAction::Type { text } => {
+                let target_hwnd = resolve_background_text_hwnd(hwnd);
                 for ch in text.chars() {
                     for unit in encode_utf16_units(ch) {
-                        if unsafe { PostMessageW(hwnd, WM_CHAR, unit as WPARAM, 0) } == 0 {
+                        if unsafe { PostMessageW(target_hwnd, WM_CHAR, unit as WPARAM, 0) } == 0 {
                             return Err(BackendError {
                                 code: "post_message_failed".to_owned(),
                                 message: "PostMessageW WM_CHAR failed".to_owned(),
@@ -660,8 +662,9 @@ mod sys {
                 Ok("win32-postmessage")
             }
             ExecutorAction::Press { vks } => {
+                let target_hwnd = resolve_background_text_hwnd(hwnd);
                 for &vk in vks {
-                    if unsafe { PostMessageW(hwnd, WM_KEYDOWN, vk as WPARAM, 0) } == 0 {
+                    if unsafe { PostMessageW(target_hwnd, WM_KEYDOWN, vk as WPARAM, 0) } == 0 {
                         return Err(BackendError {
                             code: "post_message_failed".to_owned(),
                             message: "PostMessageW WM_KEYDOWN failed".to_owned(),
@@ -669,12 +672,52 @@ mod sys {
                     }
                 }
                 for &vk in vks.iter().rev() {
-                    let _ = unsafe { PostMessageW(hwnd, WM_KEYUP, vk as WPARAM, 0) };
+                    let _ = unsafe { PostMessageW(target_hwnd, WM_KEYUP, vk as WPARAM, 0) };
                 }
                 Ok("win32-postmessage")
             }
             ExecutorAction::Wait { .. } => Ok("win32-wait"),
         }
+    }
+
+    fn is_text_editor_class(name: &str) -> bool {
+        name.eq_ignore_ascii_case("RichEditD2DPT")
+            || name.eq_ignore_ascii_case("Edit")
+            || name.eq_ignore_ascii_case("RICHEDIT50W")
+            || name.eq_ignore_ascii_case("RichEdit20W")
+            || name.eq_ignore_ascii_case("RICHEDIT")
+    }
+
+    unsafe extern "system" fn enum_visible_text_child(child: HWND, lparam: LPARAM) -> i32 {
+        // SAFETY: `lparam` points to `Option<HWND>` valid for the duration of `EnumChildWindows`.
+        let slot = unsafe { &mut *(lparam as *mut Option<HWND>) };
+        // SAFETY: Win32 visibility and class-name queries on the enumerated child HWND.
+        if unsafe { IsWindowVisible(child) } == 0 {
+            return 1;
+        }
+        let mut buf = [0u16; 64];
+        let len = unsafe { GetClassNameW(child, buf.as_mut_ptr(), buf.len() as i32) };
+        if len > 0 {
+            let class_name = String::from_utf16_lossy(&buf[..len as usize]);
+            if is_text_editor_class(&class_name) {
+                *slot = Some(child);
+                return 0;
+            }
+        }
+        1
+    }
+
+    /// Targets the visible inner editor control (e.g. Windows 11 Notepad's
+    /// active-tab `RichEditD2DPT` or classic `Edit`) so background `WM_CHAR` /
+    /// key messages actually reach the text box instead of the outer frame.
+    fn resolve_background_text_hwnd(hwnd: HWND) -> HWND {
+        let mut found: Option<HWND> = None;
+        let ptr = (&mut found as *mut Option<HWND>) as LPARAM;
+        // SAFETY: `hwnd` is a verified live window and `found` outlives the synchronous call.
+        unsafe {
+            EnumChildWindows(hwnd, Some(enum_visible_text_child), ptr);
+        }
+        found.unwrap_or(hwnd)
     }
 
     fn send_inputs(inputs: &[INPUT]) -> Result<(), BackendError> {

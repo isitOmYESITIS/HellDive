@@ -46,7 +46,7 @@ use crate::session_state::{
     SpeculativeEvent, SpeculativeSink,
 };
 use crate::stream_guard::{GuardDecision, StreamGuard};
-use crate::{StepStatus, safe_command_label, to_wire_command};
+use crate::{StepStatus, is_non_input_command, safe_command_label, to_wire_command};
 
 /// Dependencies supplied to [`run_session_async`].
 pub struct AsyncPlannerDeps<'a> {
@@ -168,7 +168,9 @@ fn is_noop_check_candidate(command: &Command) -> bool {
         | Command::Double { .. }
         | Command::ElClick { .. }
         | Command::ElPress { .. }
-        | Command::Scroll { .. } => true,
+        | Command::Scroll { .. }
+        | Command::Type { .. }
+        | Command::ElType { .. } => true,
         Command::Press { keys } => keys
             .iter()
             .any(|k| matches!(k.canonical, "enter" | "return")),
@@ -561,6 +563,7 @@ pub async fn run_session_async(
         let mut executed_count = 0usize;
         let mut refused_count = 0usize;
         let mut noop_count = 0usize;
+        let mut executed_labels: Vec<String> = Vec::new();
         let mut parse_errors: Vec<String> = Vec::new();
         let mut turn_stop: Option<StopReason> = None;
 
@@ -639,13 +642,32 @@ pub async fn run_session_async(
 
             let (step_status, result, cancel_reply) = match verdict {
                 Verdict::Allow => {
-                    let wire = to_wire_command(id, &parsed.command, parsed.source.as_str());
                     let disp_start = Instant::now();
-                    let res = deps.input.execute(config.mode, &wire).await;
+                    let res =
+                        if config.mode != Mode::DryRun && is_non_input_command(&parsed.command) {
+                            helldive_protocol::commands::CommandResult {
+                                id,
+                                ok: true,
+                                at: None,
+                                error: None,
+                                via: Some("brain-meta".to_owned()),
+                            }
+                        } else {
+                            let wire = to_wire_command(
+                                id,
+                                &parsed.command,
+                                parsed.source.as_str(),
+                                config.mode,
+                            );
+                            deps.input.execute(config.mode, &wire).await
+                        };
                     clock.mark_disp(disp_start.elapsed());
 
                     if res.ok {
                         executed_count += 1;
+                        if executed_labels.len() < 4 {
+                            executed_labels.push(safe_label.clone());
+                        }
                         ring.trigger_post_action_burst(now_ms());
 
                         // No-op detection: confirm click/Return/scroll changed the frame.
@@ -709,13 +731,33 @@ pub async fn run_session_async(
                     .unwrap_or(false);
 
                     if approved {
-                        let mut wire = to_wire_command(id, &parsed.command, parsed.source.as_str());
-                        wire.confirmed = true;
                         let disp_start = Instant::now();
-                        let res = deps.input.execute(config.mode, &wire).await;
+                        let res = if config.mode != Mode::DryRun
+                            && is_non_input_command(&parsed.command)
+                        {
+                            helldive_protocol::commands::CommandResult {
+                                id,
+                                ok: true,
+                                at: None,
+                                error: None,
+                                via: Some("brain-meta".to_owned()),
+                            }
+                        } else {
+                            let mut wire = to_wire_command(
+                                id,
+                                &parsed.command,
+                                parsed.source.as_str(),
+                                config.mode,
+                            );
+                            wire.confirmed = true;
+                            deps.input.execute(config.mode, &wire).await
+                        };
                         clock.mark_disp(disp_start.elapsed());
                         if res.ok {
                             executed_count += 1;
+                            if executed_labels.len() < 4 {
+                                executed_labels.push(safe_label.clone());
+                            }
                             ring.trigger_post_action_burst(now_ms());
                             (StepStatus::ExecutedDryRun, Some(res), false)
                         } else {
@@ -815,6 +857,7 @@ pub async fn run_session_async(
             executed_count,
             refused_count,
             noop_count,
+            &executed_labels,
             &parse_errors,
         ));
         turns.push(TurnRecord {
@@ -1275,5 +1318,81 @@ mod tests {
         assert_eq!(seen.len(), 2);
         assert!(seen[1].contains("parse_errors=2"));
         assert!(seen[1].contains("double quotes"));
+    }
+
+    #[tokio::test]
+    async fn background_sends_real_type_text_to_executor_while_redacting_report_and_skips_meta() {
+        struct CaptureActionsInput(std::sync::Mutex<Vec<String>>);
+        impl InputBackend for CaptureActionsInput {
+            fn execute<'a>(
+                &'a self,
+                _mode: Mode,
+                cmd: &'a helldive_protocol::commands::WireCommand,
+            ) -> helldive_protocol::traits::BoxFuture<'a, helldive_protocol::commands::CommandResult>
+            {
+                self.0.lock().unwrap().push(cmd.action.clone());
+                let id = cmd.id;
+                Box::pin(async move {
+                    helldive_protocol::commands::CommandResult {
+                        id,
+                        ok: true,
+                        at: None,
+                        error: None,
+                        via: Some("test-input".to_owned()),
+                    }
+                })
+            }
+            fn release_all(&self) -> helldive_protocol::traits::BoxFuture<'_, Vec<String>> {
+                Box::pin(async { Vec::new() })
+            }
+        }
+
+        use crate::{CaptureMediaSource, HeadlessDenyConfirm};
+        let secret_phrase = "hello from helldive";
+        let provider =
+            ScriptedProvider("say \"typing\"\ntype \"hello from helldive\"\ndone \"ok\"\n");
+        let decider = LocalDecider::new();
+        let capture = FakeCaptureBackend::default();
+        let media = CaptureMediaSource(&capture);
+        let ax = FakeAxBackend::default();
+        let input = CaptureActionsInput(std::sync::Mutex::new(Vec::new()));
+        let hooks = FakeHookBackend::default();
+        let confirm = HeadlessDenyConfirm;
+        let cfg = PlannerConfig {
+            mode: Mode::Background,
+            frontmost_exe: Some("notepad.exe".to_owned()),
+            max_turns: 1,
+            ..PlannerConfig::default()
+        };
+        let mut deps = AsyncPlannerDeps {
+            provider: &provider,
+            decider: &decider,
+            media: &media,
+            ax: &ax,
+            input: &input,
+            hooks: &hooks,
+            confirm: &confirm,
+            overlay: None,
+            speculative: None,
+            store: None,
+            redactor: None,
+            app_notes: None,
+            memory: None,
+            history: None,
+            logger: None,
+        };
+
+        let report =
+            run_session_async(&cfg, "write greeting", TaskOrigin::User, false, &mut deps).await;
+        assert_eq!(
+            report.stop_reason,
+            StopReason::Done {
+                summary: "ok".to_owned()
+            }
+        );
+        let sent = input.0.lock().unwrap().clone();
+        assert_eq!(sent, vec![format!("type \"{secret_phrase}\"")]);
+        assert!(!format!("{report:?}").contains(secret_phrase));
+        assert!(format!("{report:?}").contains("[typed 19 chars]"));
     }
 }

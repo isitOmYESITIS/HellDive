@@ -263,7 +263,8 @@ pub fn run_dry_turn(
 
         let (step_status, result) = match verdict {
             Verdict::Allow => {
-                let wire = to_wire_command(id, &parsed.command, parsed.source.as_str());
+                let wire =
+                    to_wire_command(id, &parsed.command, parsed.source.as_str(), Mode::DryRun);
                 let disp_start = Instant::now();
                 let res = poll_ready(input.execute(Mode::DryRun, &wire)).ok();
                 clock.mark_disp(disp_start.elapsed());
@@ -448,7 +449,40 @@ pub(crate) fn evaluate_command_with_config(
     (risk_score, verdict)
 }
 
-pub(crate) fn to_wire_command(id: u32, command: &Command, redacted_source: &str) -> WireCommand {
+fn escape_wire_type_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+pub(crate) fn is_non_input_command(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Say { .. } | Command::Done { .. } | Command::Note { .. } | Command::Task { .. }
+    )
+}
+
+/// Builds a transient [`WireCommand`] for executor dispatch.
+///
+/// For live input modes (`Background` / `Drive`), `type` and `el_type` carry
+/// the real escaped text solely inside `wire.action` so the executor does not
+/// type the redacted placeholder `[typed N chars]`. `wire.action` must never
+/// be logged, stored, or displayed; callers keep `safe_command_label` for all
+/// UI, report, confirmation, speculative, and log paths.
+pub(crate) fn to_wire_command(
+    id: u32,
+    command: &Command,
+    redacted_source: &str,
+    mode: Mode,
+) -> WireCommand {
     let element = match command {
         Command::ElPress { id: n }
         | Command::ElClick { id: n }
@@ -460,11 +494,17 @@ pub(crate) fn to_wire_command(id: u32, command: &Command, redacted_source: &str)
         }),
         _ => None,
     };
+    let action = match (mode, command) {
+        (Mode::Background | Mode::Drive, Command::Type { text } | Command::ElType { text, .. }) => {
+            format!("type \"{}\"", escape_wire_type_text(text.as_str()))
+        }
+        _ => redacted_source.to_owned(),
+    };
     WireCommand {
         id,
-        action: redacted_source.to_owned(),
+        action,
         frame_seq: None,
-        mode: Some(Mode::DryRun),
+        mode: Some(mode),
         element,
         ax_only: false,
         confirmed: false,
