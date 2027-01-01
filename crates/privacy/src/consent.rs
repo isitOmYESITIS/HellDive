@@ -481,17 +481,7 @@ pub fn default_consent_path() -> Option<PathBuf> {
 pub fn is_ollama_cloud_model_name(model: &str) -> bool {
     let norm: String = model
         .chars()
-        .filter(|c| {
-            !c.is_control()
-                && !matches!(
-                    *c,
-                    '\u{00AD}'
-                        | '\u{200B}'..='\u{200F}'
-                        | '\u{202A}'..='\u{202E}'
-                        | '\u{2060}'..='\u{206F}'
-                        | '\u{FEFF}'
-                )
-        })
+        .filter(|c| !c.is_control() && !helldive_lines::is_invisible_format_char(*c))
         .collect::<String>()
         .trim()
         .to_ascii_lowercase();
@@ -1573,5 +1563,20 @@ mod tests {
             }
         );
         let _ = fs::remove_dir_all(&dir_path);
+    }
+
+    #[test]
+    fn h3_cloud_model_name_strips_shared_invisible_format_chars() {
+        for ch in [
+            '\u{00AD}', '\u{034F}', '\u{061C}', '\u{180E}', '\u{200B}', '\u{2060}', '\u{2062}',
+            '\u{206A}', '\u{FEFF}',
+        ] {
+            let model = format!("gemma4:cloud{ch}");
+            assert!(
+                is_ollama_cloud_model_name(&model),
+                "cloud suffix with invisible char U+{:04X} must still be detected",
+                ch as u32
+            );
+        }
     }
 }

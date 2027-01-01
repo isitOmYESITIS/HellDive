@@ -33,16 +33,8 @@ fn fold_chars_and_lowercase(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
 
     for ch in input.chars() {
-        // Strip invisible, zero-width, soft-hyphen, and bidi-override marks.
-        if matches!(
-            ch,
-            '\u{00ad}'
-                | '\u{200b}'..='\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2060}'
-                | '\u{2066}'..='\u{2069}'
-                | '\u{feff}'
-        ) {
+        // Strip invisible, zero-width, soft-hyphen, combining-joiner, and bidi marks.
+        if helldive_lines::is_invisible_format_char(ch) {
             continue;
         }
 

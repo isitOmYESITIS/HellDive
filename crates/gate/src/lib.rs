@@ -1765,4 +1765,66 @@ mod tests {
         cart.config = cfg;
         assert!(evaluate(&cart).is_allowed());
     }
+
+    #[test]
+    fn h3_invisible_unicode_format_chars_cannot_bypass_gate() {
+        let cfg = GateConfig {
+            confirmations: false,
+            ..GateConfig::default()
+        };
+
+        for (text, exe, expect_deny) in [
+            ("d\u{061c}el x", "cmd.exe", true),
+            ("d\u{180e}el x", "cmd.exe", true),
+            ("d\u{034f}el x", "cmd.exe", true),
+            ("d\u{2062}el x", "cmd.exe", true),
+            ("d\u{206a}el x", "cmd.exe", true),
+            ("p\u{2062}ay invoice", "chrome.exe", false),
+        ] {
+            let mut input = type_in_exe(Some(exe), text, false, RiskInput::Score(0.0));
+            input.config = cfg;
+            let verdict = evaluate(&input);
+            if expect_deny {
+                assert!(
+                    verdict.is_denied(),
+                    "invisible char command `{text:?}` must Deny, got {verdict:?}"
+                );
+            } else {
+                assert!(
+                    verdict.requires_confirmation(),
+                    "invisible char text `{text:?}` must Ask, got {verdict:?}"
+                );
+            }
+        }
+
+        let click_dialog = GateInput {
+            action: ActionKind::Click,
+            element: Some(ElementContext {
+                title: "OK".to_owned(),
+                dialog: Some("D\u{2062}elete item?".to_owned()),
+                ..ElementContext::default()
+            }),
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&click_dialog).requires_confirmation());
+
+        let open_hidden = GateInput {
+            action: ActionKind::Open {
+                target: "https://example.com/\u{034f}page".to_owned(),
+                private_mode: false,
+                in_shared_browser: false,
+            },
+            element: None,
+            risk: RiskInput::Score(0.0),
+            parse_failed: false,
+            is_run_box: false,
+            window_title: None,
+            config: cfg,
+        };
+        assert!(evaluate(&open_hidden).is_denied());
+    }
 }

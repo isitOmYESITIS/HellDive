@@ -18,7 +18,7 @@
 //! Severity is strictly monotonic (`Deny > Ask > Allow`): no layer may ever
 //! downgrade a `Deny` or an `Ask`, and parse failures never allow.
 
-use helldive_lines::{OpenTarget, validate_open_target};
+use helldive_lines::{OpenTarget, is_invisible_format_char, validate_open_target};
 
 use crate::normalize::{NormalizedText, normalize_for_gate};
 use crate::patterns::{
@@ -1613,7 +1613,7 @@ fn check_open_action(
     private_mode: bool,
     in_shared_browser: bool,
 ) -> (Verdict, Option<NormalizedText>) {
-    if raw_target.chars().any(is_unicode_format_char) {
+    if raw_target.chars().any(is_invisible_format_char) {
         return (
             deny(
                 "gate.open_blocked",
@@ -1719,7 +1719,7 @@ fn check_open_action(
 
 fn normalize_key_token(raw: &str) -> String {
     raw.chars()
-        .filter(|&c| !is_unicode_format_char(c))
+        .filter(|&c| !is_invisible_format_char(c))
         .collect::<String>()
         .trim()
         .to_ascii_lowercase()
@@ -1753,7 +1753,7 @@ fn expand_hold_keys(raw: &str) -> Vec<String> {
 fn normalize_open_app_base(name: &str) -> String {
     let cleaned: String = name
         .chars()
-        .filter(|&c| !is_unicode_format_char(c))
+        .filter(|&c| !is_invisible_format_char(c))
         .collect();
     let mut base = exe_basename_lower(&cleaned);
     loop {
@@ -1776,7 +1776,7 @@ fn normalize_open_app_base(name: &str) -> String {
 
 fn is_blank_or_invisible(s: &str) -> bool {
     s.chars()
-        .all(|c| c.is_whitespace() || is_unicode_format_char(c))
+        .all(|c| c.is_whitespace() || is_invisible_format_char(c))
 }
 
 fn is_element_empty(el: &ElementContext) -> bool {
@@ -2067,23 +2067,10 @@ fn is_cleared_fast_path_name(name: &str) -> bool {
 fn is_cleared_fast_path_text(text: &str) -> bool {
     !text.is_empty()
         && text.chars().all(|c| {
-            !is_unicode_format_char(c)
+            !is_invisible_format_char(c)
                 && (c.is_ascii_alphabetic()
                     || matches!(c, ' ' | ',' | '.' | '\'' | '-' | '_' | '?' | '!'))
         })
-}
-
-fn is_unicode_format_char(c: char) -> bool {
-    matches!(
-        c,
-        '\u{00ad}'
-            | '\u{061c}'
-            | '\u{180e}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{2069}'
-            | '\u{feff}'
-    )
 }
 
 fn check_layer3(risk: RiskInput, threshold: f64) -> Verdict {
