@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 
 use crate::commands::{CommandResults, ComputerCommands, InputTextAppend};
+use crate::events::{
+    AnswerInsert, AxElementsPayload, AxQueryEvent, ClientState, ClockReportEvent, ConfirmReply,
+    ConfirmRequestEvent, DrawEvent, InputAudioEnd, InputNack, LabelUpdated, LiveControl,
+    LiveStateEvent, MediaFrameMeta, MemorySet, ProtocolErrorEvent, RoutinesSet, SafetyFinished,
+    SafetyStarted, SayEvent, TaskControl, TaskUpdated,
+};
 
 /// Scope of screen capture for a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -105,17 +111,73 @@ pub enum ClientEvent {
     SessionCreate(SessionCreate),
     #[serde(rename = "input.text.append")]
     InputTextAppend(InputTextAppend),
+    #[serde(rename = "input.audio.end")]
+    InputAudioEnd(InputAudioEnd),
     #[serde(rename = "computer.command.results")]
     CommandResults(CommandResults),
+    #[serde(rename = "computer.input.nack")]
+    InputNack(InputNack),
+    #[serde(rename = "task.activate")]
+    TaskActivate(TaskControl),
+    #[serde(rename = "task.dismiss")]
+    TaskDismiss(TaskControl),
+    #[serde(rename = "task.finish")]
+    TaskFinish(TaskControl),
+    #[serde(rename = "confirm.reply")]
+    ConfirmReply(ConfirmReply),
+    #[serde(rename = "client.state")]
+    ClientState(ClientState),
+    #[serde(rename = "media.frame.meta")]
+    MediaFrameMeta(MediaFrameMeta),
+    #[serde(rename = "live.start")]
+    LiveStart(LiveControl),
+    #[serde(rename = "live.stop")]
+    LiveStop(LiveControl),
+    #[serde(rename = "ax.result")]
+    AxResult(AxElementsPayload),
+    #[serde(rename = "ax.elements")]
+    AxElements(AxElementsPayload),
+    #[serde(rename = "memory.set")]
+    MemorySet(MemorySet),
+    #[serde(rename = "answer.insert")]
+    AnswerInsert(AnswerInsert),
+    #[serde(rename = "draw.event")]
+    DrawEvent(DrawEvent),
+    #[serde(rename = "routines.set")]
+    RoutinesSet(RoutinesSet),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum BrainEvent {
     #[serde(rename = "session.created")]
     SessionCreated(SessionCreated),
+    #[serde(rename = "computer.label.updated")]
+    LabelUpdated(LabelUpdated),
     #[serde(rename = "computer.commands")]
     ComputerCommands(ComputerCommands),
+    #[serde(rename = "computer.safety.started")]
+    SafetyStarted(SafetyStarted),
+    #[serde(rename = "computer.safety.finished")]
+    SafetyFinished(SafetyFinished),
+    #[serde(rename = "confirm.request")]
+    ConfirmRequest(ConfirmRequestEvent),
+    #[serde(rename = "say")]
+    Say(SayEvent),
+    #[serde(rename = "task.updated")]
+    TaskUpdated(TaskUpdated),
+    #[serde(rename = "clock.report")]
+    ClockReport(ClockReportEvent),
+    #[serde(rename = "error")]
+    Error(ProtocolErrorEvent),
+    #[serde(rename = "live.state")]
+    LiveState(LiveStateEvent),
+    #[serde(rename = "live.transcript")]
+    LiveTranscript(LiveStateEvent),
+    #[serde(rename = "live.activity")]
+    LiveActivity(LiveStateEvent),
+    #[serde(rename = "ax.query")]
+    AxQuery(AxQueryEvent),
 }
 
 #[cfg(test)]

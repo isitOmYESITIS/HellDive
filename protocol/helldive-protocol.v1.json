@@ -1,0 +1,494 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:helldive:protocol:v1",
+  "title": "HellDive Protocol v1",
+  "description": "Wire contract shared by the in-process Rust bus, loopback WebSocket (/v1/session), CLI, and MCP bridge.",
+  "oneOf": [
+    { "$ref": "#/$defs/ClientEnvelope" },
+    { "$ref": "#/$defs/BrainEnvelope" }
+  ],
+  "$defs": {
+    "Capture": {
+      "type": "string",
+      "enum": ["screen", "app"],
+      "examples": ["screen", "app"]
+    },
+    "Mode": {
+      "type": "string",
+      "enum": ["dry-run", "background", "drive", "guide"],
+      "examples": ["dry-run", "background", "drive", "guide"]
+    },
+    "Capability": {
+      "type": "string",
+      "enum": [
+        "ax.query",
+        "ax.elements",
+        "live",
+        "voice.out",
+        "draw",
+        "draw.visible",
+        "routines"
+      ],
+      "examples": ["ax.elements", "draw", "routines"]
+    },
+    "ClientError": {
+      "type": "string",
+      "enum": [
+        "stale_target",
+        "no_frame_mapping",
+        "no_target_app",
+        "off_target_window",
+        "off_target_element",
+        "element_disabled",
+        "background_focus",
+        "bad_command",
+        "draw_limit",
+        "draw_secure_field",
+        "draw_paused",
+        "secure_field",
+        "ax_focus_failed"
+      ],
+      "examples": ["stale_target", "secure_field"]
+    },
+    "ObservedVia": {
+      "type": "string",
+      "enum": [
+        "uia-invoke",
+        "uia-focus",
+        "uia-value",
+        "uia-toggle",
+        "uia-select",
+        "uia-expand",
+        "win-msg",
+        "sendinput",
+        "dry-run",
+        "noop",
+        "overlay"
+      ],
+      "examples": ["uia-invoke", "dry-run"]
+    },
+    "DisplayInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "width_pt", "height_pt", "scale", "origin"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "width_pt": { "type": "number" },
+        "height_pt": { "type": "number" },
+        "scale": { "type": "number" },
+        "origin": {
+          "type": "array",
+          "items": { "type": "number" },
+          "minItems": 2,
+          "maxItems": 2
+        }
+      },
+      "examples": [
+        { "id": 1, "width_pt": 1920, "height_pt": 1080, "scale": 1.0, "origin": [0, 0] }
+      ]
+    },
+    "ElementRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "n"],
+      "properties": {
+        "table": { "type": "string" },
+        "n": { "type": "integer", "minimum": 0 }
+      },
+      "examples": [{ "table": "t1", "n": 2 }]
+    },
+    "SessionCreate": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "client": { "type": "string" },
+        "capture": { "$ref": "#/$defs/Capture" },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "modes": { "type": "array", "items": { "$ref": "#/$defs/Mode" } },
+        "displays": { "type": "array", "items": { "$ref": "#/$defs/DisplayInfo" } },
+        "input_backend": { "type": "string" },
+        "target_app": { "type": "string" },
+        "capabilities": { "type": "array", "items": { "$ref": "#/$defs/Capability" } },
+        "confirmations": { "type": "boolean" },
+        "app_notes": { "type": "boolean" },
+        "drive_consent": { "type": "boolean" },
+        "platform": { "type": "string" },
+        "owner_nonce": { "type": "string" },
+        "owner_proof": { "type": "string" }
+      },
+      "examples": [
+        { "type": "session.create", "data": { "capture": "screen", "mode": "background", "confirmations": true } }
+      ]
+    },
+    "InputTextAppend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": {
+        "text": { "type": "string" },
+        "replay": { "type": "boolean" },
+        "routine_only": { "type": "boolean" },
+        "spoken": { "type": "boolean" }
+      },
+      "examples": [
+        { "type": "input.text.append", "data": { "text": "scroll down", "spoken": true } }
+      ]
+    },
+    "InputAudioEnd": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cancelled": { "type": "boolean" }
+      },
+      "examples": [
+        { "type": "input.audio.end", "data": { "cancelled": false } }
+      ]
+    },
+    "WireCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "action"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "action": { "type": "string" },
+        "frame_seq": { "type": "integer", "minimum": 0 },
+        "mode": { "$ref": "#/$defs/Mode" },
+        "element": { "$ref": "#/$defs/ElementRef" },
+        "ax_only": { "type": "boolean" },
+        "confirmed": { "type": "boolean" },
+        "image": { "type": "string" }
+      },
+      "examples": [
+        { "id": 1, "action": "press #2", "frame_seq": 18, "mode": "background", "element": { "table": "t1", "n": 2 } }
+      ]
+    },
+    "ComputerCommands": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commands"],
+      "properties": {
+        "commands": { "type": "array", "items": { "$ref": "#/$defs/WireCommand" } }
+      },
+      "examples": [
+        { "type": "computer.commands", "data": { "commands": [{ "id": 1, "action": "scroll 640 360 0 -120", "mode": "dry-run" }] } }
+      ]
+    },
+    "CommandResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "ok"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "ok": { "type": "boolean" },
+        "at": { "type": "number" },
+        "error": { "type": "string" },
+        "via": { "$ref": "#/$defs/ObservedVia" }
+      },
+      "examples": [{ "id": 1, "ok": true, "via": "dry-run" }]
+    },
+    "CommandResults": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["results"],
+      "properties": {
+        "results": { "type": "array", "items": { "$ref": "#/$defs/CommandResult" } }
+      },
+      "examples": [
+        { "type": "computer.command.results", "data": { "results": [{ "id": 1, "ok": true, "via": "uia-invoke" }] } }
+      ]
+    },
+    "InputNack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": { "type": "string" },
+        "released": { "type": "array", "items": { "type": "string" } }
+      },
+      "examples": [
+        { "type": "computer.input.nack", "data": { "reason": "esc_double_tap", "released": ["shift"] } }
+      ]
+    },
+    "TaskControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": { "id": { "type": "integer", "minimum": 0 } },
+      "examples": [
+        { "type": "task.activate", "data": { "id": 42 } },
+        { "type": "task.dismiss", "data": { "id": 42 } },
+        { "type": "task.finish", "data": { "id": 42 } }
+      ]
+    },
+    "ConfirmReply": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "approved"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "approved": { "type": "boolean" }
+      },
+      "examples": [
+        { "type": "confirm.reply", "data": { "id": 7, "approved": false } }
+      ]
+    },
+    "ClientState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "held": { "type": "array", "items": { "type": "string" } },
+        "frontmost_app": { "type": "string" },
+        "frontmost_exe": { "type": "string" },
+        "pointer": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "drive_consent": { "type": "boolean" },
+        "ax_focus": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["role", "title"],
+          "properties": {
+            "role": { "type": "string" },
+            "title": { "type": "string" },
+            "context": { "type": "string" },
+            "after_cmd": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "frames_held": { "type": "boolean" },
+        "frames_held_since": { "type": "number" }
+      },
+      "examples": [
+        { "type": "client.state", "data": { "frontmost_exe": "notepad.exe", "pointer": [320, 240], "drive_consent": false, "frames_held": false } }
+      ]
+    },
+    "MediaFrameMeta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "captured"],
+      "properties": {
+        "seq": { "type": "integer", "minimum": 0 },
+        "captured": { "type": "number" },
+        "changed_rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+        "region": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
+        "display": { "type": "integer", "minimum": 0 },
+        "scale": { "type": "number" },
+        "windows": { "type": "array", "items": { "type": "string" } }
+      },
+      "examples": [
+        { "type": "media.frame.meta", "data": { "seq": 12, "captured": 100.25, "display": 1, "scale": 1.25 } }
+      ]
+    },
+    "LiveControl": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "type": "string" },
+        "speak": { "type": "boolean" }
+      },
+      "examples": [
+        { "type": "live.start", "data": { "provider": "gemini-live:default", "speak": false } },
+        { "type": "live.stop", "data": {} }
+      ]
+    },
+    "AxElementsPayload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table"],
+      "properties": {
+        "table": { "type": "string" },
+        "elements": { "type": "array", "maxItems": 150 },
+        "unchanged": { "type": "boolean" },
+        "truncated": { "type": "boolean" }
+      },
+      "examples": [
+        { "type": "ax.elements", "data": { "table": "t1", "elements": [{ "id": 1, "role": "button", "label": "Submit" }], "unchanged": false, "truncated": false } },
+        { "type": "ax.result", "data": { "table": "t1", "unchanged": true } }
+      ]
+    },
+    "MemorySet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": { "text": { "type": "string", "maxLength": 2000 } },
+      "examples": [{ "type": "memory.set", "data": { "text": "Prefer concise answers" } }]
+    },
+    "AnswerInsert": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": { "text": { "type": "string", "maxLength": 2000 } },
+      "examples": [{ "type": "answer.insert", "data": { "text": "Hello world" } }]
+    },
+    "DrawEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["cleared", "dismissed", "moved", "paused", "resumed"] },
+        "id": { "type": "string" }
+      },
+      "examples": [{ "type": "draw.event", "data": { "kind": "cleared" } }]
+    },
+    "RoutinesSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["routines"],
+      "properties": { "routines": { "type": "array", "maxItems": 32 } },
+      "examples": [
+        { "type": "routines.set", "data": { "routines": [{ "name": "search", "steps": [{ "op": "press", "role": "button", "label": "Go" }] }] } }
+      ]
+    },
+    "SessionCreated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["session", "brain"],
+      "properties": {
+        "session": { "type": "string" },
+        "brain": { "type": "string" },
+        "provider": { "type": "string" },
+        "decider": { "type": "string" },
+        "stt": { "type": "string" },
+        "routines": { "type": "boolean" },
+        "voice_local": { "type": "boolean" },
+        "owner_proof": { "type": "string" }
+      },
+      "examples": [
+        { "type": "session.created", "data": { "session": "s_1", "brain": "helldive/0.1.0", "provider": "fake:demo", "decider": "local", "stt": "off", "routines": false, "voice_local": false } }
+      ]
+    },
+    "LabelUpdated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label"],
+      "properties": { "label": { "type": "string" } },
+      "examples": [{ "type": "computer.label.updated", "data": { "label": "Listening" } }]
+    },
+    "SafetyStarted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "target": { "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2 },
+        "frame_seq": { "type": "integer", "minimum": 0 }
+      },
+      "examples": [{ "type": "computer.safety.started", "data": { "id": 3, "target": [640, 360], "frame_seq": 12 } }]
+    },
+    "SafetyFinished": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "withdrawn": { "type": "boolean" },
+        "reason": { "type": "string" }
+      },
+      "examples": [{ "type": "computer.safety.finished", "data": { "id": 3, "withdrawn": true, "reason": "declined" } }]
+    },
+    "ConfirmRequestEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "summary", "rule_id", "countdown_s"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "summary": { "type": "string" },
+        "rule_id": { "type": "string" },
+        "countdown_s": { "type": "integer", "minimum": 1 }
+      },
+      "examples": [
+        { "type": "confirm.request", "data": { "id": 7, "summary": "Press Ctrl+W", "rule_id": "gate.quit_or_close_chord", "countdown_s": 60 } }
+      ]
+    },
+    "SayEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["text"],
+      "properties": { "text": { "type": "string" } },
+      "examples": [{ "type": "say", "data": { "text": "Demo ready" } }]
+    },
+    "TaskUpdated": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "status", "origin"],
+      "properties": {
+        "id": { "type": "integer", "minimum": 0 },
+        "status": { "type": "string" },
+        "origin": { "type": "string", "enum": ["user", "model"] },
+        "routine": { "type": "string" }
+      },
+      "examples": [{ "type": "task.updated", "data": { "id": 1, "status": "done", "origin": "user" } }]
+    },
+    "ClockReportEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "obs": { "type": "number" },
+        "net": { "type": "number" },
+        "inf": { "type": "number" },
+        "line": { "type": "number" },
+        "disp": { "type": "number" },
+        "app": { "type": "number" },
+        "fb": { "type": "number" }
+      },
+      "examples": [
+        { "type": "clock.report", "data": { "obs": 12.5, "inf": 40.0, "line": 0.3, "disp": 1.1 } }
+      ]
+    },
+    "ProtocolErrorEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" }
+      },
+      "examples": [{ "type": "error", "data": { "code": "dry_run_only", "message": "Live execution requires opt-in." } }]
+    },
+    "LiveStateEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state"],
+      "properties": {
+        "state": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "examples": [
+        { "type": "live.state", "data": { "state": "connected" } },
+        { "type": "live.transcript", "data": { "state": "final", "text": "scroll down" } },
+        { "type": "live.activity", "data": { "state": "thinking" } }
+      ]
+    },
+    "AxQueryEvent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "target_app": { "type": "string" } },
+      "examples": [{ "type": "ax.query", "data": { "target_app": "notepad.exe" } }]
+    },
+    "ClientEnvelope": {
+      "type": "object",
+      "required": ["type", "data"],
+      "properties": {
+        "id": { "type": "string" },
+        "session": { "type": "string" },
+        "ts": { "type": "number" },
+        "type": { "type": "string" },
+        "data": { "type": "object" }
+      },
+      "examples": [
+        { "id": "req_1", "session": "s_1", "ts": 12.5, "type": "session.create", "data": { "capture": "app" } }
+      ]
+    },
+    "BrainEnvelope": {
+      "type": "object",
+      "required": ["type", "data"],
+      "properties": {
+        "id": { "type": "string" },
+        "session": { "type": "string" },
+        "ts": { "type": "number" },
+        "type": { "type": "string" },
+        "data": { "type": "object" }
+      },
+      "examples": [
+        { "session": "s_1", "type": "say", "data": { "text": "Ready" } }
+      ]
+    }
+  }
+}

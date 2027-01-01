@@ -2,7 +2,9 @@
 
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+pub mod bus;
 pub mod commands;
+pub mod events;
 pub mod media;
 pub mod session;
 pub mod traits;
@@ -10,6 +12,7 @@ pub mod traits;
 /// Wire protocol version identifier.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+pub use bus::{BrainBusHandle, BusMessage, ClientBusHandle, InProcessBus};
 pub use media::{MAX_MEDIA_PAYLOAD_LEN, MEDIA_HEADER_LEN};
 
 #[cfg(test)]
