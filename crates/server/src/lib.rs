@@ -15,6 +15,7 @@
 pub mod auth;
 pub mod mcp;
 pub mod sanitize;
+pub mod session_server;
 
 pub use auth::{
     MIN_MCP_TOKEN_LEN, ct_eq, hmac_sha256, owner_app_proof, owner_brain_proof, sha256, to_hex,
@@ -28,6 +29,9 @@ pub use mcp::{
 pub use sanitize::{
     DEFAULT_MCP_PORT, DEFAULT_PORT_FALLBACK, DEFAULT_WS_PORT, MAX_ANSWER_INSERT_CHARS,
     bind_loopback_with_fallback, sanitize_answer_insert,
+};
+pub use session_server::{
+    MAX_SESSION_LINE_BYTES, handle_session_connection, serve_owner_session_loopback,
 };
 
 /// Enforces mutual HMAC-SHA256 owner verification before a detached session

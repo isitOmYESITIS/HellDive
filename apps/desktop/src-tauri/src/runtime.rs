@@ -1159,6 +1159,14 @@ fn resolve_target_identity(target_app: Option<&str>) -> Option<TargetIdentity> {
         if helldive_win_backend::filter_private_candidate(&w).is_err() {
             return None;
         }
+        let identity = helldive_privacy::ProcessIdentity {
+            pid: w.pid,
+            creation_time_100ns: w.start_time_100ns?,
+            exe_name: w.exe.clone(),
+        };
+        if helldive_privacy::verify_bound_process(&identity, Some(&identity)).is_err() {
+            return None;
+        }
         let matches = w.exe.to_ascii_lowercase() == needle
             || w.exe.to_ascii_lowercase().contains(&needle)
             || w.title.to_ascii_lowercase().contains(&needle);
@@ -1389,13 +1397,21 @@ pub fn spawn_task_session(
                 };
                 let recipients = consent_recipients(&provider_id, &model)?;
                 let rec_refs: Vec<&str> = recipients.iter().map(String::as_str).collect();
+                let keep_local = settings
+                    .get("keepLocal")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let only_named_hosted = settings
+                    .get("onlyNamedHosted")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let egress_policy = EgressPolicy {
                     source: RequestSource::Interactive,
                     allowed_providers: Vec::new(),
                     allowed_deciders: Vec::new(),
-                    keep_local: true,
+                    keep_local,
                     planner_locality: PlannerLocality::Unknown,
-                    only_named_hosted: false,
+                    only_named_hosted,
                     named_hosted_planners: Vec::new(),
                     named_hosted_deciders: Vec::new(),
                     named_hosted_speech: Vec::new(),

@@ -29,42 +29,44 @@ Please **do not** disclose security vulnerabilities in public issues.
 
 ## Current protection status
 
-Checked against `origin/main` commit **`162cae1`** (pre-release `0.1.0`). Only protections on `origin/main` are listed below.
+Checked against `main` commit **`0cf2d70`** plus the `feat/safety-wiring-cli-docs` changes (pre-release `0.1.0`). Only protections present in this workspace are listed below.
 
 Labels:
 - **Enforced** — traced from a live desktop entry point in `apps/desktop/src-tauri/src/lib.rs` to the enforcing code.
 - **Partial** — wired in the live app, but with incomplete context, fallback behavior, or coverage not verified across every path.
 - **Built but not called** — implemented and unit-tested in a library crate, with no live desktop caller yet.
-- **Not built** — absent from `origin/main`.
+- **Not built** — absent from this repository.
 
 | Protection | Status | Evidence / Entry-point trace |
 | :--- | :--- | :--- |
-| Safety gate (Layers 1–4) | **Partial** | `apps/desktop/src-tauri/src/lib.rs:231` → `commands.rs:1240` → `runtime.rs:1339, 1459` → `crates/brain/src/async_planner.rs:621` → `crates/gate/src/layers.rs` (see open issues below) |
-| Safety-gate `Click`/`MouseHoldOrDrag` non-empty element, `HoldKey`, & `Open` rules | **Built but not called** | Implemented in `crates/gate/src/layers.rs` (with Unicode format-char, path, extension, and compound-key hardening); `crates/brain/src/async_planner.rs:188-214` does not yet construct `ActionKind::HoldKey` or `ActionKind::Open` |
-| Repeat-send guard | **Built but not called** | `crates/gate/src/layers.rs` (`evaluate_with_context` / `SendHistory`; live loop calls plain `evaluate` at `async_planner.rs:246`) |
-| Fast-path approval tier | **Built but not called** | `crates/gate/src/layers.rs` (`evaluate_fast_path`; no caller in `crates/brain` or `apps/desktop`) |
-| `Guide` mode command allowlist | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:231` → `commands.rs:1240` → `runtime.rs:1339, 1459` → `crates/brain/src/async_planner.rs:610` (`check_guide_command`) |
-| `Guide` mode instant-command check | **Built but not called** | `crates/lines/src/guide.rs` (`check_guide_instant`; no caller in `crates/brain` or `apps/desktop`) |
-| Draw limits (`DrawLimiter`) | **Built but not called** | `crates/lines/src/draw.rs` (no caller in `crates/brain` or `apps/desktop`) |
-| `open` target validator | **Partial** | Called during parsing at `crates/lines/src/parser.rs:1075` with `private_mode` hardcoded to `false` (and by `ActionKind::Open` in `crates/gate/src/layers.rs`) |
-| Secret & typed-text redaction in logs & task history | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:125, 231` → `commands.rs:1240` → `runtime.rs:1459` → `crates/brain/src/async_planner.rs:78`, `apps/desktop/src-tauri/src/brain_log.rs:235`, `crates/storage/src/sqlite.rs:241` |
-| Write-only Windows Credential Manager | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:237-238` → `commands.rs:158, 1370, 1386` (`Win32CredentialStore` in `crates/privacy/src/win_credman.rs`) |
-| Capture exclusion for HellDive windows (`WDA_EXCLUDEFROMCAPTURE`) | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:135` → `win32_windows.rs:11, 20` (all 5 windows) |
-| Password-manager occlusion & fail-closed frame drop | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:231` → `commands.rs:1240` → `runtime.rs:1416` → `crates/win-backend/src/capture.rs:644, 723, 850` (`reconcile_before_after`) |
-| Browser focused-password-field frame hold | **Partial** | `apps/desktop/src-tauri/src/runtime.rs:620` calls `helldive_win_backend::is_browser_password_focused` (`crates/win-backend/src/uia_com.rs:40`); depends on UIA exposing the focused control as a password field |
-| Sensitive-window UIA exclusion | **Partial** | `runtime.rs:1422-1423` constructs `Win32UiaComBackend` / `Win32AxBackend` (`crates/win-backend/src/uia_com.rs:204`, `uia.rs:305`); full coverage across every UIA query path not verified |
-| Private-mode blocked executable check | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:234` → `commands.rs:713` (`check_private_target_exe`) |
-| PID-reuse check | **Partial** | `runtime.rs:1425` constructs `Win32InputBackend` (`crates/win-backend/src/executor.rs:529` calls `detect_pid_reuse`); full coverage across every action path not verified, and `crates/privacy/src/private_mode.rs` (`verify_live_process` / `verify_bound_process`) is not called |
-| Global kill switch (`Esc×2`), synthetic event tag, & UIPI warning | **Partial** | `apps/desktop/src-tauri/src/lib.rs:147` → `lib.rs:41` (`Win32HookBackend::start`); Drive mode refuses to start without hooks (`runtime.rs:1273`), while hook startup failures do not block app launch |
-| Single-agent acting lock (`ActingLock`) | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:231` → `commands.rs:1240` → `runtime.rs:1339, 1459` → `crates/brain/src/async_planner.rs:296` |
-| HTTP redirect blocking (`Policy::none()`) & origin-bound API keys | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:231` → `commands.rs:1240` → `runtime.rs:1040, 1404` → `crates/providers/src/http.rs:210` |
-| Per-provider/host `consent.json` & Ollama `/api/tags` locality lookup | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:231, 236` → `commands.rs:1240, 1325` → `runtime.rs:809, 1344, 1370` (`record_consent`, `lookup_ollama_locality`, `check_egress`; non-Ollama providers pass `OllamaLocality::Local` at `runtime.rs:1355`) |
-| Unified egress gate (`check_egress` / `require_egress`) | **Partial** | `apps/desktop/src-tauri/src/lib.rs:231` → `commands.rs:1240` → `runtime.rs:1370` calls `helldive_privacy::check_egress` (`crates/privacy/src/egress.rs`), currently with hardcoded `RequestSource::Interactive`, `keep_local: true`, `PlannerLocality::Unknown`, empty allowlists, and `only_named_hosted: false`; `require_egress` is not called yet |
-| Local heuristic decider (`LocalDecider`) | **Enforced** | `apps/desktop/src-tauri/src/lib.rs:231` → `commands.rs:1240` → `runtime.rs:1304` |
-| Untrusted CWD config blocklist (`CWD_CONFIG_UNTRUSTED`) | **Built but not called** | `crates/config/src/lib.rs:43` (CLI/server not built yet) |
-| Codex CLI bridge, `server`/`cli`/`mcp` (HMAC handshake, MCP Bearer auth), hosted deciders, cloud STT/TTS, Live mode, pointer lane, browser-extension DOM password masking | **Not built** | Absent from `origin/main` (`apps/desktop/src-tauri/src/runtime.rs:201, 750` explicitly report Codex bridge unavailable) |
+| Safety gate (Layers 1–4) | **Partial** | `apps/desktop/src-tauri/src/lib.rs` → `commands.rs` → `runtime.rs` → `crates/brain/src/async_planner.rs` → `crates/gate/src/layers.rs` (hardened with shared key/modifier aliases `H1`, tightened payment matcher `H2`, shared invisible-format list `H3`, raw un-normalized safe-command allowlist `M2`, and backout metadata contradiction check `M4`; see open issues below) |
+| Safety-gate `Click`/`MouseHoldOrDrag` non-empty element, `HoldKey`, & `Open` rules | **Partial** | Implemented in `crates/gate/src/layers.rs`; `crates/brain/src/async_planner.rs:300, 310` now constructs `ActionKind::HoldKey` and `ActionKind::Open` (with `private_mode` and `is_known_browser`), while `element` metadata from live UIA is still passed as `None` |
+| Repeat-send guard | **Partial** | `crates/brain/src/async_planner.rs:260, 385` now calls `evaluate_with_context` with session `SendHistory` and `EvalContext`; live outgoing-message hashes are not yet recorded into `SendHistory` |
+| Fast-path approval tier | **Partial** | `crates/brain/src/async_planner.rs:255, 357` calls `evaluate_fast_path` when `gate_cfg.risk_fast_path` is enabled (disabled by default) |
+| `Guide` mode command allowlist | **Enforced** | `apps/desktop/src-tauri/src/lib.rs` → `commands.rs` → `runtime.rs` → `crates/brain/src/async_planner.rs:784` (`check_guide_command`) |
+| `Guide` mode instant-command check | **Built but not called** | `crates/brain/src/async_planner.rs:196` exports `check_instant_command_safety` (calling `check_guide_instant` first, tested at `async_planner.rs:1724`, currently hardcoding `private_mode: false`); no live desktop instant-command caller yet |
+| Draw limits (`DrawLimiter`) | **Enforced** | `crates/brain/src/async_planner.rs:514, 537, 795` (`begin_turn` per turn, `check_and_record` fails closed with `draw_limit_exceeded`) |
+| `open` target validator | **Enforced** | `crates/brain/src/async_planner.rs:613` passes `private_mode` into `LineParser::with_private_mode` (`crates/lines/src/parser.rs:337, 500, 1119` → `validate_open_target`); `check_instant_command_safety` still passes `private_mode: false` |
+| Secret & typed-text redaction in logs & task history | **Enforced** | `apps/desktop/src-tauri/src/brain_log.rs`, `crates/storage/src/sqlite.rs`, and `crates/lines` (`H16` records typed text even on invalid id/overflow/invalid escapes) |
+| Write-only Windows Credential Manager | **Enforced** | `apps/desktop/src-tauri/src/lib.rs` → `commands.rs` (`Win32CredentialStore` in `crates/privacy/src/win_credman.rs`) |
+| Capture exclusion for HellDive windows (`WDA_EXCLUDEFROMCAPTURE`) | **Enforced** | `apps/desktop/src-tauri/src/win32_windows.rs` (all 5 windows) |
+| Password-manager occlusion & fail-closed frame drop | **Enforced** | `apps/desktop/src-tauri/src/runtime.rs` → `crates/win-backend/src/capture.rs` (`reconcile_before_after`) |
+| Browser focused-password-field frame hold | **Partial** | `apps/desktop/src-tauri/src/runtime.rs` calls `helldive_win_backend::is_browser_password_focused`; depends on UIA exposing the focused control as a password field |
+| Sensitive-window UIA exclusion | **Partial** | `Win32UiaComBackend` / `Win32AxBackend` exclude sensitive windows; full coverage across every UIA query path not verified |
+| Private-mode blocked executable check | **Enforced** | `commands.rs` (`check_private_target_exe`) and `runtime.rs` (`filter_private_candidate`) |
+| PID-reuse check | **Partial** | `Win32InputBackend` runs `detect_pid_reuse` against the bound `TargetIdentity`; `resolve_target_identity` at `runtime.rs:1167` calls `verify_bound_process(&identity, Some(&identity))` only as a bind-time sanity check (nonzero PID & allowed exe) — full coverage across every action path not verified |
+| Global kill switch (`Esc×2`), synthetic event tag, & UIPI warning | **Partial** | `Win32HookBackend::start`; Drive mode refuses to start without hooks, while hook startup failures do not block app launch |
+| Single-agent acting lock (`ActingLock`) | **Enforced** | `crates/brain/src/async_planner.rs` |
+| HTTP redirect blocking (`Policy::none()`) & origin-bound API keys | **Enforced** | `crates/providers/src/http.rs` (keyed `OllamaProvider` also requires `key_bound_origin` per `H12`) |
+| Per-provider/host `consent.json` & Ollama `/api/tags` locality lookup | **Enforced** | `runtime.rs` (`record_consent`, `lookup_ollama_locality`, `check_egress`; non-Ollama providers pass `OllamaLocality::Local`) |
+| Unified egress gate (`check_egress` / `require_egress`) | **Partial** | `apps/desktop/src-tauri/src/runtime.rs:1401-1419` now reads `keepLocal` (default `true`) and `onlyNamedHosted` (default `false`) from `settings`; `RequestSource::Interactive`, `PlannerLocality::Unknown`, and empty allowlists remain hardcoded |
+| Local & hosted deciders (`LocalDecider`, `StructuredDecider`, `GeminiDecider`) | **Partial** | `LocalDecider` is enforced offline (fails closed on unrecognized option labels per `H15`); `crates/cli` wires `gemini-decision:<model>` (via `GEMINI_API_KEY` + `FileConsentStore` + `DeciderEgress`) and `structured:fake:*` — live risky/error API validation for hosted deciders is still pending |
+| `crates/server` / `crates/cli` / MCP (`stdio` & HTTP) | **Partial** | `crates/server/src/session_server.rs` implements a loopback (`127.0.0.1`) `owner_hello` mutual-HMAC session server (`1 MiB` line cap) over `OwnerSessionGate` + `ClientBusHandle`; `crates/cli` adds `bench`, `mcp` (Bearer-protected `--http` or `--stdio` using fail-closed `CliMcpBackend` with live OS actuation disabled), `serve`, `speech-model`, and `update` |
+| `crates/live` & `crates/point` guardrails | **Built but not called** | Offline-ready traits & safety helpers (`same_vendor_fallback`, UIA-first grounding, `wss://`/loopback URL validation, `GuardBox` & press/time caps); live vendor WebSocket transports are not built yet |
+| Untrusted CWD config blocklist (`CWD_CONFIG_UNTRUSTED`) | **Built but not called** | `crates/config/src/lib.rs` (desktop does not load repo-local CWD configs) |
+| Codex CLI bridge, live `live`/`point` vendor transports, browser-extension DOM password masking | **Not built** | Absent from this repository |
 
-**Updater network note:** When update checks or installs run, the Tauri updater plugin (`apps/desktop/src-tauri/src/lib.rs:120, 250-251`, `commands.rs:1828, 1853`, `tauri.conf.json:85-86`) contacts GitHub (`https://github.com/isitOmYESITIS/HellDive/releases/latest/download/latest.json`).
+**Updater network note:** When update checks or installs run, the Tauri updater plugin (`apps/desktop/src-tauri/src/lib.rs`, `commands.rs`, `tauri.conf.json`) contacts GitHub (`https://github.com/isitOmYESITIS/HellDive/releases/latest/download/latest.json`).
 
 ### Known limits
 
@@ -95,11 +97,11 @@ Labels:
 ### Open integration issues
 
 - Real-input safety enforcement is still incomplete: please stick to dry-run or the test fixture app until these issues are resolved.
-- Some actions are checked with incomplete target context, so target-specific checks cannot always inspect what is being acted on.
-- Some action categories fall through to a generic check rather than receiving rules tailored to their behavior.
-- Text forwarded for execution can diverge from what the user or model intended when a redacted form is passed instead, and execution mode or frame-freshness details are not always preserved.
-- A refused or failed step does not always stop later steps in the same reply.
-- Live history and window/focus context are not yet connected to safety checks, so repeat-send protection and context-dependent rules cannot evaluate against live state.
+- Live UIA element metadata is still passed as `None` into the planner safety gate, so element-specific rules cannot inspect the target control.
+- Outgoing-message hashes are not yet recorded into per-session `SendHistory`, and `is_send_action` is not yet populated from live control metadata.
+- `check_instant_command_safety` currently hardcodes `private_mode: false` and has no live hotkey caller yet.
+- `CliMcpBackend` intentionally disables live OS actuation (`act` refuses) pending end-to-end safety review.
+- `settings.json` is capped at `256 KiB` on load and rejects non-regular files; `PlannerLocality::Unknown` and empty allowlists are still passed to `check_egress` in `runtime.rs`.
 
 ## Scope Limitations
 

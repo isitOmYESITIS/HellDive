@@ -549,9 +549,11 @@ dependencies = [
  "helldive-brain",
  "helldive-config",
  "helldive-decide",
+ "helldive-gate",
  "helldive-privacy",
  "helldive-protocol",
  "helldive-providers",
+ "helldive-server",
  "helldive-storage",
  "helldive-win-backend",
  "serde_json",
@@ -600,6 +602,21 @@ dependencies = [
 [[package]]
 name = "helldive-lines"
 version = "0.1.0"
+
+[[package]]
+name = "helldive-live"
+version = "0.1.0"
+dependencies = [
+ "helldive-protocol",
+]
+
+[[package]]
+name = "helldive-point"
+version = "0.1.0"
+dependencies = [
+ "helldive-protocol",
+ "helldive-providers",
+]
 
 [[package]]
 name = "helldive-privacy"

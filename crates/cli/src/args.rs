@@ -13,6 +13,10 @@ pub enum CliCommand {
     Replay { path: PathBuf },
     Models,
     SpeechModel { action: SpeechModelAction },
+    Bench { dataset: Option<PathBuf> },
+    Mcp { http: bool, port: Option<u16> },
+    Serve { port: Option<u16> },
+    Update,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -50,10 +54,12 @@ pub enum NotesAction {
     Clear { app: Option<String> },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpeechModelAction {
     List,
     Check,
+    Install(String),
+    Remove(String),
 }
 
 /// Parses argv (excluding `argv[0]`) into a [`CliCommand`].
@@ -76,6 +82,15 @@ pub fn parse_args(args: &[String]) -> Result<CliCommand, String> {
             Ok(CliCommand::Models)
         }
         "speech-model" => parse_speech_model(rest),
+        "bench" => parse_bench(rest),
+        "mcp" => parse_mcp(rest),
+        "serve" => parse_serve(rest),
+        "update" => {
+            if let Some(extra) = rest.first() {
+                return Err(format!("unexpected argument '{extra}' for `update`"));
+            }
+            Ok(CliCommand::Update)
+        }
         other => Err(format!(
             "unknown command '{other}' (run `helldive --help` for usage)"
         )),
@@ -240,8 +255,76 @@ fn parse_speech_model(args: &[String]) -> Result<CliCommand, String> {
         [sub] if sub == "check" => Ok(CliCommand::SpeechModel {
             action: SpeechModelAction::Check,
         }),
+        [sub, id] if sub == "install" => Ok(CliCommand::SpeechModel {
+            action: SpeechModelAction::Install(id.clone()),
+        }),
+        [sub, id] if sub == "remove" => Ok(CliCommand::SpeechModel {
+            action: SpeechModelAction::Remove(id.clone()),
+        }),
         [other, ..] => Err(format!(
-            "unknown speech-model subcommand '{other}' (expected list|check)"
+            "unknown speech-model subcommand '{other}' (expected list|check|install <ID>|remove <ID>)"
         )),
     }
+}
+
+fn parse_port_value(raw: &str, flag: &str) -> Result<u16, String> {
+    let port = raw
+        .parse::<u16>()
+        .map_err(|_| format!("invalid {flag} value '{raw}'"))?;
+    if port < 1024 {
+        return Err(format!("{flag} must be >= 1024 (got {port})"));
+    }
+    Ok(port)
+}
+
+fn parse_bench(args: &[String]) -> Result<CliCommand, String> {
+    let mut dataset = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--dataset" => dataset = Some(PathBuf::from(next_value(&mut iter, "--dataset")?)),
+            "-h" | "--help" => return Ok(CliCommand::Help),
+            other => return Err(format!("unknown flag '{other}' for `bench`")),
+        }
+    }
+    Ok(CliCommand::Bench { dataset })
+}
+
+fn parse_mcp(args: &[String]) -> Result<CliCommand, String> {
+    let mut http = false;
+    let mut port = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--http" => http = true,
+            "--stdio" => http = false,
+            "--port" => {
+                port = Some(parse_port_value(
+                    &next_value(&mut iter, "--port")?,
+                    "--port",
+                )?)
+            }
+            "-h" | "--help" => return Ok(CliCommand::Help),
+            other => return Err(format!("unknown flag '{other}' for `mcp`")),
+        }
+    }
+    Ok(CliCommand::Mcp { http, port })
+}
+
+fn parse_serve(args: &[String]) -> Result<CliCommand, String> {
+    let mut port = None;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        match arg.as_str() {
+            "--port" => {
+                port = Some(parse_port_value(
+                    &next_value(&mut iter, "--port")?,
+                    "--port",
+                )?)
+            }
+            "-h" | "--help" => return Ok(CliCommand::Help),
+            other => return Err(format!("unknown flag '{other}' for `serve`")),
+        }
+    }
+    Ok(CliCommand::Serve { port })
 }

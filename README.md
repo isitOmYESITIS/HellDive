@@ -7,7 +7,7 @@
     <img src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-111315?style=flat-square&logo=windows&logoColor=22c55e" alt="Windows 10/11 x64" />
     <img src="https://img.shields.io/badge/rust-1.100.1-111315?style=flat-square&logo=rust&logoColor=22c55e" alt="Rust 1.100.1" />
     <img src="https://img.shields.io/badge/shell-Tauri%20v2-111315?style=flat-square&logo=tauri&logoColor=22c55e" alt="Tauri v2" />
-    <img src="https://img.shields.io/badge/tests-240%20passing-111315?style=flat-square&color=22c55e" alt="240 tests passing" />
+    <img src="https://img.shields.io/badge/tests-298%20passing-111315?style=flat-square&color=22c55e" alt="298 default tests passing" />
     <img src="https://img.shields.io/badge/telemetry-none-111315?style=flat-square&color=16a34a" alt="Zero telemetry" />
     <img src="https://img.shields.io/badge/license-Apache--2.0-22c55e?style=flat-square" alt="Apache-2.0" />
   </p>
@@ -33,7 +33,7 @@ HellDive is an open-source, model-agnostic Windows alternative to proprietary de
 | **Safety Posture** | Pure zero-I/O Layer 1–4 gate, monotonic `Deny > Ask > Allow`, fail-closed on every error |
 | **Privacy Default** | Zero telemetry, write-only Windows Credential Manager keys, `WDA_EXCLUDEFROMCAPTURE` UI |
 
-> **Transparent development status (`v0.1.0` pre-release):** All **12 core Rust crates** (`218` default unit tests + `2` optional `wasapi`/`onnx` tests + `1` real Win32 `helldive-fixture.exe` E2E test + `1` opt-in live CredMan test), the **Tauri v2 desktop shell** (`16` unit tests), and **frontend tests** (`3` `node --test` tests — **240 total passing**) build cleanly with `--locked`, `clippy -D warnings`, and zero rustdoc warnings. Native `windows` COM (`WIC-JPEG`, `WGC/D3D11`, `IUIAutomationCacheRequest` w/ `layer`/`dialog`/`ancestor` + 6 Background UIA patterns + browser password-focus probe), Per-Monitor DPI v2 + live `WM_DISPLAYCHANGE` overlay watcher, unified `check_egress` gating (`runtime.rs`), local speech model catalog/SHA-256 verification, real `app-notes.json` IPC, `cpal` WASAPI, `ort` ONNX STT, and `tauri-plugin-updater` (`check_for_updates` + `install_update`) are shipped. `protocol/helldive-protocol.v1.json`, `server`/`cli`/`mcp`, LLVM/CMake for `--features whisper`, and Authenticode signing/release launch remain ahead — see [Project Status](#project-status) and [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md).
+> **Transparent development status (`v0.1.0` pre-release):** All **16 core Rust crates** (`277` default passing tests + `2` ignored: real Win32 `helldive-fixture.exe` E2E & opt-in live CredMan), the **Tauri v2 desktop shell** (`18` Rust tests), and **frontend tests** (`3` `node --test` tests — **298 default passing**) build cleanly with `--locked`, `clippy -D warnings`, and zero rustdoc warnings. Shipped across the workspace: `protocol/helldive-protocol.v1.json`, `crates/server` (loopback mutual-HMAC `owner_hello` session server + Bearer MCP HTTP/stdio), `crates/cli` (`bench`, `mcp`, `serve`, `speech-model`, `update`, decider wiring), `crates/decide` (`LocalDecider`, `StructuredDecider`, `GeminiDecider`, benchmark harness), offline-ready `crates/live` and `crates/point` guardrail crates, `DrawLimiter` + `private_mode` parser propagation + `ActionKind::HoldKey`/`Open` + `keepLocal`/`onlyNamedHosted` settings wiring, native `windows` COM (`WIC-JPEG`, `WGC/D3D11`, `IUIAutomationCacheRequest`), Per-Monitor DPI v2 + `WM_DISPLAYCHANGE`, `cpal` WASAPI, `ort` ONNX STT, and `tauri-plugin-updater`. Live vendor WebSocket transports for `live`/`point`, LLVM/CMake for `--features whisper`, live risky/error hosted-decider API checks, and Authenticode signing/release launch remain ahead — see [Project Status](#project-status) and [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md).
 
 ---
 
@@ -73,13 +73,14 @@ flowchart LR
         APP["Target Windows App"]
     end
 
-    subgraph CORE["Pure Rust Core (12 crates, zero Python)"]
-        PROTO["protocol<br/>(traits & >BdI framing)"]
+    subgraph CORE["Pure Rust Core (16 crates, zero Python)"]
+        PROTO["protocol & schema<br/>(traits, bus & >BdI framing)"]
         PRIV["privacy<br/>(occlusion, CredMan, consent)"]
         LINES["lines<br/>(parser, draw & Guide rules)"]
-        GATE["gate & decide<br/>(L1-L4 fail-closed safety)"]
+        GATE["gate & decide<br/>(L1-L4 safety & deciders)"]
         BRAIN["brain & storage<br/>(StreamGuard, WAL SQLite)"]
         PROV["providers & audio<br/>(9 adapters, VAD, STT chain)"]
+        EDGE["server, cli, live & point<br/>(HMAC loopback, MCP, guardrails)"]
     end
 
     subgraph UI["Tauri v2 + SolidJS Shell"]
@@ -153,28 +154,32 @@ Every HTTP provider adapter in `crates/providers` is built directly on `reqwest`
 
 ## Project Status
 
-All counts below are from the latest verified run (**`240` passing tests: `218` default core + `16` desktop + `3` frontend + `2` optional `wasapi`/`onnx` + `1` real Win32 E2E; +1 opt-in live CredMan**):
+All counts below are from the latest verified default run (**`298` default passing tests: `277` core workspace + `18` desktop + `3` frontend; plus `2` ignored: live CredMan & real Win32 `fixture_e2e`**):
 
 | Component | Purpose | Status | Unit Tests |
 | :--- | :--- | :--- | :---: |
-| `crates/protocol` | Wire envelopes, `>BdI` binary media codec (`16 MiB` cap), dyn-compatible async traits | Implemented | 21 |
+| `crates/protocol` | Wire envelopes, `InProcessBus`, `>BdI` binary media codec (`16 MiB` cap), dyn-compatible async traits, `schema_sync` vs `protocol/helldive-protocol.v1.json` | Implemented | 23 |
 | `crates/config` | Layered TOML/env/CLI config (BOM-safe, bounded read), untrusted CWD blocklist, URL guard | Implemented | 7 |
-| `crates/lines` | Streaming parser, `Pixels`/`Norm1000` coords, 14-primitive draw spec, `DrawLimiter`, `GUIDE_VERBS` & `InstantCommand` allowlists, IANA TLD URL check | Implemented | 30 |
-| `crates/gate` | Pure zero-I/O L1–L4 gate, shell de-obfuscation, Hinglish/negation rules, hash-only repeat-send guard, fast-path tier, ReDoS caps | Implemented | 16 |
-| `crates/decide` | Offline `LocalDecider` (anchored to gate irreversible set, context-only scoring) + `FakeDecider` | Implemented | 3 |
-| `crates/privacy` | Secret/typed-text redactors, `Win32CredentialStore`, vault occlusion math, PID-reuse checks, `consent.json`, unified `check_egress` policy gate | Implemented | 26 (+1 ignored) |
-| `crates/providers` | 9 streaming adapters + `OpenAiCompatProvider`, `KeyOrigin`, SSE/NDJSON hardening, Ollama locality lookup, redirect-refusal test after `check_egress` | Implemented | 43 |
+| `crates/lines` | Streaming parser w/ `private_mode`, `Pixels`/`Norm1000` coords, 14-primitive draw spec, `DrawLimiter`, `GUIDE_VERBS` & `InstantCommand` allowlists, IANA TLD URL check | Implemented | 31 |
+| `crates/gate` | Pure zero-I/O L1–L4 gate (shared alias/invisible tables, raw safe-command allowlist, payment/backout hardening), hash-only repeat-send guard, fast-path tier, ReDoS caps | Implemented | 25 |
+| `crates/decide` | Offline `LocalDecider`, `StructuredDecider`, `GeminiDecider`, `FakeDecider`, and local benchmark harness | Implemented *(hosted live checks pending)* | 20 |
+| `crates/privacy` | Secret/typed-text redactors, `Win32CredentialStore`, vault occlusion math, PID-reuse checks, `consent.json`, unified `check_egress` policy gate | Implemented | 27 (+1 ignored) |
+| `crates/providers` | 9 streaming adapters + `OpenAiCompatProvider`, `KeyOrigin` (incl. keyed Ollama), SSE/NDJSON hardening, Ollama locality lookup, redirect refusal | Implemented | 44 |
 | `crates/storage` | Bundled WAL SQLite `TaskStore`, 6+1 clocks, app notes, fenced memory, safe UIA routines, telemetry, catalog | Implemented | 18 |
-| `crates/brain` | `StreamGuard`, Phase 6 `run_session_async` planner loop, `FrameRing`, `LoopGuards`, `ActingLock`, `FollowUpHistory`, Guide/gate/redaction invariants | Implemented | 23 |
-| `crates/win-backend` | Window discovery, Per-Monitor DPI v2, `DisplayChangeWatcher` (`WM_DISPLAYCHANGE`), `check_stale_target`, `window_owner_at_point`, `uipi_warning`, WIC-JPEG + WGC/D3D11 + GDI fallback, COM `IUIAutomationCacheRequest` (`layer`/`dialog`/`ancestor`, 6 Background patterns, browser password-focus probe), `Background`/`Drive` w/ per-char abort & `VkKeyScanExW`, `Esc×2`/PTT/takeover hooks, fakes + real `fixture_e2e` | Implemented *(COM + GDI + E2E)* | 19 (+1 E2E) |
-| `crates/audio` | PCM16 resampler, adaptive `EnergyVad`, tag/filler/stop cleanup, ISO 639-1 norm, `SttFallbackChain`, local model catalog + pure-Rust SHA-256, loopback-only `whisper-local` URL guard & WAV encoder, `SilentMicWatchdog`, `TtsBackend` seam, plus optional `wasapi`, `onnx`, and `whisper` features | Implemented *(optional drivers)* | 11 (+2 feat) |
+| `crates/brain` | `StreamGuard`, Phase 6 `run_session_async` planner loop, `DrawLimiter`, `ActionKind::HoldKey`/`Open`, `evaluate_with_context`, `check_instant_command_safety`, `FrameRing`, `LoopGuards`, `ActingLock` | Implemented | 29 |
+| `crates/win-backend` | Window discovery, Per-Monitor DPI v2, `DisplayChangeWatcher`, `check_stale_target`, `uipi_warning`, WIC-JPEG + WGC/D3D11 + GDI fallback, COM `IUIAutomationCacheRequest`, 6 Background patterns, browser password-focus probe, RichEdit preference, `Esc×2`/PTT/takeover hooks | Implemented *(COM + GDI + E2E)* | 20 (+1 ignored E2E) |
+| `crates/audio` | PCM16 resampler, adaptive `EnergyVad`, tag/filler/stop cleanup, ISO 639-1 norm, `SttFallbackChain`, local model catalog + SHA-256, `cloud-stt`, `wav_fixtures`, loopback `whisper-local`, `SilentMicWatchdog`, `TtsBackend`, optional `wasapi`/`onnx`/`whisper` features | Implemented *(optional drivers)* | 15 |
+| `crates/server` | Loopback `OwnerSessionGate` mutual-HMAC `owner_hello` session server (`1 MiB` cap) + Bearer-authenticated MCP HTTP/stdio server | Implemented | 8 |
+| `crates/cli` | `helldive` CLI: `bench`, `mcp` (`--stdio`/`--http`, fail-closed `CliMcpBackend`), `serve`, `speech-model install\|remove`, `update`, decider wiring | Implemented | 7 |
+| `crates/live` | Offline Live-mode traits, `same_vendor_fallback`, UIA-first grounding resolution, `FakeLiveBackend` | Offline guardrails *(no live WS yet)* | 1 |
+| `crates/point` | Offline pointer-lane config, `wss://`/loopback URL validator, `GuardBox` & press/time caps, `FakePointerBackend` | Offline guardrails *(no live WS yet)* | 1 |
 | `crates/fixture` | Pure Win32 E2E test target (`helldive-fixture.exe`, masked password canary, delete dialog, 40-item listbox, `--self-test`) | Implemented | 1 |
-| `apps/desktop` | Tauri v2 + SolidJS + Tailwind CSS v4 shell: 5 windows, floating dot w/ 420 ms Genie & native drag, DPI v2 + live `WM_DISPLAYCHANGE` overlay resize, `check_egress` wiring, live `submit_task` -> `run_session_async`, real `ConfirmPill` handler, SQLite `history`, disk `consent.json`, live `speechModels` & `app-notes.json` IPC, `Win32HookBackend`, `Win32CredentialStore`, 8-item readiness (incl. UIPI), `tauri-plugin-updater` (`check_for_updates` + `install_update`), `check_msi.py`, `node --test` frontend tests, WiX MSI & NSIS configs | Implemented *(live WGC/WIC-JPEG + updater)* | 16 + 3 JS |
+| `apps/desktop` | Tauri v2 + SolidJS + Tailwind CSS v4 shell: 5 windows, bare 44 px floating dot w/ 22-slice 420 ms Genie, obsidian-glass popover/settings (`780×560` fixed)/onboarding/history/confirm, DPI v2 + `WM_DISPLAYCHANGE`, `keepLocal`/`onlyNamedHosted` `check_egress` wiring, live `submit_task` -> `run_session_async`, real `ConfirmPill`, SQLite `history`, disk `consent.json`, bounded `settings.json`, `tauri-plugin-updater`, `node --test` | Implemented *(live WGC/WIC-JPEG + updater)* | 18 + 3 JS |
 
 **What's next (kept honest — not claimed done):**
-- `protocol/helldive-protocol.v1.json`, `server`, `cli`, and `mcp` crates.
-- `--features whisper` (`whisper-rs`) requires installing **LLVM (`libclang.dll`)** and **CMake** on the build host (not verified locally here); `ort` (`--features onnx`) uses `load-dynamic` and expects the user's `onnxruntime.dll` + model/vocab files at runtime.
-- Re-protect the offline Ed25519 updater private key with a passphrase before publishing production signed releases (`latest.json`).
+- Live vendor WebSocket transports for `crates/live` and `crates/point`, live UIA element metadata & outgoing-message hash recording into `SendHistory`, and enabling live OS actuation behind `CliMcpBackend` after end-to-end safety review.
+- `--features whisper` (`whisper-rs`) requires installing **LLVM (`libclang.dll`)** and **CMake** on the build host; `ort` (`--features onnx`) uses `load-dynamic` and expects `onnxruntime.dll` + model/vocab files at runtime.
+- Live risky/error API validation for `GeminiDecider` and `StructuredDecider`, Codex CLI bridge, browser-extension DOM password masking, passphrase-protecting the offline Ed25519 updater key, Authenticode signing, demo GIF/video, publishing `v0.1.0` + WinGet/Scoop, and post-`v1.0` H.264 / `aarch64`.
 
 ---
 
@@ -259,13 +264,18 @@ HellDive/
 │   └── src-tauri/                 # Isolated Tauri v2 workspace & Win32 hardening
 ├── crates/
 │   ├── audio/        ├── decide/   ├── lines/     ├── providers/
-│   ├── brain/        ├── fixture/  ├── privacy/   ├── storage/
-│   ├── config/       ├── gate/     ├── protocol/  └── win-backend/
-├── docs/                          # Landing page, privacy matrix, install.ps1, v0.1.0 notes
+│   ├── brain/        ├── fixture/  ├── live/      ├── server/
+│   ├── cli/          ├── gate/     ├── point/     ├── storage/
+│   ├── config/       ├── privacy/  ├── protocol/  └── win-backend/
+├── docs/                          # adr/, landing page, privacy matrix, install.ps1, v0.1.0 notes
+├── protocol/                      # helldive-protocol.v1.json wire schema
 ├── scripts/
 │   ├── ci/                        # repo_checks.py, release_checks.py
 │   └── gen_licenses.py            # Reproducible THIRD_PARTY_NOTICES.md generator
+├── .env.example                   # Environment variable names (zero secrets)
 ├── Cargo.toml                     # Root workspace (edition 2024, exact =x.y.z pins)
+├── CODE_OF_CONDUCT.md             # Contributor covenant
+├── CONTRIBUTING.md                # Branch, review, and verification guide
 ├── deny.toml                      # License, crates.io-only, and advisory policy
 ├── HELLDIVE_PLAN.md               # Master engineering, safety, CI/CD, and launch plan
 ├── TEAM_SPLIT.md                  # 4-person ownership split and milestone matrix
@@ -287,7 +297,9 @@ HellDive/
 ## Roadmap & Contributing
 
 - **Master plan:** [HELLDIVE_PLAN.md](./HELLDIVE_PLAN.md) — full architecture, safety, voice, capture, installer, CI/CD, and post-v1.0 roadmap.
+- **Architecture decisions:** [docs/adr/README.md](./docs/adr/README.md) (`ADR-001`–`008`).
 - **Team execution:** [TEAM_SPLIT.md](./TEAM_SPLIT.md) — 4-person ownership split and milestone matrix.
+- **Contributing & conduct:** [CONTRIBUTING.md](./CONTRIBUTING.md), [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md), and [.env.example](./.env.example).
 - **Draft release notes & installer script:** [docs/release-notes/v0.1.0.md](./docs/release-notes/v0.1.0.md) and [docs/install.ps1](./docs/install.ps1) (SHA-256 verified; activates once a `v0.1.0` tag is published).
 
 Pull requests are welcome on scoped branches (`p1/*`–`p4/*`). Keep commits clean, avoid unapproved dependencies, preserve existing author history, and run before opening a PR:

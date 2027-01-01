@@ -32,7 +32,7 @@ use helldive_protocol::traits::{
 };
 use helldive_storage::clock::{ClockReport, CommandClock};
 
-pub use async_planner::{AsyncPlannerDeps, run_session_async};
+pub use async_planner::{AsyncPlannerDeps, check_instant_command_safety, run_session_async};
 pub use frame_ring::{
     DEFAULT_CHANGE_THRESHOLD, DEFAULT_HEARTBEAT_MS, DEFAULT_RING_SIZE, FrameEntry, FrameRing,
     POST_ACTION_BURST_MS, PushOutcome,

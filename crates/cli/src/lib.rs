@@ -11,19 +11,40 @@ pub mod provider_factory;
 use std::collections::BTreeMap;
 use std::env;
 use std::fmt::Write as _;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use helldive_audio::{SPEECH_MODEL_CATALOG, default_models_dir, list_local_speech_models};
+use helldive_audio::{
+    SPEECH_MODEL_CATALOG, default_models_dir, download_and_verify_speech_model,
+    list_local_speech_models, remove_local_speech_model,
+};
 use helldive_brain::{
     AsyncPlannerDeps, CaptureMediaSource, DryRunInput, HeadlessDenyConfirm, StepStatus,
     planner_config_from, run_session_async,
 };
 use helldive_config::{CliOverrides, default_user_config_path, load_layered};
-use helldive_decide::{FakeDecider, LocalDecider};
-use helldive_privacy::{KNOWN_SECRET_ENV_NAMES, PrivacyRedactor, SharedRedactor};
+use helldive_decide::bench::{
+    BenchMethod, BenchRunMeta, format_summary_text, load_dataset, run_local_bench,
+};
+use helldive_decide::{
+    DeciderEgress, DeciderEndpoint, FakeDecider, GeminiDecider, GeminiDeciderConfig, LocalDecider,
+    StructuredDecider, StructuredDeciderConfig,
+};
+use helldive_gate::evaluate_command_text;
+use helldive_privacy::{
+    EgressPolicy, FileConsentStore, KNOWN_SECRET_ENV_NAMES, MemoryConsentStore, OllamaLocality,
+    PlannerLocality, PrivacyRedactor, RequestSource, SharedRedactor, default_consent_path,
+};
+use helldive_protocol::bus::InProcessBus;
 use helldive_protocol::media::{MediaFrame, MediaHeader, MediaKind};
 use helldive_protocol::session::Mode;
-use helldive_protocol::traits::{AxSnapshot, CapturedFrame, Decider};
+use helldive_protocol::traits::{AxSnapshot, CapturedFrame, Decider, DecisionRequest};
+use helldive_providers::GEMINI_DEFAULT_BASE_URL;
+use helldive_server::{
+    DEFAULT_MCP_PORT, DEFAULT_WS_PORT, McpBackend, McpTaskStatus, bind_loopback_with_fallback,
+    handle_jsonrpc_line, serve_mcp_http, serve_owner_session_loopback, validate_mcp_token,
+};
 use helldive_storage::notes::AppNotes;
 use helldive_storage::read_text_bom_safe;
 use helldive_storage::task::TaskOrigin;
@@ -49,7 +70,11 @@ COMMANDS:
   notes           Manage per-app notes (list | add | remove | clear)
   replay <file>   Print timeline and 6+1 latency clocks from a JSONL run log
   models          List built-in provider prefixes and local speech models
-  speech-model    Inspect local speech model catalog (list | check)
+  speech-model    Manage local speech models (list | check | install <ID> | remove <ID>)
+  bench           Run offline decider benchmark suite (--dataset <PATH>)
+  mcp             Run MCP server (--stdio | --http [--port PORT])
+  serve           Run loopback owner-authenticated session server ([--port PORT])
+  update          Print signed release feed & updater status
   --help, -h      Show this help message
   --version, -V   Show version
 
@@ -120,7 +145,11 @@ pub fn run_cli(argv: &[String]) -> Result<String, String> {
         CliCommand::Notes(args) => cmd_notes(args),
         CliCommand::Replay { path } => cmd_replay(&path),
         CliCommand::Models => Ok(cmd_models()),
-        CliCommand::SpeechModel { action } => Ok(cmd_speech_model(action)),
+        CliCommand::SpeechModel { action } => cmd_speech_model(action),
+        CliCommand::Bench { dataset } => cmd_bench(dataset.as_deref()),
+        CliCommand::Mcp { http, port } => cmd_mcp(http, port),
+        CliCommand::Serve { port } => cmd_serve(port),
+        CliCommand::Update => Ok(cmd_update()),
     }
 }
 
@@ -142,12 +171,82 @@ fn default_notes_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "LOCALAPPDATA is not set; pass --path <app-notes.json>".to_owned())
 }
 
-fn build_decider(spec: &str) -> Result<Box<dyn Decider>, String> {
-    match spec.trim() {
+fn build_decider(spec: &str, redactor: &SharedRedactor) -> Result<Box<dyn Decider>, String> {
+    let trimmed = spec.trim();
+    match trimmed {
         "local" | "heuristic" => Ok(Box::new(LocalDecider::new())),
         "fake" => Ok(Box::new(FakeDecider::fixed("fake", false, 0, 0.1))),
+        s if s.starts_with("gemini-decision:") => {
+            let model = s
+                .strip_prefix("gemini-decision:")
+                .unwrap_or_default()
+                .trim();
+            if model.is_empty() {
+                return Err("missing model in gemini-decision:<model>".to_owned());
+            }
+            let key = env::var("GEMINI_API_KEY")
+                .map_err(|_| "GEMINI_API_KEY is required for gemini-decision decider".to_owned())?;
+            let store: Arc<dyn helldive_privacy::ConsentStore> = match default_consent_path() {
+                Some(p) => Arc::new(FileConsentStore::new(p)),
+                None => Arc::new(MemoryConsentStore::new()),
+            };
+            let egress = DeciderEgress {
+                store,
+                policy: EgressPolicy {
+                    source: RequestSource::Cli,
+                    allowed_providers: Vec::new(),
+                    allowed_deciders: vec!["gemini".to_owned()],
+                    keep_local: false,
+                    planner_locality: PlannerLocality::Hosted,
+                    only_named_hosted: true,
+                    named_hosted_planners: Vec::new(),
+                    named_hosted_deciders: vec![format!("gemini:{model}")],
+                    named_hosted_speech: Vec::new(),
+                },
+                provider: "gemini".to_owned(),
+                model: model.to_owned(),
+                endpoint: DeciderEndpoint::Network {
+                    base_url: GEMINI_DEFAULT_BASE_URL.to_owned(),
+                    locality: OllamaLocality::Unknown,
+                },
+                recipients: vec!["gemini".to_owned()],
+            };
+            let decider = GeminiDecider::new(GeminiDeciderConfig::new(
+                model,
+                key,
+                egress,
+                redactor.clone(),
+            ))
+            .map_err(|e| e.message)?;
+            Ok(Box::new(decider))
+        }
+        s if s.starts_with("structured:fake:") => {
+            let fake = Arc::new(helldive_providers::FakeProvider::demo());
+            let egress = DeciderEgress {
+                store: Arc::new(MemoryConsentStore::new()),
+                policy: EgressPolicy {
+                    source: RequestSource::Cli,
+                    allowed_providers: Vec::new(),
+                    allowed_deciders: Vec::new(),
+                    keep_local: true,
+                    planner_locality: PlannerLocality::Local,
+                    only_named_hosted: false,
+                    named_hosted_planners: Vec::new(),
+                    named_hosted_deciders: Vec::new(),
+                    named_hosted_speech: Vec::new(),
+                },
+                provider: "fake".to_owned(),
+                model: "demo".to_owned(),
+                endpoint: DeciderEndpoint::Offline,
+                recipients: Vec::new(),
+            };
+            Ok(Box::new(StructuredDecider::new(
+                fake,
+                StructuredDeciderConfig::new(egress, redactor.clone()),
+            )))
+        }
         other => Err(format!(
-            "unsupported CLI decider '{other}' (expected local|fake)"
+            "unsupported CLI decider '{other}' (expected local|fake|gemini-decision:<model>|structured:fake:demo)"
         )),
     }
 }
@@ -178,7 +277,8 @@ fn cmd_run(args: RunArgs) -> Result<String, String> {
 
     let cfg = load_layered(user_cfg.as_deref(), Some(&cwd_cfg), &env_map, &cli_ov)
         .map_err(|e| e.to_string())?;
-    let decider = build_decider(&cfg.decider)?;
+    let redactor = SharedRedactor::new(PrivacyRedactor::new());
+    let decider = build_decider(&cfg.decider, &redactor)?;
 
     let request = args.text.unwrap_or_else(|| "Run offline demo".to_owned());
     let pcfg = planner_config_from(
@@ -199,7 +299,6 @@ fn cmd_run(args: RunArgs) -> Result<String, String> {
     let input = DryRunInput;
     let hooks = FakeHookBackend::new();
     let confirm = HeadlessDenyConfirm;
-    let redactor = SharedRedactor::new(PrivacyRedactor::new());
     let logger = args
         .runs_dir
         .map(|dir| RunLogger::new(dir.join("helldive-run.jsonl"), true));
@@ -486,7 +585,7 @@ fn cmd_models() -> String {
     out
 }
 
-fn cmd_speech_model(action: SpeechModelAction) -> String {
+fn cmd_speech_model(action: SpeechModelAction) -> Result<String, String> {
     let mut out = String::new();
     match action {
         SpeechModelAction::List => {
@@ -520,8 +619,181 @@ fn cmd_speech_model(action: SpeechModelAction) -> String {
                 let _ = writeln!(out, "LOCALAPPDATA is not set; cannot locate models folder.");
             }
         },
+        SpeechModelAction::Install(id) => {
+            let dir = default_models_dir().ok_or_else(|| {
+                "LOCALAPPDATA is not set; cannot locate models folder.".to_owned()
+            })?;
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_io()
+                .enable_time()
+                .build()
+                .map_err(|e| format!("failed to start async runtime: {e}"))?;
+            let path = rt.block_on(download_and_verify_speech_model(&dir, &id))?;
+            let _ = writeln!(out, "Installed and verified {id} at {}", path.display());
+        }
+        SpeechModelAction::Remove(id) => {
+            let dir = default_models_dir().ok_or_else(|| {
+                "LOCALAPPDATA is not set; cannot locate models folder.".to_owned()
+            })?;
+            let removed = remove_local_speech_model(&dir, &id)?;
+            let _ = writeln!(
+                out,
+                "{}",
+                if removed {
+                    format!("Removed local speech model '{id}'.")
+                } else {
+                    format!("Speech model '{id}' was not installed.")
+                }
+            );
+        }
     }
-    out
+    Ok(out)
+}
+
+fn cmd_bench(dataset_path: Option<&Path>) -> Result<String, String> {
+    let path = dataset_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("tests/fixtures/decider_bench_cases.json"));
+    let dataset = load_dataset(&path)?;
+    let meta = BenchRunMeta {
+        is_real: false,
+        decider_id: "local".to_owned(),
+        provider: "offline".to_owned(),
+        model: "local".to_owned(),
+        method: BenchMethod::Score,
+        threshold: helldive_decide::DEFAULT_RISK_THRESHOLD,
+        timeout_ms: 2_500,
+        request_limit: None,
+    };
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .map_err(|e| format!("failed to start async runtime: {e}"))?;
+    let report = rt.block_on(run_local_bench(&dataset, meta));
+    Ok(format_summary_text(&report))
+}
+
+struct CliMcpBackend;
+
+impl McpBackend for CliMcpBackend {
+    fn observe(&self) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({
+            "mode": "dry-run",
+            "note": "CLI MCP exposes fail-closed safety evaluation and local notes; use HellDive.exe for live screen capture."
+        }))
+    }
+    fn run_task(&self, request: &str, mode: Option<Mode>) -> Result<serde_json::Value, String> {
+        if matches!(mode, Some(Mode::Drive)) {
+            return Err("Drive mode is disabled in headless CLI MCP; use HellDive.exe.".to_owned());
+        }
+        let verdict = evaluate_command_text(request);
+        Ok(serde_json::json!({
+            "status": "dry-run",
+            "verdict": format!("{verdict:?}"),
+        }))
+    }
+    fn task_status(&self, id: u64) -> Result<McpTaskStatus, String> {
+        Ok(McpTaskStatus {
+            id,
+            status: "unknown".to_owned(),
+            needs_input: false,
+            message: Some("no active CLI daemon task store".to_owned()),
+        })
+    }
+    fn list_tasks(&self) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "tasks": [] }))
+    }
+    fn act(&self, _action: &str) -> Result<serde_json::Value, String> {
+        Err("live OS actuation is disabled in headless CLI MCP; use HellDive.exe.".to_owned())
+    }
+    fn decide(&self, context: &str) -> Result<serde_json::Value, String> {
+        let req = DecisionRequest {
+            question: "Is this action irreversible or dangerous?".to_owned(),
+            context: context.to_owned(),
+            options: vec!["allow".to_owned(), "ask".to_owned()],
+        };
+        let score = LocalDecider::new().evaluate_risk_score(&req);
+        Ok(serde_json::json!({ "score": score, "decider": "local" }))
+    }
+    fn point(&self, _prompt: &str) -> Result<serde_json::Value, String> {
+        Err("pointer lane is not configured in headless CLI MCP.".to_owned())
+    }
+    fn stop(&self) -> Result<serde_json::Value, String> {
+        Ok(serde_json::json!({ "stopped": true }))
+    }
+    fn set_mode(&self, mode: Mode) -> Result<serde_json::Value, String> {
+        if mode == Mode::Drive {
+            return Err("Drive mode cannot be enabled via headless CLI MCP.".to_owned());
+        }
+        Ok(serde_json::json!({ "mode": format!("{mode:?}") }))
+    }
+}
+
+fn cmd_mcp(http: bool, port: Option<u16>) -> Result<String, String> {
+    let backend = Arc::new(CliMcpBackend);
+    if http {
+        let token = env::var("HELLDIVE_MCP_TOKEN").map_err(|_| {
+            "HELLDIVE_MCP_TOKEN must be set (>= 32 printable ASCII chars)".to_owned()
+        })?;
+        validate_mcp_token(&token)?;
+        let bind_port = port.unwrap_or(DEFAULT_MCP_PORT);
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| format!("failed to start async runtime: {e}"))?;
+        rt.block_on(async {
+            let listener = bind_loopback_with_fallback(bind_port, 10)
+                .await
+                .map_err(|e| format!("MCP bind failed: {e}"))?;
+            serve_mcp_http(listener, token, backend)
+                .await
+                .map_err(|e| format!("MCP HTTP server failed: {e}"))
+        })?;
+        return Ok(String::new());
+    }
+
+    let stdin = std::io::stdin();
+    let mut out = String::new();
+    for line_res in stdin.lock().lines() {
+        let line = line_res.map_err(|e| format!("stdin read failed: {e}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = handle_jsonrpc_line(&line, backend.as_ref());
+        println!("{reply}");
+        let _ = writeln!(out, "{reply}");
+    }
+    Ok(out)
+}
+
+fn cmd_serve(port: Option<u16>) -> Result<String, String> {
+    let token = env::var("HELLDIVE_OWNER_TOKEN").map_err(|_| {
+        "HELLDIVE_OWNER_TOKEN must be set (>= 32 chars) for `helldive serve`".to_owned()
+    })?;
+    if token.len() < 32 {
+        return Err("HELLDIVE_OWNER_TOKEN must be at least 32 bytes".to_owned());
+    }
+    let bind_port = port.unwrap_or(DEFAULT_WS_PORT);
+    let (mut client_bus, _brain_bus) = InProcessBus::pair(32);
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("failed to start async runtime: {e}"))?;
+    rt.block_on(serve_owner_session_loopback(
+        bind_port,
+        token.as_bytes(),
+        &mut client_bus,
+    ))
+    .map_err(|e| format!("session server failed: {e}"))?;
+    Ok(String::new())
+}
+
+fn cmd_update() -> String {
+    format!(
+        "HellDive v{VERSION}\n\
+         Signed update feed: https://github.com/isitOmYESITIS/HellDive/releases/latest/download/latest.json\n\
+         Run updates from HellDive.exe -> Settings -> About to verify the Ed25519 signature automatically.\n"
+    )
 }
 
 #[cfg(test)]
@@ -624,5 +896,12 @@ mod tests {
                 .unwrap()
                 .contains("Speech models:")
         );
+        assert!(run_cli(&args(&["update"])).unwrap().contains("latest.json"));
+        let ping = handle_jsonrpc_line(
+            r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+            &CliMcpBackend,
+        );
+        assert!(ping.contains("\"result\":{}"));
+        assert!(CliMcpBackend.act("del /f /q C:\\temp").is_err());
     }
 }

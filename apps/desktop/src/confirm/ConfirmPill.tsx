@@ -33,7 +33,7 @@ export function ConfirmPill(props: {
       aria-atomic="true"
       aria-label={`Confirm action: ${props.prompt.summary}, cancels in ${remaining()} seconds`}
       title={props.prompt.alwaysAsk ? "Always asks before running" : props.prompt.detail}
-      class="hd-floating-surface inline-flex h-[34px] max-w-[460px] items-center gap-[8px] rounded-full pl-[6px] pr-[5px] text-hd-ink animate-hd-fade-up select-none"
+      class="hd-popover-shell inline-flex h-[34px] max-w-[460px] items-center gap-[8px] rounded-full pl-[6px] pr-[5px] text-hd-ink animate-hd-fade-up select-none"
     >
       <div class="relative flex h-[22px] w-[22px] shrink-0 items-center justify-center">
         <svg viewBox="0 0 24 24" class="h-[22px] w-[22px] -rotate-90">

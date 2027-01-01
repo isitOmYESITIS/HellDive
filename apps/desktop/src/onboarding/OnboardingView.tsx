@@ -126,11 +126,11 @@ export function OnboardingView(props: {
       class={
         props.fullWindow
           ? "hd-popover-shell flex h-full w-full flex-col overflow-hidden text-hd-ink shadow-none"
-          : "hd-popover-shell flex w-full max-w-[700px] min-h-[600px] flex-col overflow-hidden rounded-[12px] text-hd-ink"
+          : "hd-popover-shell flex w-full max-w-[700px] min-h-[600px] flex-col overflow-hidden rounded-[20px] text-hd-ink"
       }
     >
       {/* Top bar */}
-      <header class="flex shrink-0 items-center justify-between bg-hd-surface px-[24px] py-[16px]">
+      <header class="flex shrink-0 items-center justify-between border-b border-white/[0.06] bg-black/20 px-[24px] py-[14px]">
         <div class="flex items-center gap-2">
           <HellDiveMark size={18} state="idle" />
           <span class="text-[14px] font-bold tracking-[-0.02em] text-hd-ink">HellDive</span>
@@ -138,7 +138,7 @@ export function OnboardingView(props: {
 
         <nav
           aria-label="Onboarding progress"
-          class="flex items-center gap-[2px] rounded-[7px] border border-[var(--hd-hairline)] bg-hd-sunken p-[2px]"
+          class="flex items-center gap-[2px] rounded-full bg-white/[0.04] p-[3px] ring-1 ring-white/[0.07]"
         >
           <For each={PILL_TABS}>
             {(tab) => {
@@ -148,11 +148,11 @@ export function OnboardingView(props: {
                 <button
                   type="button"
                   onClick={() => setStep(tab.steps[0])}
-                  class={`flex h-[24px] items-center gap-[5px] rounded-[5px] px-[10px] text-[10.5px] transition-colors cursor-pointer ${
+                  class={`flex h-[24px] items-center gap-[5px] rounded-full px-[11px] text-[10.5px] transition-colors cursor-pointer ${
                     current()
-                      ? "bg-hd-elevated font-semibold text-hd-ink"
+                      ? "bg-white/[0.11] font-semibold text-hd-ink shadow-[inset_0_1px_0_rgba(255,255,255,0.1)]"
                       : done()
-                        ? "font-medium text-hd-canopy hover:bg-hd-hover"
+                        ? "font-medium text-hd-canopy-hi hover:bg-white/[0.06]"
                         : "font-medium text-hd-ink3 hover:text-hd-ink2"
                   }`}
                 >
@@ -206,7 +206,7 @@ export function OnboardingView(props: {
       </div>
 
       {/* Main body */}
-      <main class="min-h-0 flex-1 overflow-y-auto bg-hd-surface px-[36px] pt-[24px] pb-[20px]">
+      <main class="min-h-0 flex-1 overflow-y-auto px-[36px] pt-[24px] pb-[20px]">
         {/* Thin progress ticks */}
         <div class="mb-[14px] flex items-center gap-[5px]">
           <For each={[1, 2, 3, 4, 5]}>
@@ -439,7 +439,7 @@ export function OnboardingView(props: {
       </main>
 
       {/* Single consistent footer action bar */}
-      <footer class="flex shrink-0 items-center justify-between border-t border-[var(--hd-hairline)] bg-hd-surface px-[36px] py-[12px]">
+      <footer class="flex shrink-0 items-center justify-between border-t border-white/[0.06] bg-black/20 px-[36px] py-[12px]">
         <button
           type="button"
           disabled={step() === 1}
