@@ -1,0 +1,25 @@
+[package]
+name = "helldive-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "helldive"
+path = "src/main.rs"
+
+[dependencies]
+helldive-audio = { version = "0.1.0", path = "../audio" }
+helldive-brain = { version = "0.1.0", path = "../brain" }
+helldive-config = { version = "0.1.0", path = "../config" }
+helldive-decide = { version = "0.1.0", path = "../decide" }
+helldive-privacy = { version = "0.1.0", path = "../privacy" }
+helldive-protocol = { version = "0.1.0", path = "../protocol" }
+helldive-providers = { version = "0.1.0", path = "../providers" }
+helldive-storage = { version = "0.1.0", path = "../storage" }
+helldive-win-backend = { version = "0.1.0", path = "../win-backend" }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
